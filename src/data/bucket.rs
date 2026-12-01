@@ -98,9 +98,15 @@ pub fn day_expected_s(date: NaiveDate, tz: Tz) -> u32 {
     (end - start).max(0) as u32
 }
 
+/// 00:00 local, or the first hour that exists when DST skips midnight
+/// (America/Santiago, Asia/Beirut). Falling back to 0 would turn a 23 h day
+/// into a 12 000-slot chart.
 fn local_midnight(date: NaiveDate, tz: Tz) -> i64 {
-    tz.with_ymd_and_hms(date.year(), date.month(), date.day(), 0, 0, 0)
-        .earliest()
+    (0..=3)
+        .find_map(|h| {
+            tz.with_ymd_and_hms(date.year(), date.month(), date.day(), h, 0, 0)
+                .earliest()
+        })
         .map(|dt| dt.timestamp())
         .unwrap_or(0)
 }
@@ -196,4 +202,167 @@ mod tests {
         assert_eq!(buckets[0].cpu_covered_s, 5);
         assert_eq!(buckets[0].gpu_covered_s, 0);
     }
+}
+
+/// One drawn bar. Owned by the render layer; `expected_s` is the slot's true
+/// length (R3), which is what makes coverage honest for DST days.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slot {
+    pub label: String,
+    pub cpu_uj: u64,
+    pub gpu_uj: u64,
+    pub cpu_covered_s: u32,
+    pub gpu_covered_s: u32,
+    pub expected_s: u32,
+    pub gap: bool,
+}
+
+/// An empty slot IS a gap: no data is never the same thing as zero energy.
+impl Default for Slot {
+    fn default() -> Self {
+        Slot {
+            label: String::new(),
+            cpu_uj: 0,
+            gpu_uj: 0,
+            cpu_covered_s: 0,
+            gpu_covered_s: 0,
+            expected_s: 0,
+            gap: true,
+        }
+    }
+}
+
+impl Slot {
+    pub fn uj(&self) -> u64 {
+        self.cpu_uj + self.gpu_uj
+    }
+    pub fn kwh(&self) -> f64 {
+        self.uj() as f64 / 3.6e12
+    }
+    pub fn cpu_pct(&self) -> f64 {
+        coverage(self.cpu_covered_s, self.expected_s)
+    }
+    pub fn gpu_pct(&self) -> f64 {
+        coverage(self.gpu_covered_s, self.expected_s)
+    }
+    pub fn add(&mut self, o: &Slot) {
+        self.cpu_uj += o.cpu_uj;
+        self.gpu_uj += o.gpu_uj;
+        self.cpu_covered_s += o.cpu_covered_s;
+        self.gpu_covered_s += o.gpu_covered_s;
+        self.expected_s += o.expected_s;
+        self.gap = self.gap && o.gap;
+    }
+}
+
+/// Today's bars: one per local hour of `date`. A 23 h or 25 h DST day yields
+/// 23 or 25 slots, each 3600 s of real time (R3).
+pub fn hour_slots(hourly: &[Bucket], date: NaiveDate, tz: Tz) -> Vec<Slot> {
+    let start = local_midnight(date, tz);
+    let end = local_midnight(date.checked_add_days(Days::new(1)).unwrap_or(date), tz);
+    let n = ((end - start) / HOUR_S as i64).max(1) as usize;
+    let mut out: Vec<Slot> = (0..n)
+        .map(|i| {
+            let t = start + i as i64 * HOUR_S as i64;
+            let label = tz
+                .timestamp_opt(t, 0)
+                .earliest()
+                .map(|dt| dt.format("%H:%M").to_string())
+                .unwrap_or_default();
+            Slot {
+                label,
+                expected_s: HOUR_S,
+                ..Default::default()
+            }
+        })
+        .collect();
+    for b in hourly {
+        if b.hour_utc < start || b.hour_utc >= end {
+            continue;
+        }
+        let i = ((b.hour_utc - start) / HOUR_S as i64) as usize;
+        if let Some(s) = out.get_mut(i) {
+            let one = Slot {
+                label: String::new(),
+                cpu_uj: b.cpu_uj,
+                gpu_uj: b.gpu_uj,
+                cpu_covered_s: b.cpu_covered_s,
+                gpu_covered_s: b.gpu_covered_s,
+                expected_s: 0,
+                gap: false,
+            };
+            s.add(&one);
+            s.gap = false;
+        }
+    }
+    out
+}
+
+/// One bar per local date in `from..=to`, gaps included.
+pub fn day_slots(hourly: &[Bucket], from: NaiveDate, to: NaiveDate, tz: Tz) -> Vec<Slot> {
+    let mut by_date: BTreeMap<NaiveDate, Slot> = BTreeMap::new();
+    for a in group_days(hourly, tz) {
+        let label = a.date.format("%Y-%m-%d").to_string();
+        by_date.insert(
+            a.date,
+            Slot {
+                label,
+                cpu_uj: a.cpu_uj,
+                gpu_uj: a.gpu_uj,
+                cpu_covered_s: a.cpu_covered_s,
+                gpu_covered_s: a.gpu_covered_s,
+                expected_s: a.expected_s,
+                gap: false,
+            },
+        );
+    }
+    let mut out = Vec::new();
+    let mut d = from;
+    while d <= to {
+        match by_date.get(&d) {
+            Some(s) => out.push(s.clone()),
+            None => out.push(Slot {
+                label: d.format("%Y-%m-%d").to_string(),
+                expected_s: day_expected_s(d, tz),
+                ..Default::default()
+            }),
+        }
+        d = match d.checked_add_days(Days::new(1)) {
+            Some(n) => n,
+            None => break,
+        };
+    }
+    out
+}
+
+/// R5 ladder, applied to a run of day bars: ≤48 days stay daily, then months,
+/// then years. Labels are the date prefix, so grouping is a truncation.
+pub fn resample(days: Vec<Slot>) -> Vec<Slot> {
+    if days.len() <= MAX_BARS {
+        return days;
+    }
+    let months = regroup(&days, 7);
+    if months.len() <= MONTH_AFTER_DAYS {
+        return months;
+    }
+    regroup(&days, 4)
+}
+
+fn regroup(slots: &[Slot], label_len: usize) -> Vec<Slot> {
+    let mut out: Vec<Slot> = Vec::new();
+    for s in slots {
+        let key: String = s.label.chars().take(label_len).collect();
+        match out.last_mut() {
+            Some(last) if last.label == key => last.add(s),
+            _ => {
+                let mut n = Slot {
+                    label: key,
+                    ..Default::default()
+                };
+                n.add(s);
+                out.push(n);
+            }
+        }
+    }
+    out
 }

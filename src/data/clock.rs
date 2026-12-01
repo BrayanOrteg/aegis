@@ -19,3 +19,22 @@ impl Clock for FixedClock {
         self.0
     }
 }
+
+/// The machine's zone, for civil-date grouping (R3).
+///
+/// `$TZ` first (test seam), then the `/etc/localtime` symlink, then UTC. A
+/// wrong zone shifts day boundaries; it never changes a total.
+pub fn local_tz() -> chrono_tz::Tz {
+    if let Ok(name) = std::env::var("TZ")
+        && let Ok(tz) = name.parse()
+    {
+        return tz;
+    }
+    if let Ok(link) = std::fs::read_link("/etc/localtime")
+        && let Some(name) = link.to_str().and_then(|s| s.split("zoneinfo/").nth(1))
+        && let Ok(tz) = name.parse()
+    {
+        return tz;
+    }
+    chrono_tz::Tz::UTC
+}

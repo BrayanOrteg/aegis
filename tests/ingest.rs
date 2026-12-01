@@ -136,3 +136,20 @@ fn t7_history_survives_raw_pruning() {
     assert_eq!(r.touched_hours, 0);
     assert_eq!(f.hourly_bytes(), full); // CUJ 6: history survived the raw data
 }
+
+#[test]
+fn t_first_run_creates_its_own_data_dir() {
+    let f = Fixture::new();
+    f.write_csv(&rows_text(h0(), 60));
+    let nested = f.dir.path().join("aegis").join("data");
+    let store = Store {
+        dir: nested.clone(),
+    };
+    assert!(!nested.exists());
+    let r = ingest::run(&f.csv, &store, &clock_at(h0() + 600)).unwrap();
+    assert!(
+        !r.skipped_locked,
+        "a missing dir must not look like a held lock"
+    );
+    assert!(store.hourly_path().exists(), "hourly.tsv must be written");
+}

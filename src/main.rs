@@ -59,7 +59,7 @@ fn main() {
             print!("{}", Theme::load(dms::default_path()).dump());
         }
         _ => {
-            if let Err(e) = app::run(csv_path()) {
+            if let Err(e) = app::run(csv_path(), data_dir()) {
                 eprintln!("aegis: {e}"); // the terminal is already restored
                 std::process::exit(1);
             }

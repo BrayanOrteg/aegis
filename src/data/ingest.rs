@@ -36,6 +36,9 @@ pub enum IngestError {
 
 pub fn run(csv_path: &Path, store: &Store, clock: &dyn Clock) -> Result<Report, IngestError> {
     let now = clock.now().timestamp();
+    // First run on a fresh machine: the data dir does not exist yet, and
+    // without it the lock file cannot be created (which reads as "locked").
+    std::fs::create_dir_all(&store.dir).map_err(IngestError::Write)?;
     let locked = store::acquire_lock(&store.lock_path(), now).unwrap_or(false);
     if !locked {
         return Ok(Report {

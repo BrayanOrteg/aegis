@@ -10,7 +10,7 @@ use crate::data::csv::Sample;
 use crate::theme::{Role, Theme};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyEvent;
-use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph};
@@ -63,6 +63,7 @@ impl Live {
                 self.samples.clear();
                 self.failed = Some(m);
             }
+            _ => {}
         }
     }
 
@@ -91,36 +92,12 @@ impl Live {
         f.render_widget(Block::default().style(style(Role::Bg)), area);
 
         match band(area.width, area.height) {
-            Band::Refuse => {
-                let text = Text::from(vec![
-                    Line::from(vec![Span::styled(
-                        format!(
-                            "aegis needs at least 60×16 (now {}×{})",
-                            area.width, area.height
-                        ),
-                        style(Role::Critical),
-                    )]),
-                    Line::from(Span::styled("q quits", style(Role::Dim))),
-                ]);
-                let rows = Layout::vertical([Constraint::Length(2)])
-                    .flex(Flex::Center)
-                    .split(area);
-                f.render_widget(Paragraph::new(text).alignment(Alignment::Center), rows[0]);
-            }
+            Band::Refuse => super::super::refuse(f, area, theme),
             band => {
                 let body = self.body(theme, now, band);
                 let rows =
                     Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).split(area);
-                f.render_widget(
-                    Paragraph::new(Line::from(vec![
-                        Span::styled(" aegis", style(Role::Accent).add_modifier(Modifier::BOLD)),
-                        Span::styled(
-                            format!(" · energy · {} ", theme.mode().label()),
-                            style(Role::Dim),
-                        ),
-                    ])),
-                    rows[0],
-                );
+                super::header(f, rows[0], theme);
                 f.render_widget(Paragraph::new(body), rows[1]);
             }
         }

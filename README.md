@@ -3,12 +3,14 @@
 Live power consumption and energy history TUI for this PC. Rust + ratatui.
 Design: `docs/designs/aegis.md` (project root, rev. 3).
 
-Status: Phases 1–3 done (data spine + fold + pruner, theme, live TUI shell).
-Phase 4: history + animations. Phase 5: system install.
+Status: Phases 1–4 done (data spine + fold + pruner, theme, live panel,
+history with the only two animations). Phase 5: system install.
 
-## Keys (v1 so far)
+## Keys
 
-`q` / `Esc` quit · `r` re-read the CSV now · `c` toggle dynamic ↔ fixed theme.
+`q` / `Esc` quit · `t` `w` `m` `a` history range (Today / Week / Month / All)
+· `l` back to live · `←` `→` select a bar · `r` re-read now · `c` toggle
+dynamic ↔ fixed theme.
 
 ## Screen bands
 
@@ -16,6 +18,15 @@ The design promises "correct at 80×24", a 70×20 degrade band and a refusal
 under 60×16 but never spelled out the steps; `live::band` is that ladder:
 `≥90×28` full (adds the kWh bridge line) · `≥70×20` standard · `≥60×16`
 compact (drops the profile chip) · anything smaller refuses with a message.
+The refusal is checked once in `app`, so no screen can skip it.
+
+## History
+
+One bar = one bucket (`hourly.tsv`), scaled to the largest non-gap bar in
+view. An hour with no data is a glitch column, never a zero bar, and a range
+with no data at all says so instead of printing `0.0000 kWh`. R5's ladder
+picks hourly/daily/monthly/yearly by count, and the summary line states the
+span, the resolution, the total and the CPU coverage.
 
 ## Rules that bind every contributor
 

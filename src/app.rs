@@ -13,9 +13,9 @@ use crate::modules::energy::live::{self, Live};
 use crate::screen::{Range, Screen};
 use crate::theme::{Theme, dms};
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::widgets::Block;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, SystemTime};
@@ -52,14 +52,38 @@ pub fn run(csv_path: PathBuf, data_dir: PathBuf) -> io::Result<()> {
     std::thread::spawn(move || worker(csv_path, store, tx, kick_rx));
 
     let mut terminal = ratatui::init();
+    let mouse = MouseGuard::on()?;
     let res = event_loop(
         &mut terminal,
         &mut Theme::load(dms::default_path()),
         rx,
         kick_tx,
     );
+    drop(mouse); // before restore, so the disable lands on the alt screen
     ratatui::restore();
     res
+}
+
+/// Click-only mouse capture. `crossterm`'s `EnableMouseCapture` also turns on
+/// motion tracking (1003), which would make every pointer move a redraw in a
+/// panel that redraws on a 500 ms tick.
+struct MouseGuard;
+
+impl MouseGuard {
+    fn on() -> io::Result<MouseGuard> {
+        let mut out = io::stdout();
+        out.write_all(b"\x1b[?1000h\x1b[?1006h")?;
+        out.flush()?;
+        Ok(MouseGuard)
+    }
+}
+
+impl Drop for MouseGuard {
+    fn drop(&mut self) {
+        let mut out = io::stdout();
+        let _ = out.write_all(b"\x1b[?1000l\x1b[?1006l");
+        let _ = out.flush();
+    }
 }
 
 fn event_loop(
@@ -100,6 +124,11 @@ fn event_loop(
                         }
                         KeyCode::Char('l') => screen = Screen::Live,
                         _ => {}
+                    }
+                }
+                Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                    if screen == Screen::History {
+                        history.on_mouse(m.column, m.row);
                     }
                 }
                 Event::Resize(_, _) => {}

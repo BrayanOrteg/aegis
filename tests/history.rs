@@ -273,6 +273,38 @@ fn pct_text_keeps_one_decimal_only_when_it_matters() {
 }
 
 #[test]
+fn a_click_selects_the_bar_under_the_pointer() {
+    let day = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+    let mut h = history(Range::Today, day_with_holes(day, Madrid, &[5]));
+    let _ = draw(&mut h, 100, 30, 0); // caches n and the chart rect
+
+    // 24 bars over 100 columns: cell_w = 4, used = 96, x0 = 2.
+    let (text, _) = {
+        h.on_mouse(2 + 4 * 3 + 1, 10); // inside bar 3
+        draw(&mut h, 100, 30, 0)
+    };
+    assert!(
+        text.contains("▶ 03:00"),
+        "a click on the 4th column must select 03:00:\n{text}"
+    );
+
+    // outside the bars (left gutter) and outside the chart (the header) are no-ops
+    assert_eq!(
+        h.on_mouse(0, 10),
+        aegis::app::Action::None,
+        "the gutter is not a bar"
+    );
+    assert_eq!(
+        h.on_mouse(2, 0),
+        aegis::app::Action::None,
+        "the header is not a bar"
+    );
+    // and the selection did not move
+    let (text, _) = draw(&mut h, 100, 30, 0);
+    assert!(text.contains("▶ 03:00"), "{text}");
+}
+
+#[test]
 fn an_empty_history_says_no_data_instead_of_a_zero_total() {
     let mut h = History::default();
     let (text, _) = draw(&mut h, 100, 30, 0);

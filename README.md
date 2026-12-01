@@ -13,6 +13,10 @@ and the `Mod+P` launch.
 · `l` back to live · `←` `→` select a bar · `r` re-read now · `c` toggle
 dynamic ↔ fixed theme.
 
+The mouse is click-only: clicking a bar in the history view selects it. No
+hover, no scroll, no motion tracking (that last part is deliberate: motion
+events would turn every pointer move into a redraw).
+
 ## Screen bands
 
 The design promises "correct at 80×24", a 70×20 degrade band and a refusal

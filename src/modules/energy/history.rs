@@ -49,6 +49,8 @@ pub struct History {
     sel: Option<usize>,
     /// Count from the last render; `on_key` needs it and has no clock.
     n: usize,
+    /// Chart area from the last render; a click has no layout of its own.
+    chart: Rect,
     unavailable: bool,
 }
 
@@ -93,6 +95,18 @@ impl History {
                 Action::Redraw
             }
             _ => Action::None,
+        }
+    }
+
+    /// One left click selects the bar under the pointer. Mouse capture is on
+    /// for clicks only (1000 + 1006): motion tracking would flood the loop.
+    pub fn on_mouse(&mut self, col: u16, row: u16) -> Action {
+        match slot_at(self.chart, self.n, col, row) {
+            Some(i) => {
+                self.sel = Some(i);
+                Action::Redraw
+            }
+            None => Action::None,
         }
     }
 
@@ -210,6 +224,7 @@ impl History {
             return;
         }
 
+        self.chart = rows[2];
         f.render_widget(
             Bars {
                 slots: &slots,
@@ -350,6 +365,26 @@ pub fn pct_text(pct: f64) -> String {
     }
 }
 
+/// Bars are centred and all the same width, so one function owns the mapping
+/// from the screen to a slot; `Bars` and the click handler both use it.
+fn bar_layout(area: Rect, n: usize) -> (u16, usize) {
+    let cell_w = (area.width as usize / n.max(1)).max(1);
+    let used = cell_w * n;
+    (area.x + area.width.saturating_sub(used as u16) / 2, cell_w)
+}
+
+fn slot_at(area: Rect, n: usize, col: u16, row: u16) -> Option<usize> {
+    if n == 0 || !area.contains(Position::new(col, row)) {
+        return None;
+    }
+    let (x0, cell_w) = bar_layout(area, n);
+    if col < x0 {
+        return None;
+    }
+    let i = (col - x0) as usize / cell_w;
+    (i < n).then_some(i)
+}
+
 struct Bars<'a> {
     slots: &'a [Slot],
     sel: Option<usize>,
@@ -363,9 +398,7 @@ impl Widget for Bars<'_> {
         if n == 0 || area.width == 0 || area.height == 0 {
             return;
         }
-        let cell_w = (area.width as usize / n).max(1);
-        let used = cell_w * n;
-        let x0 = area.x + area.width.saturating_sub(used as u16) / 2;
+        let (x0, cell_w) = bar_layout(area, n);
         let max = self
             .slots
             .iter()

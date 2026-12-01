@@ -1,0 +1,198 @@
+//! Semantic color roles (R6): one role table, two palettes.
+//!
+//! Nothing in the UI names a concrete color; the UI asks for a `Role`. That is
+//! what keeps `c` (dynamic ↔ fixed) a single-field change and keeps the two
+//! palettes honest — a role missing from the dms file falls back to the fixed
+//! palette instead of rendering nothing.
+
+pub mod dms;
+pub mod palette;
+
+use ratatui::style::Color;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Bg,
+    Fg,
+    Dim,
+    Accent,
+    Ok,
+    Warn,
+    Critical,
+    ChartFill,
+}
+
+impl Role {
+    pub const ALL: [Role; 8] = [
+        Role::Bg,
+        Role::Fg,
+        Role::Dim,
+        Role::Accent,
+        Role::Ok,
+        Role::Warn,
+        Role::Critical,
+        Role::ChartFill,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Bg => "bg",
+            Role::Fg => "fg",
+            Role::Dim => "dim",
+            Role::Accent => "accent",
+            Role::Ok => "ok",
+            Role::Warn => "warn",
+            Role::Critical => "critical",
+            Role::ChartFill => "chart_fill",
+        }
+    }
+
+    pub(crate) fn idx(self) -> usize {
+        self as usize
+    }
+}
+
+/// A complete role table. Indexed by `Role` so `dump` and the dms overlay are
+/// a loop instead of eight copy-pasted arms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Roles([Color; 8]);
+
+impl Roles {
+    pub const fn new(c: [Color; 8]) -> Self {
+        Roles(c)
+    }
+
+    pub fn get(self, r: Role) -> Color {
+        self.0[r.idx()]
+    }
+
+    pub fn set(&mut self, r: Role, c: Color) {
+        self.0[r.idx()] = c;
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = (Role, Color)> {
+        Role::ALL.into_iter().map(move |r| (r, self.get(r)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Fixed,
+    Dynamic,
+}
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Fixed => "fixed",
+            Mode::Dynamic => "dynamic",
+        }
+    }
+}
+
+pub struct Theme {
+    pub path: PathBuf,
+    fixed: Roles,
+    dynamic: Option<Roles>,
+    /// bit i set = role i came from the dms file, not the fixed fallback
+    dynamic_src: u8,
+    mode: Mode,
+    mtime: Option<SystemTime>,
+}
+
+impl Theme {
+    pub fn load(path: impl Into<PathBuf>) -> Theme {
+        let mut t = Theme {
+            path: path.into(),
+            fixed: palette::FIXED,
+            dynamic: None,
+            dynamic_src: 0,
+            mode: Mode::Fixed,
+            mtime: None,
+        };
+        t.refresh();
+        t
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn roles(&self) -> Roles {
+        match (self.mode, self.dynamic) {
+            (Mode::Dynamic, Some(d)) => d,
+            _ => self.fixed,
+        }
+    }
+
+    /// R6: dynamic ↔ fixed. No-op when no dms palette has ever parsed, so a
+    /// broken file cannot leave the app in an empty dynamic mode.
+    pub fn toggle(&mut self) {
+        if self.dynamic.is_some() {
+            self.mode = match self.mode {
+                Mode::Dynamic => Mode::Fixed,
+                Mode::Fixed => Mode::Dynamic,
+            };
+        }
+    }
+
+    /// Re-read only when the mtime changed; the next tick is the retry.
+    /// Returns true when the visible role table changed.
+    pub fn refresh(&mut self) -> bool {
+        let mt = std::fs::metadata(&self.path)
+            .and_then(|m| m.modified())
+            .ok();
+        if mt.is_some() && mt == self.mtime {
+            return false;
+        }
+        self.mtime = mt;
+        self.reload()
+    }
+
+    /// Forced re-read. A torn or unreadable file keeps the last good palette
+    /// and never panics (test 6); a missing file likewise keeps it. A file that
+    /// parses but carries not one usable color is ignored: adopting it would
+    /// swap a good palette for the fallback on a half-written-but-valid JSON.
+    pub fn reload(&mut self) -> bool {
+        let before = self.roles();
+        if let Ok(text) = std::fs::read_to_string(&self.path)
+            && let Some((roles, src)) = dms::parse(&text)
+            && src != 0
+        {
+            let first = self.dynamic.is_none();
+            self.dynamic = Some(roles);
+            self.dynamic_src = src;
+            if first {
+                self.mode = Mode::Dynamic;
+            }
+        }
+        self.roles() != before
+    }
+
+    /// `role = #hex (source)` lines, the `--dump-theme` contract.
+    pub fn dump(&self) -> String {
+        let mut s = format!("mode = {}\n", self.mode.label());
+        if self.dynamic.is_some() {
+            s.push_str(&format!("file = {}\n", self.path.display()));
+        }
+        for (r, c) in self.roles().iter() {
+            let from_dms = self.mode == Mode::Dynamic && self.dynamic_src & (1 << r.idx()) != 0;
+            s.push_str(&format!(
+                "{} = {} ({})\n",
+                r.name(),
+                to_hex(c),
+                if from_dms { "dms" } else { "fixed" }
+            ));
+        }
+        s
+    }
+}
+
+fn to_hex(c: Color) -> String {
+    match c {
+        Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        other => format!("{other:?}"),
+    }
+}

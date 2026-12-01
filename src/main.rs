@@ -1,5 +1,6 @@
 use aegis::data::clock::SystemClock;
 use aegis::data::{ingest, store::Store};
+use aegis::theme::{Theme, dms};
 use std::path::PathBuf;
 
 /// `$CSV` override is the test seam mirroring the producer (TP §1).
@@ -53,9 +54,8 @@ fn main() {
             }
         }
         Some("--dump-theme") => {
-            // Phase 2 implements role resolution; the mode exists so the
-            // dispatch and its exit contract are testable now.
-            println!("theme: fixed purple (Phase 2)");
+            // Resolved role table: the Phase 2 acceptance check.
+            print!("{}", Theme::load(dms::default_path()).dump());
         }
         _ => {
             println!("aegis — live power and energy history (TUI lands in Phase 3)");

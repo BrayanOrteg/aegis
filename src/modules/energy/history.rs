@@ -142,7 +142,7 @@ impl History {
     ) {
         let roles = theme.roles();
         let style = |r: Role| Style::default().fg(roles.get(r));
-        f.render_widget(Block::default().style(style(Role::Bg)), area);
+        f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
 
         let (slots, res) = self.slots(now, tz);
         self.n = slots.len();

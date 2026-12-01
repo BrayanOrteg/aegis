@@ -3,8 +3,9 @@
 Live power consumption and energy history TUI for this PC. Rust + ratatui.
 Design: `docs/designs/aegis.md` (project root, rev. 3).
 
-Status: Phases 1–4 done (data spine + fold + pruner, theme, live panel,
-history with the only two animations). Phase 5: system install.
+Status: Phase 5 — the code and the user install are in place; the only
+remaining step is deploying the pruner to `/usr/local/bin` (root, see
+"Install").
 
 ## Keys
 
@@ -51,3 +52,21 @@ span, the resolution, the total and the CPU coverage.
 make check    # fmt + clippy -D warnings + cargo test + tests/prune.sh
 make install  # binary + user timer + linger (Phase 5 wires the niri stanza)
 ```
+
+## Install
+
+Installed and live: `~/.local/bin/aegis`, user timer `aegis-ingest.timer`
+(every 10 min, `Linger=yes`), `Mod+P` bind and `app-id="aegis"` window rule
+in `~/.config/niri/config.kdl`.
+
+The pruner lives in `power-meter`, which runs as root, so it needs sudo:
+
+```
+sudo install -m 755 ~/.local/bin/power-meter /usr/local/bin/power-meter
+sudo systemctl restart power-meter
+```
+
+`~/.local/bin/power-meter` is the single source of truth for that script; keep
+editing it there and re-run the two commands. `make uninstall` removes the
+binary and the timer but keeps `~/.local/share/aegis/` — deleting that
+directory deletes all folded history.

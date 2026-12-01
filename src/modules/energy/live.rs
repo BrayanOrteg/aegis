@@ -87,9 +87,7 @@ impl Live {
     }
 
     pub fn render(&self, f: &mut Frame, area: Rect, theme: &Theme, now: i64) {
-        let roles = theme.roles();
-        let style = |r: Role| Style::default().fg(roles.get(r));
-        f.render_widget(Block::default().style(style(Role::Bg)), area);
+        f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
 
         match band(area.width, area.height) {
             Band::Refuse => super::super::refuse(f, area, theme),
@@ -152,6 +150,7 @@ impl Live {
 
         let mut lines = vec![Line::default()];
         lines.push(row(
+            theme,
             "TOTAL",
             watts(total(newest)),
             Style::default()
@@ -159,10 +158,11 @@ impl Live {
                 .add_modifier(Modifier::BOLD),
             band,
         ));
-        lines.push(row("CPU", watts(newest.cpu_w), value, band));
-        lines.push(row("GPU", watts(newest.gpu_w), value, band));
+        lines.push(row(theme, "CPU", watts(newest.cpu_w), value, band));
+        lines.push(row(theme, "GPU", watts(newest.gpu_w), value, band));
         if band != Band::Compact {
             lines.push(row(
+                theme,
                 "profile",
                 newest.profile.clone().unwrap_or_else(|| "—".into()),
                 style(Role::Fg),
@@ -170,6 +170,7 @@ impl Live {
             ));
         }
         lines.push(row(
+            theme,
             "sample",
             match (age, stale) {
                 (a, true) => format!("{a} s ago — stale"),
@@ -194,11 +195,12 @@ impl Live {
 }
 
 /// Label column, then value. Compact shrinks the column so 60×16 still fits.
-fn row(label: &str, value: String, value_style: Style, band: Band) -> Line<'static> {
+fn row(theme: &Theme, label: &str, value: String, value_style: Style, band: Band) -> Line<'static> {
     let pad = if band == Band::Compact { 6 } else { 12 };
+    let label_style = Style::default().fg(theme.roles().get(Role::Dim));
     Line::from(vec![
         Span::raw("  "),
-        Span::styled(format!("{label:<pad$}"), Style::default()),
+        Span::styled(format!("{label:<pad$}"), label_style),
         Span::raw(" "),
         Span::styled(value, value_style),
     ])

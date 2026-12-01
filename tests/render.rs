@@ -103,6 +103,11 @@ fn cuj1_live_100x30() {
         find_cell(&buf, "187 W").map(|(x, y)| buf[(x, y)].fg),
         Some(Color::Rgb(0xc0, 0x30, 0xff))
     );
+    // labels are `dim`, and the screen background is a *background*: both
+    // were invisible on a real terminal when `bg` was used as the foreground.
+    let (lx, ly) = find_cell(&buf, "TOTAL").expect("label drawn");
+    assert_eq!(buf[(lx, ly)].fg, Color::Rgb(0x7a, 0x6e, 0x9e));
+    assert_eq!(buf[(lx, ly)].bg, Color::Rgb(0x0b, 0x04, 0x10));
 }
 
 #[test]

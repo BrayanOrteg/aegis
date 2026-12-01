@@ -127,7 +127,7 @@ fn event_loop(
                 crate::modules::refuse(f, area, theme);
                 return;
             }
-            f.render_widget(Block::default(), area);
+            f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
             match screen {
                 Screen::Live => live.render(f, area, theme, now.timestamp()),
                 Screen::History => history.render(f, area, theme, now, tz, anim.phase()),

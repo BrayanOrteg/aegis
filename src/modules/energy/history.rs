@@ -25,12 +25,18 @@ pub enum Resolution {
 }
 
 impl Resolution {
-    fn label(self) -> &'static str {
-        match self {
-            Resolution::Hour => "hours",
-            Resolution::Day => "days",
-            Resolution::Month => "months",
-            Resolution::Year => "years",
+    /// `1 day`, `30 days`: the count is right next to the unit, so a
+    /// `Month — 1 days` header on the 1st would be the only visible bug.
+    fn label(self, n: usize) -> &'static str {
+        match (self, n == 1) {
+            (Resolution::Hour, true) => "hour",
+            (Resolution::Hour, false) => "hours",
+            (Resolution::Day, true) => "day",
+            (Resolution::Day, false) => "days",
+            (Resolution::Month, true) => "month",
+            (Resolution::Month, false) => "months",
+            (Resolution::Year, true) => "year",
+            (Resolution::Year, false) => "years",
         }
     }
 }
@@ -231,9 +237,14 @@ impl History {
         let fg = Style::default().fg(roles.get(Role::Fg));
         let today = now.with_timezone(&tz).date_naive();
         let span = match self.range() {
-            Range::Today => format!("Today — {} {}, {}", slots.len(), res.label(), today),
+            Range::Today => format!(
+                "Today — {} {}, {}",
+                slots.len(),
+                res.label(slots.len()),
+                today
+            ),
             Range::All => match slots.first() {
-                Some(s) => format!("All — {} since {}", res.label(), s.label),
+                Some(s) => format!("All — {} since {}", res.label(slots.len()), s.label),
                 None => "All — no data".to_string(),
             },
             r => {
@@ -242,7 +253,7 @@ impl History {
                     "{} — {} {}, {} → {}",
                     r.label(),
                     slots.len(),
-                    res.label(),
+                    res.label(slots.len()),
                     from,
                     today
                 )

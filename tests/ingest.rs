@@ -1,0 +1,138 @@
+use aegis::data::clock::FixedClock;
+use aegis::data::ingest;
+use aegis::data::store::Store;
+use chrono::{TimeZone, Utc};
+use std::fs;
+use std::path::PathBuf;
+
+fn clock_at(secs: i64) -> FixedClock {
+    FixedClock(Utc.timestamp_opt(secs, 0).unwrap())
+}
+
+fn h0() -> i64 {
+    1_800_000_000 // multiple of 3600: exact hour boundary
+}
+
+fn rows_text(from: i64, count: i64) -> String {
+    (0..count)
+        .map(|k| format!("{},100.0,50.0,balanced\n", from + k * 5))
+        .collect()
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    csv: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let csv = dir.path().join("power.csv");
+        fs::write(&csv, "epoch,cpu_w,gpu_w,profile\n").unwrap();
+        Fixture { dir, csv }
+    }
+    fn store(&self) -> Store {
+        Store {
+            dir: self.dir.path().to_path_buf(),
+        }
+    }
+    fn write_csv(&self, body: &str) {
+        fs::write(&self.csv, format!("epoch,cpu_w,gpu_w,profile\n{body}")).unwrap();
+    }
+    fn append_csv(&self, body: &str) {
+        let mut cur = fs::read_to_string(&self.csv).unwrap();
+        cur.push_str(body);
+        fs::write(&self.csv, cur).unwrap();
+    }
+    fn hourly_bytes(&self) -> Vec<u8> {
+        fs::read(self.store().hourly_path()).unwrap_or_default()
+    }
+}
+
+#[test]
+fn t4_two_tranche_fold_equals_one_shot_and_is_a_noop_without_new_rows() {
+    let base = h0();
+    let all = rows_text(base, 1440); // 2 full hours, split lands MID-hour
+    let half = rows_text(base, 720); // 1 h — the original bug lived here
+
+    // one-shot
+    let a = Fixture::new();
+    a.write_csv(&all);
+    ingest::run(&a.csv, &a.store(), &clock_at(base + 7200)).unwrap();
+    let bytes_one_shot = a.hourly_bytes();
+    assert!(!bytes_one_shot.is_empty());
+
+    // two tranches: half, fold, then full, fold
+    let b = Fixture::new();
+    b.write_csv(&half);
+    let r1 = ingest::run(&b.csv, &b.store(), &clock_at(base + 3600)).unwrap();
+    assert_eq!(r1.touched_hours, 1);
+    b.append_csv(&all[half.len()..]);
+    let r2 = ingest::run(&b.csv, &b.store(), &clock_at(base + 7200)).unwrap();
+    assert_eq!(r2.touched_hours, 2); // hour 0 re-folded WHOLE, not kept as half
+    assert_eq!(b.hourly_bytes(), bytes_one_shot);
+
+    // third run with no new rows changes nothing at all
+    let before = b.hourly_bytes();
+    let r3 = ingest::run(&b.csv, &b.store(), &clock_at(base + 7200)).unwrap();
+    assert_eq!(r3.touched_hours, 0);
+    assert_eq!(b.hourly_bytes(), before);
+}
+
+#[test]
+fn t5_unterminated_last_line_dropped_empty_gpu_keeps_cpu() {
+    let base = h0();
+    let f = Fixture::new();
+    // 3 rows: complete, complete-with-empty-gpu, and an unterminated last one
+    let body = format!(
+        "{},100.0,50.0,balanced\n{},100.0,,balanced\n{},100.0,50.0,balanced",
+        base + 55,
+        base + 60,
+        base + 65
+    );
+    f.write_csv(&body); // no trailing newline: the last row is mid-write
+    let r = ingest::run(&f.csv, &f.store(), &clock_at(base + 300)).unwrap();
+    assert_eq!(r.watermark, base + 60); // the unterminated row is NOT consumed
+    let hourly = String::from_utf8(f.hourly_bytes()).unwrap();
+    // cpu joules of the empty-gpu row survived: covered 60 s? (2 intervals of 5 s each
+    // minus the first row without predecessor = 5 s) — gpu covered 0
+    assert!(
+        hourly.contains("\t5\t0\t"),
+        "cpu covered 5 s, gpu covered 0: {hourly}"
+    );
+}
+
+#[test]
+fn t7_history_survives_raw_pruning() {
+    let base = h0();
+    let f = Fixture::new();
+    // 3 days of rows, folded once (W ends at the last row)
+    let mut all = String::new();
+    for day in 0..3 {
+        all.push_str(&rows_text(base + day * 86400, 17280)); // 24 h at 5 s
+    }
+    f.write_csv(&all);
+    let end = base + 3 * 86400;
+    ingest::run(&f.csv, &f.store(), &clock_at(end)).unwrap();
+    let full = f.hourly_bytes();
+    assert!(!full.is_empty());
+
+    // the pruner deletes everything older than 2 days (W is fresh, so
+    // R4's cutoff is now-2d) — history must not change on the next fold
+    let kept: String = all
+        .lines()
+        .filter(|l| {
+            l.split(',')
+                .next()
+                .unwrap_or("0")
+                .parse::<i64>()
+                .unwrap_or(0)
+                >= end - 172800
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    f.write_csv(&kept);
+    let r = ingest::run(&f.csv, &f.store(), &clock_at(end + 60)).unwrap();
+    assert_eq!(r.touched_hours, 0);
+    assert_eq!(f.hourly_bytes(), full); // CUJ 6: history survived the raw data
+}

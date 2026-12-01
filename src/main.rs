@@ -1,0 +1,64 @@
+use aegis::data::clock::SystemClock;
+use aegis::data::{ingest, store::Store};
+use std::path::PathBuf;
+
+/// `$CSV` override is the test seam mirroring the producer (TP §1).
+fn csv_path() -> PathBuf {
+    match std::env::var("CSV") {
+        Ok(p) => PathBuf::from(p),
+        Err(_) => PathBuf::from("/var/lib/power-meter/power.csv"), // isolation-gate:allow
+    }
+}
+
+fn data_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("AEGIS_DATA") {
+        return PathBuf::from(d);
+    }
+    let xdg = std::env::var("XDG_DATA_HOME")
+        .ok()
+        .filter(|s| !s.is_empty());
+    match xdg {
+        Some(b) if PathBuf::from(&b).is_absolute() => PathBuf::from(b).join("aegis"),
+        Some(b) => {
+            eprintln!("warning: XDG_DATA_HOME={b:?} is not absolute; using ~/.local/share");
+            home().join(".local/share/aegis")
+        }
+        None => home().join(".local/share/aegis"),
+    }
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
+}
+
+fn main() {
+    let arg = std::env::args().nth(1);
+    match arg.as_deref() {
+        Some("--ingest") => {
+            let store = Store { dir: data_dir() };
+            match ingest::run(&csv_path(), &store, &SystemClock) {
+                Ok(r) if r.skipped_locked => {
+                    println!("ingest: another fold is running, skipped");
+                }
+                Ok(r) => {
+                    println!(
+                        "ingest: {} hours folded, watermark {}, history_lost_before {:?}",
+                        r.touched_hours, r.watermark, r.history_lost_before
+                    );
+                }
+                Err(e) => {
+                    eprintln!("ingest FAILED (watermark unmoved): {e:?}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Some("--dump-theme") => {
+            // Phase 2 implements role resolution; the mode exists so the
+            // dispatch and its exit contract are testable now.
+            println!("theme: fixed purple (Phase 2)");
+        }
+        _ => {
+            println!("aegis — live power and energy history (TUI lands in Phase 3)");
+        }
+    }
+}

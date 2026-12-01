@@ -1,0 +1,6 @@
+[Unit]
+Description=Aegis energy fold (hourly buckets from raw CSV)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/aegis --ingest

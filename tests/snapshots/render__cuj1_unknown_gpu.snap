@@ -1,0 +1,13 @@
+---
+source: tests/render.rs
+expression: text
+---
+ aegis · energy · fixed
+
+  TOTAL        —
+  CPU          132 W
+  GPU          —
+  profile      balanced
+  sample       2 s ago
+
+  kWh = watts summed over time (estimated from 5 s samples)

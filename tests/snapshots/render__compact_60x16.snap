@@ -1,0 +1,10 @@
+---
+source: tests/render.rs
+expression: text
+---
+ aegis · energy · fixed
+
+  TOTAL  187 W
+  CPU    132 W
+  GPU    55 W
+  sample 3 s ago

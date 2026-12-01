@@ -1,3 +1,4 @@
+use aegis::app;
 use aegis::data::clock::SystemClock;
 use aegis::data::{ingest, store::Store};
 use aegis::theme::{Theme, dms};
@@ -58,7 +59,10 @@ fn main() {
             print!("{}", Theme::load(dms::default_path()).dump());
         }
         _ => {
-            println!("aegis — live power and energy history (TUI lands in Phase 3)");
+            if let Err(e) = app::run(csv_path()) {
+                eprintln!("aegis: {e}"); // the terminal is already restored
+                std::process::exit(1);
+            }
         }
     }
 }

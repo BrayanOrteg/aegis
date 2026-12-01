@@ -3,8 +3,19 @@
 Live power consumption and energy history TUI for this PC. Rust + ratatui.
 Design: `docs/designs/aegis.md` (project root, rev. 3).
 
-Status: Phase 1 done (data spine + fold + pruner). Phases 2–5: theme, TUI,
-history, system install.
+Status: Phases 1–3 done (data spine + fold + pruner, theme, live TUI shell).
+Phase 4: history + animations. Phase 5: system install.
+
+## Keys (v1 so far)
+
+`q` / `Esc` quit · `r` re-read the CSV now · `c` toggle dynamic ↔ fixed theme.
+
+## Screen bands
+
+The design promises "correct at 80×24", a 70×20 degrade band and a refusal
+under 60×16 but never spelled out the steps; `live::band` is that ladder:
+`≥90×28` full (adds the kWh bridge line) · `≥70×20` standard · `≥60×16`
+compact (drops the profile chip) · anything smaller refuses with a message.
 
 ## Rules that bind every contributor
 

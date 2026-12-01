@@ -244,7 +244,7 @@ impl History {
                 today
             ),
             Range::All => match slots.first() {
-                Some(s) => format!("All — {} since {}", res.label(slots.len()), s.label),
+                Some(s) => format!("All — {} since {}", res.label(0), s.label),
                 None => "All — no data".to_string(),
             },
             r => {

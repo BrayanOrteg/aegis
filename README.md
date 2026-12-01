@@ -3,9 +3,9 @@
 Live power consumption and energy history TUI for this PC. Rust + ratatui.
 Design: `docs/designs/aegis.md` (project root, rev. 3).
 
-Status: Phase 5 — the code and the user install are in place; the only
-remaining step is deploying the pruner to `/usr/local/bin` (root, see
-"Install").
+Status: v1 complete. All five phases' exit criteria are met on the real
+machine: live panel, hourly/daily/monthly history, the fold timer, the pruner
+and the `Mod+P` launch.
 
 ## Keys
 

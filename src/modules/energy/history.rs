@@ -178,7 +178,10 @@ impl History {
 
         super::header(f, rows[0], theme);
 
-        f.render_widget(Paragraph::new(self.summary(&slots, res, ctx)), rows[1]);
+        f.render_widget(
+            Paragraph::new(self.summary(&slots, res, ctx, area.width)),
+            rows[1],
+        );
 
         if self.unavailable {
             f.render_widget(
@@ -230,7 +233,13 @@ impl History {
         f.render_widget(Paragraph::new(self.keys(theme)), rows[5]);
     }
 
-    fn summary(&self, slots: &[Slot], res: Resolution, ctx: &FrameCtx) -> Text<'static> {
+    fn summary(
+        &self,
+        slots: &[Slot],
+        res: Resolution,
+        ctx: &FrameCtx,
+        width: u16,
+    ) -> Text<'static> {
         let theme = ctx.theme;
         let (now, tz, tariff) = (ctx.now, ctx.tz, ctx.tariff);
         let roles = theme.roles();
@@ -271,7 +280,7 @@ impl History {
         let pct = bucket::coverage(covered, expected);
         let kwh = uj as f64 / 3.6e12;
         let mut total = format!("total {kwh:.4} kWh");
-        if let Some(m) = tariff.money(kwh) {
+        if let Some(m) = tariff.money(kwh, ctx.price) {
             total.push_str(&format!(" ≈ {m}"));
         }
         spans.extend([
@@ -287,8 +296,16 @@ impl History {
                 },
             ),
         ]);
-        if let Some(r) = tariff.rate_text() {
-            spans.extend([Span::styled("  ·  ", dim), Span::styled(r, dim)]);
+        // The rate is the first thing to go when the line runs out of room:
+        // it is on the live screen too, and a clipped "$900/kWh margina" is
+        // worse than no rate at all.
+        if let Some(r) = tariff.rate_short(ctx.price) {
+            let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+            // 5 is the "  ·  " separator, counted exactly: off by one here is
+            // the difference between "fits" and "margina".
+            if used + r.chars().count() + 5 <= width as usize {
+                spans.extend([Span::styled("  ·  ", dim), Span::styled(r, dim)]);
+            }
         }
         Text::from(Line::from(spans))
     }
@@ -308,7 +325,7 @@ impl History {
             spans.push(Span::styled("no data", style(Role::Critical)));
         } else {
             let mut kwh = format!("{:.4} kWh", s.kwh());
-            if let Some(m) = tariff.money(s.kwh()) {
+            if let Some(m) = tariff.money(s.kwh(), ctx.price) {
                 kwh.push_str(&format!(" ≈ {m}"));
             }
             spans.push(Span::styled(format!("{kwh}  "), style(Role::Fg)));
@@ -342,7 +359,7 @@ impl History {
 
     fn keys(&self, theme: &Theme) -> Text<'static> {
         Text::from(Line::from(Span::styled(
-            " ← → select · t w m a range · l live · q quit",
+            " ← → select · t w m a range · p price · l live · q quit",
             val_style(theme, Role::Dim),
         )))
     }
@@ -408,10 +425,12 @@ impl Widget for Bars<'_> {
             if x + cell_w as u16 > area.x + area.width {
                 break;
             }
+            // A gap is absence, not a fault: it recedes so the measured bars
+            // are the subject. `critical` is reserved for what is broken.
             let color = if self.sel == Some(i) {
                 self.roles.get(Role::Accent)
             } else if s.gap {
-                self.roles.get(Role::Critical)
+                self.roles.get(Role::Dim)
             } else {
                 self.roles.get(Role::ChartFill)
             };
@@ -435,7 +454,10 @@ impl Widget for Bars<'_> {
                         let sym = if row == h - bh {
                             anim::tide(self.phase)
                         } else {
-                            '█'
+                            // 0 at the crest, 1 at the seabed: the deep end
+                            // is the dense one, like water
+                            let d = (row - (h - bh)) as f64 / bh as f64;
+                            anim::shade(d)
                         };
                         c.set_symbol(&sym.to_string()).set_fg(color);
                     }

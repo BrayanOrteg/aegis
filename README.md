@@ -10,8 +10,8 @@ and the `Mod+P` launch.
 ## Keys
 
 `q` / `Esc` quit · `t` `w` `m` `a` history range (Today / Week / Month / All)
-· `l` back to live · `←` `→` select a bar · `r` re-read now · `c` toggle
-dynamic ↔ fixed theme.
+· `l` back to live · `←` `→` or click to select a bar · `r` re-read now ·
+`c` toggle dynamic ↔ fixed theme · `p` toggle the price reading.
 
 ## Today's running total and money (COP)
 
@@ -30,12 +30,26 @@ is never guessed:
   label = Sample utility A, subsistencia (nov-2026)
 ```
 
-No file, no price: the money sections simply do not exist. The rate and its
+No file, no price: the money sections simply do not exist.
+
+`p` switches between the two readings of the same contract, and the screen
+says which one it is showing: `@ $500/kWh media` (what the household pays on
+average) or `@ $900/kWh marginal` (what this PC adds once the home has passed
+its 173 kWh tranche — the honest one for a house with a fridge). The rate and its
 label are printed next to the numbers so they stay auditable. Sample publishes
 utility A at $500/kWh up to the household's 173 kWh/month subsistence and
 $900/kWh above it (regulated, nov-2026); aegis measures only this PC and
 cannot see the rest of the household, so the figure is optimistic once the
 home crosses that step.
+
+## Chart texture
+
+Bars are graded by depth — `░` at the crest, `▓`, then `█` at the seabed — and
+the crest itself is the only animated cell of a bar. The gradient is phaseless:
+it costs the same cells as a flat fill and moves nothing, which is what lets it
+exist at all in an app that measures the machine it runs on. Gaps are drawn in
+`dim`, not `critical`: absence is not a fault, and the measured bars should be
+the subject of the screen.
 
 The mouse is click-only: clicking a bar in the history view selects it. No
 hover, no scroll, no motion tracking (that last part is deliberate: motion

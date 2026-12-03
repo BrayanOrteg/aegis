@@ -12,4 +12,5 @@ expression: text
   today        0.4500 kWh ≈ $241
   recorded     3 h
 
-  kWh = watts summed over time (5 s samples) · @ $536/kWh Sample utility A, subsistencia (nov-2026)
+  kWh = watts summed over time (estimated from 5 s samples)
+  @ $536/kWh media · Sample utility A, subsistencia (nov-2026)

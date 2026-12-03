@@ -1,0 +1,16 @@
+---
+source: tests/render.rs
+expression: marg
+---
+ aegis · energy · fixed
+
+  TOTAL        187 W
+  CPU          132 W
+  GPU          55 W
+  profile      balanced
+  sample       3 s ago
+  today        0.4500 kWh ≈ $432
+  recorded     3 h
+
+  kWh = watts summed over time (estimated from 5 s samples)
+  @ $960/kWh marginal · Sample utility A, tarifa plena (nov-2026)

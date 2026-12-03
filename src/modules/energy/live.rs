@@ -98,7 +98,7 @@ impl Live {
         match band(area.width, area.height) {
             Band::Refuse => super::super::refuse(f, area, theme),
             band => {
-                let body = self.body(ctx, band, area.width);
+                let body = self.body(ctx, band);
                 let rows =
                     Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).split(area);
                 super::header(f, rows[0], theme);
@@ -107,7 +107,7 @@ impl Live {
         }
     }
 
-    fn body(&self, ctx: &FrameCtx, band: Band, width: u16) -> Text<'static> {
+    fn body(&self, ctx: &FrameCtx, band: Band) -> Text<'static> {
         let theme = ctx.theme;
         let tariff = ctx.tariff;
         let now = ctx.now.timestamp();
@@ -194,7 +194,7 @@ impl Live {
         if band != Band::Compact {
             let t = bucket::today(&self.buckets, ctx.now, ctx.tz);
             let value = match t.kwh {
-                Some(k) => match tariff.money(k) {
+                Some(k) => match tariff.money(k, ctx.price) {
                     Some(m) => format!("{k:.4} kWh ≈ {m}"),
                     None => format!("{k:.4} kWh"),
                 },
@@ -211,22 +211,27 @@ impl Live {
         }
 
         if band == Band::Full {
-            let mut bridge = match tariff.rate_text() {
-                Some(r) => format!("kWh = watts summed over time (5 s samples) · {r}"),
-                None => "kWh = watts summed over time (estimated from 5 s samples)".to_string(),
-            };
-            // The source of the price belongs on screen, but never half of it:
-            // a clipped "Sample utilit" is worse than no label at all.
-            if let Some(label) = tariff.label()
-                && (bridge.len() + label.len() + 3) <= width as usize
-            {
-                bridge = format!("{bridge} {label}");
-            }
+            // The sentence is fixed by TP §6, so the price goes on its own
+            // line rather than wearing it down.
             lines.push(Line::default());
             lines.push(Line::from(vec![
                 Span::raw("  "),
-                Span::styled(bridge, style(Role::Dim)),
+                Span::styled(
+                    "kWh = watts summed over time (estimated from 5 s samples)",
+                    style(Role::Dim),
+                ),
             ]));
+            if let Some(rate) = tariff.rate_text(ctx.price) {
+                // The source of the price belongs on screen. It can never be
+                // clipped: the loader caps a label at 48 chars and this line
+                // only exists from 90 columns up, and `  @ $900/kWh marginal`
+                // plus ` · ` is 21.
+                let line = match tariff.label(ctx.price) {
+                    Some(label) => format!("  {rate} · {label}"),
+                    None => format!("  {rate}"),
+                };
+                lines.push(Line::from(Span::styled(line, style(Role::Dim))));
+            }
         }
         Text::from(lines)
     }

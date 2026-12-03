@@ -28,6 +28,21 @@ pub fn tide(phase: u64) -> char {
     if (phase / 2) % 2 == 1 { '▀' } else { '█' }
 }
 
+/// Depth shading of the water below the crest: dense at the bottom, thin at
+/// the surface. Same number of cells as a flat fill, so it costs nothing:
+/// only the glyph changes, never the height, which is the measured level.
+pub fn shade(depth: f64) -> char {
+    if depth > 0.75 {
+        '█'
+    } else if depth > 0.5 {
+        '▓'
+    } else if depth > 0.25 {
+        '▒'
+    } else {
+        '░'
+    }
+}
+
 /// A gap's column: deterministic noise, one glyph per cell.
 pub fn glitch(phase: u64, cell: usize) -> char {
     const G: [char; 4] = ['░', '▒', '┄', '╱'];

@@ -6,7 +6,7 @@ use aegis::app::{FrameCtx, ModuleEvent};
 use aegis::data::bucket::{self, Bucket};
 use aegis::modules::energy::history::{History, pct_text};
 use aegis::screen::Range;
-use aegis::tariff::Tariff;
+use aegis::tariff::{Price, Tariff};
 use aegis::theme::Theme;
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use chrono_tz::Europe::Madrid;
@@ -65,6 +65,7 @@ fn draw_at(h: &mut History, w: u16, hgt: u16, phase: u64, tariff: &Tariff) -> (S
         now: now(),
         tz: Madrid,
         phase,
+        price: Price::default(),
     };
     let mut term = Terminal::new(TestBackend::new(w, hgt)).unwrap();
     term.draw(|f| {
@@ -390,7 +391,10 @@ fn money_appears_in_the_summary_and_the_selected_bar() {
     insta::assert_snapshot!("cuj2_today_cop", text);
     // 21 h x 0.1 kWh = 2.1 kWh -> 1124,99 pesos, grouped Colombian-style
     assert!(text.contains("total 2.1000 kWh ≈ $1.125"), "{text}");
-    assert!(text.contains("@ $536/kWh"), "the rate is auditable: {text}");
+    assert!(
+        text.contains("@ $536 media"),
+        "the rate is auditable: {text}"
+    );
     assert!(
         text.contains("0.1000 kWh ≈ $54"),
         "the selected bar: {text}"
@@ -400,4 +404,75 @@ fn money_appears_in_the_summary_and_the_selected_bar() {
     let (plain, _) = draw_at(&mut h, 100, 30, 0, &Tariff::default());
     assert!(!plain.contains("≈"), "{plain}");
     assert!(!plain.contains("/kWh"), "{plain}");
+}
+
+#[test]
+fn the_gradient_is_texture_and_not_data() {
+    let day = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+    let mut h = history(Range::Today, day_with_holes(day, Madrid, &[12, 13, 14]));
+    let (_, full) = draw(&mut h, 100, 30, 0);
+    let (_, other) = draw(&mut h, 100, 30, 3);
+
+    // 24 bars over 100 columns: cell_w 4, x0 2, so columns 2..5 are hour 0,
+    // the tallest bar in the fixture. The chart occupies rows 2..26.
+    let filled = |buf: &Buffer, x: u16| -> usize {
+        (2u16..27).filter(|&y| buf[(x, y)].symbol() != " ").count()
+    };
+    for x in 2..6u16 {
+        assert_eq!(
+            filled(&full, x),
+            filled(&other, x),
+            "the phase may change the crest glyph, never the measured level"
+        );
+    }
+
+    let column: Vec<&str> = (2u16..27).map(|y| full[(2, y)].symbol()).collect();
+    let densities = ["█", "▓", "▒", "░"]
+        .iter()
+        .filter(|g| column.contains(g))
+        .count();
+    assert!(
+        densities >= 3,
+        "the fill must be graded, not flat: {column:?}"
+    );
+    // and the deep end is the dense one
+    assert_eq!(column[1], "░", "just under the crest is the thin end");
+    assert_eq!(column[24], "█", "the seabed is the dense end");
+}
+
+#[test]
+fn the_summary_drops_the_rate_whole_rather_than_clipping_it() {
+    let day = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+    let mut h = history(Range::Today, day_with_holes(day, Madrid, &[12, 13, 14]));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tariff");
+    std::fs::write(
+        &path,
+        "cop_per_kwh = 535.71\ncop_per_kwh_above = 960.38\nlabel_above = plena\n",
+    )
+    .unwrap();
+    let tariff = Tariff::load(&path);
+
+    // 100 columns is where the marginal reading used to run off the edge
+    let (text, _) = draw_at(&mut h, 100, 30, 0, &tariff);
+    assert!(
+        text.contains("total 2.1000 kWh ≈ $1.125"),
+        "the money stays: {text}"
+    );
+    for w in [99u16, 100, 101, 102] {
+        let (t, _) = draw_at(&mut h, w, 30, 0, &tariff);
+        let line = t.lines().find(|l| l.starts_with(" Today")).unwrap();
+        assert!(line.chars().count() <= w as usize, "{w}: {line}");
+        if let Some(i) = line.find("@ $") {
+            let rate = &line[i..];
+            assert!(
+                rate.ends_with("media") || rate.ends_with("marginal"),
+                "the rate must appear whole or not at all at {w}: {rate:?}"
+            );
+        }
+    }
+
+    // a wide screen gets the rate
+    let (wide, _) = draw_at(&mut h, 120, 30, 0, &tariff);
+    assert!(wide.contains("@ $536 media"), "{wide}");
 }

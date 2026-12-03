@@ -11,7 +11,7 @@ use crate::data::store::Store;
 use crate::modules::energy::history::History;
 use crate::modules::energy::live::{self, Live};
 use crate::screen::{Range, Screen};
-use crate::tariff::Tariff;
+use crate::tariff::{Price, Tariff};
 use crate::theme::{Theme, dms};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -47,6 +47,8 @@ pub struct FrameCtx<'a> {
     pub tz: Tz,
     /// Animation phase; a screen that does not animate ignores it.
     pub phase: u64,
+    /// Which contract rate the money on screen answers for (`p`).
+    pub price: Price,
 }
 
 /// R7 module event set.
@@ -114,6 +116,7 @@ fn event_loop(
     let mut history = History::default();
     let mut screen = Screen::Live;
     let mut anim = Anim::default();
+    let mut price = Price::default();
 
     loop {
         // Blocks up to one tick; a key arriving earlier is the same as a tick.
@@ -140,6 +143,12 @@ fn event_loop(
                             let _ = kick.send(()); // worker re-reads now
                         }
                         KeyCode::Char('l') => screen = Screen::Live,
+                        KeyCode::Char('p') if tariff.two_rates() => {
+                            price = match price {
+                                Price::Subsistence => Price::Full,
+                                Price::Full => Price::Subsistence,
+                            };
+                        }
                         _ => {}
                     }
                 }
@@ -185,6 +194,7 @@ fn event_loop(
                 now,
                 tz,
                 phase: anim.phase(),
+                price,
             };
             match screen {
                 Screen::Live => live.render(f, area, &ctx),

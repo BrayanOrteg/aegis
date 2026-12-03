@@ -6,7 +6,7 @@ use aegis::app::{FrameCtx, ModuleEvent};
 use aegis::data::bucket::Bucket;
 use aegis::data::csv::Sample;
 use aegis::modules::energy::live::{self, Band, Live};
-use aegis::tariff::Tariff;
+use aegis::tariff::{Price, Tariff};
 use aegis::theme::Theme;
 use chrono::{Datelike, TimeZone, Utc};
 use chrono_tz::Europe::Madrid;
@@ -42,6 +42,17 @@ fn draw(live: &Live, w: u16, h: u16, now: i64) -> (String, Buffer) {
 }
 
 fn draw_at(live: &Live, w: u16, h: u16, now: i64, tariff: &Tariff) -> (String, Buffer) {
+    draw_at_price(live, w, h, now, tariff, Price::default())
+}
+
+fn draw_at_price(
+    live: &Live,
+    w: u16,
+    h: u16,
+    now: i64,
+    tariff: &Tariff,
+    price: Price,
+) -> (String, Buffer) {
     let theme = Theme::load("/nonexistent/aegis-test/dms-colors.json");
     let now = Utc.timestamp_opt(now, 0).single().unwrap();
     let ctx = FrameCtx {
@@ -50,6 +61,7 @@ fn draw_at(live: &Live, w: u16, h: u16, now: i64, tariff: &Tariff) -> (String, B
         now,
         tz: Madrid,
         phase: 0,
+        price,
     };
     let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
     term.draw(|f| live.render(f, f.area(), &ctx)).unwrap();
@@ -275,8 +287,6 @@ fn tariff_at(rate: f64) -> Tariff {
         format!("cop_per_kwh = {rate}\nlabel = Sample utility A, subsistencia (nov-2026)\n"),
     )
     .unwrap();
-    // keep the dir alive for the process's life: the value is already parsed
-    let _ = std::fs::read_to_string(&path);
     Tariff::load(&path)
 }
 
@@ -300,7 +310,7 @@ fn live_shows_todays_running_total_and_the_hours_recorded() {
     assert_eq!(value_of(&text, "today"), "0.4500 kWh ≈ $241");
     assert_eq!(value_of(&text, "recorded"), "3 h");
     assert!(
-        text.contains("@ $536/kWh Sample utility A"),
+        text.contains("@ $536/kWh media · Sample utility A"),
         "the rate and its source belong on screen: {text}"
     );
 }
@@ -329,7 +339,7 @@ fn compact_drops_the_running_total_but_keeps_the_present() {
 }
 
 #[test]
-fn the_price_label_is_whole_or_absent() {
+fn the_longest_allowed_label_is_never_clipped() {
     let mut live = Live::default();
     live.apply(ModuleEvent::Samples(vec![sample(
         T0,
@@ -338,18 +348,61 @@ fn the_price_label_is_whole_or_absent() {
         "balanced",
     )]));
     live.apply(ModuleEvent::Buckets(vec![hour_bucket(T0, 8, 100.0, 50.0)]));
-    let tariff = tariff_at(535.71);
-
-    let (wide, _) = draw_at(&live, 100, 30, T0 + 3, &tariff);
-    assert!(wide.contains("@ $536/kWh Sample utility A"), "{wide}");
-
-    let (narrow, _) = draw_at(&live, 90, 30, T0 + 3, &tariff);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tariff");
+    std::fs::write(
+        &path,
+        format!("cop_per_kwh = 535.71\nlabel = {}\n", "e".repeat(60)),
+    )
+    .unwrap();
+    let tariff = Tariff::load(&path);
+    // 90 columns is the narrowest screen that prints the price line at all
+    let (text, _) = draw_at(&live, 90, 30, T0 + 3, &tariff);
     assert!(
-        narrow.contains("@ $536/kWh"),
-        "the rate still fits: {narrow}"
+        text.contains(&format!("@ $536/kWh media · {}", "e".repeat(48))),
+        "the loader's 48-char cap must land whole: {text}"
     );
     assert!(
-        !narrow.contains("Sample"),
-        "no half-written label: {narrow}"
+        !text.contains(&"e".repeat(49)),
+        "and never overflow: {text}"
     );
+}
+
+#[test]
+fn the_two_readings_of_the_contract_are_both_showable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tariff");
+    std::fs::write(
+        &path,
+        "cop_per_kwh = 535.71\nlabel = Sample utility A, subsistencia (nov-2026)\n\
+         cop_per_kwh_above = 960.38\nlabel_above = Sample utility A, tarifa plena (nov-2026)\n",
+    )
+    .unwrap();
+    let tariff = Tariff::load(&path);
+    assert!(tariff.two_rates());
+
+    let mut live = Live::default();
+    live.apply(ModuleEvent::Samples(vec![sample(
+        T0,
+        Some(132.0),
+        Some(55.0),
+        "balanced",
+    )]));
+    live.apply(ModuleEvent::Buckets(vec![
+        hour_bucket(T0, 8, 100.0, 50.0),
+        hour_bucket(T0, 9, 100.0, 50.0),
+        hour_bucket(T0, 10, 100.0, 50.0),
+    ]));
+
+    let (avg, _) = draw_at_price(&live, 100, 30, T0 + 3, &tariff, Price::Subsistence);
+    let (marg, _) = draw_at_price(&live, 100, 30, T0 + 3, &tariff, Price::Full);
+    assert!(avg.contains("0.4500 kWh ≈ $241"), "{avg}");
+    assert!(marg.contains("0.4500 kWh ≈ $432"), "{marg}");
+    assert!(avg.contains("@ $536/kWh media"), "{avg}");
+    assert!(marg.contains("@ $960/kWh marginal"), "{marg}");
+    assert!(
+        marg.contains("marginal · Sample utility A, tarifa plena"),
+        "the label follows the rate: {marg}"
+    );
+    insta::assert_snapshot!("live_price_marginal", marg);
 }

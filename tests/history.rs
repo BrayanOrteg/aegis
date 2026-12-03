@@ -326,3 +326,37 @@ fn a_day_whose_midnight_is_skipped_by_dst_is_still_23_hours() {
     assert_eq!(slots.iter().map(|s| s.expected_s).sum::<u32>(), 82_800);
     assert_eq!(slots[0].label, "01:00", "the first existing local hour");
 }
+
+#[test]
+fn an_eleven_hour_downtime_hole_shows_coverage_and_not_zeros() {
+    // the shape of the real CSV: 11 h with the machine off, plus a reboot at
+    // 01:46 that leaves that hour covered only to the minute it came up.
+    let day = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+    let start = local_midnight(day, Madrid);
+    let mut buckets = day_with_holes(day, Madrid, &(6..17).collect::<Vec<u32>>());
+    buckets.retain(|b| b.hour_utc != start + 3600);
+    buckets.push(bucket_at(start + 3600, 100.0, 2760));
+
+    let mut h = history(Range::Today, buckets);
+    let (text, _) = draw(&mut h, 100, 30, 0);
+    insta::assert_snapshot!("cuj2_downtime_11h", text);
+
+    let want = (12 * 3600 + 2760) as f64 * 100.0 / 86_400.0;
+    assert!(
+        text.contains(&format!("coverage {}", pct_text(want))),
+        "{text}"
+    );
+    assert!(
+        !text.contains("0.0000 kWh"),
+        "a hole is not zero energy:\n{text}"
+    );
+
+    // the short hour, clicked (100 cols / 24 bars: cell_w 4, x0 2, so 7 is bar 1)
+    h.on_mouse(7, 10);
+    let (text, _) = draw(&mut h, 100, 30, 0);
+    assert!(text.contains("▶ 01:00"), "{text}");
+    assert!(
+        text.contains("cpu 76.7 %"),
+        "the reboot hour is not fully covered:\n{text}"
+    );
+}

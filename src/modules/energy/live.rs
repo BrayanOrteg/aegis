@@ -4,7 +4,8 @@
 //! source / collecting) are rendered from module state only, so a snapshot
 //! with a `FixedClock` fully pins the screen.
 
-use crate::app::{Action, ModuleEvent};
+use crate::app::{Action, FrameCtx, ModuleEvent};
+use crate::data::bucket::{self, Bucket};
 use crate::data::clock::Clock;
 use crate::data::csv::Sample;
 use crate::theme::{Role, Theme};
@@ -49,6 +50,9 @@ pub fn band(w: u16, h: u16) -> Band {
 #[derive(Default)]
 pub struct Live {
     samples: Vec<Sample>,
+    /// The fold's output: the live panel needs today's running total, which is
+    /// bucket data, not the 20-minute sample tail.
+    buckets: Vec<Bucket>,
     failed: Option<String>,
 }
 
@@ -63,7 +67,8 @@ impl Live {
                 self.samples.clear();
                 self.failed = Some(m);
             }
-            _ => {}
+            ModuleEvent::Buckets(b) => self.buckets = b,
+            ModuleEvent::HistoryUnavailable => self.buckets.clear(),
         }
     }
 
@@ -86,13 +91,14 @@ impl Live {
         Action::None
     }
 
-    pub fn render(&self, f: &mut Frame, area: Rect, theme: &Theme, now: i64) {
+    pub fn render(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx) {
+        let theme = ctx.theme;
         f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
 
         match band(area.width, area.height) {
             Band::Refuse => super::super::refuse(f, area, theme),
             band => {
-                let body = self.body(theme, now, band);
+                let body = self.body(ctx, band, area.width);
                 let rows =
                     Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).split(area);
                 super::header(f, rows[0], theme);
@@ -101,7 +107,10 @@ impl Live {
         }
     }
 
-    fn body(&self, theme: &Theme, now: i64, band: Band) -> Text<'static> {
+    fn body(&self, ctx: &FrameCtx, band: Band, width: u16) -> Text<'static> {
+        let theme = ctx.theme;
+        let tariff = ctx.tariff;
+        let now = ctx.now.timestamp();
         let roles = theme.roles();
         let style = |r: Role| Style::default().fg(roles.get(r));
 
@@ -180,14 +189,43 @@ impl Live {
             band,
         ));
 
+        // Compact has no room for a running total; it is the one line the
+        // ladder can drop without lying about the present.
+        if band != Band::Compact {
+            let t = bucket::today(&self.buckets, ctx.now, ctx.tz);
+            let value = match t.kwh {
+                Some(k) => match tariff.money(k) {
+                    Some(m) => format!("{k:.4} kWh ≈ {m}"),
+                    None => format!("{k:.4} kWh"),
+                },
+                None => "—".into(),
+            };
+            lines.push(row(theme, "today", value, style(Role::Fg), band));
+            lines.push(row(
+                theme,
+                "recorded",
+                format!("{} h", t.hours),
+                style(Role::Dim),
+                band,
+            ));
+        }
+
         if band == Band::Full {
+            let mut bridge = match tariff.rate_text() {
+                Some(r) => format!("kWh = watts summed over time (5 s samples) · {r}"),
+                None => "kWh = watts summed over time (estimated from 5 s samples)".to_string(),
+            };
+            // The source of the price belongs on screen, but never half of it:
+            // a clipped "Sample utilit" is worse than no label at all.
+            if let Some(label) = tariff.label()
+                && (bridge.len() + label.len() + 3) <= width as usize
+            {
+                bridge = format!("{bridge} {label}");
+            }
             lines.push(Line::default());
             lines.push(Line::from(vec![
                 Span::raw("  "),
-                Span::styled(
-                    "kWh = watts summed over time (estimated from 5 s samples)",
-                    style(Role::Dim),
-                ),
+                Span::styled(bridge, style(Role::Dim)),
             ]));
         }
         Text::from(lines)

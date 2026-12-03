@@ -9,5 +9,7 @@ expression: text
   GPU          —
   profile      balanced
   sample       2 s ago
+  today        —
+  recorded     0 h
 
   kWh = watts summed over time (estimated from 5 s samples)

@@ -2,10 +2,11 @@
 //! (history survives the raw data), plus the R5 ladder and the DST day shapes.
 //! Nothing here touches a real file, clock or terminal.
 
-use aegis::app::ModuleEvent;
+use aegis::app::{FrameCtx, ModuleEvent};
 use aegis::data::bucket::{self, Bucket};
 use aegis::modules::energy::history::{History, pct_text};
 use aegis::screen::Range;
+use aegis::tariff::Tariff;
 use aegis::theme::Theme;
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use chrono_tz::Europe::Madrid;
@@ -53,11 +54,22 @@ fn history(range: Range, buckets: Vec<Bucket>) -> History {
 }
 
 fn draw(h: &mut History, w: u16, hgt: u16, phase: u64) -> (String, Buffer) {
+    draw_at(h, w, hgt, phase, &Tariff::default())
+}
+
+fn draw_at(h: &mut History, w: u16, hgt: u16, phase: u64, tariff: &Tariff) -> (String, Buffer) {
     let theme = Theme::load("/nonexistent/aegis-test/dms-colors.json");
+    let ctx = FrameCtx {
+        theme: &theme,
+        tariff,
+        now: now(),
+        tz: Madrid,
+        phase,
+    };
     let mut term = Terminal::new(TestBackend::new(w, hgt)).unwrap();
     term.draw(|f| {
         let area = f.area();
-        h.render(f, area, &theme, now(), Madrid, phase)
+        h.render(f, area, &ctx)
     })
     .unwrap();
     let buf = term.backend().buffer().clone();
@@ -359,4 +371,33 @@ fn an_eleven_hour_downtime_hole_shows_coverage_and_not_zeros() {
         text.contains("cpu 76.7 %"),
         "the reboot hour is not fully covered:\n{text}"
     );
+}
+
+/// Sample utility A, subsistencia: the number is a contract, so a test owns
+/// its own copy instead of trusting a machine's config file.
+fn calif_tariff() -> Tariff {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tariff");
+    std::fs::write(&path, "cop_per_kwh = 535.71\nlabel = Sample utility A\n").unwrap();
+    Tariff::load(&path)
+}
+
+#[test]
+fn money_appears_in_the_summary_and_the_selected_bar() {
+    let day = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+    let mut h = history(Range::Today, day_with_holes(day, Madrid, &[12, 13, 14]));
+    let (text, _) = draw_at(&mut h, 100, 30, 0, &calif_tariff());
+    insta::assert_snapshot!("cuj2_today_cop", text);
+    // 21 h x 0.1 kWh = 2.1 kWh -> 1124,99 pesos, grouped Colombian-style
+    assert!(text.contains("total 2.1000 kWh ≈ $1.125"), "{text}");
+    assert!(text.contains("@ $536/kWh"), "the rate is auditable: {text}");
+    assert!(
+        text.contains("0.1000 kWh ≈ $54"),
+        "the selected bar: {text}"
+    );
+
+    // and without a tariff the money sections do not exist at all
+    let (plain, _) = draw_at(&mut h, 100, 30, 0, &Tariff::default());
+    assert!(!plain.contains("≈"), "{plain}");
+    assert!(!plain.contains("/kWh"), "{plain}");
 }

@@ -2,7 +2,7 @@
 //! gaps drawn as glitch columns — never as zero bars.
 
 use crate::anim;
-use crate::app::{Action, ModuleEvent};
+use crate::app::{Action, FrameCtx, ModuleEvent};
 use crate::data::bucket::{self, Bucket, Slot, day_of_hour, hour_slots, resample};
 use crate::screen::Range;
 use crate::theme::{Role, Theme};
@@ -151,15 +151,9 @@ impl History {
         }
     }
 
-    pub fn render(
-        &mut self,
-        f: &mut Frame,
-        area: Rect,
-        theme: &Theme,
-        now: DateTime<Utc>,
-        tz: Tz,
-        phase: u64,
-    ) {
+    pub fn render(&mut self, f: &mut Frame, area: Rect, ctx: &FrameCtx) {
+        let theme = ctx.theme;
+        let (now, tz, phase) = (ctx.now, ctx.tz, ctx.phase);
         let roles = theme.roles();
         let style = |r: Role| Style::default().fg(roles.get(r));
         f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
@@ -184,10 +178,7 @@ impl History {
 
         super::header(f, rows[0], theme);
 
-        f.render_widget(
-            Paragraph::new(self.summary(&slots, res, now, tz, theme)),
-            rows[1],
-        );
+        f.render_widget(Paragraph::new(self.summary(&slots, res, ctx)), rows[1]);
 
         if self.unavailable {
             f.render_widget(
@@ -234,19 +225,14 @@ impl History {
             },
             rows[2],
         );
-        f.render_widget(Paragraph::new(self.detail(&slots, sel, theme)), rows[3]);
+        f.render_widget(Paragraph::new(self.detail(&slots, sel, ctx)), rows[3]);
         f.render_widget(Paragraph::new(self.axis(&slots, theme)), rows[4]);
         f.render_widget(Paragraph::new(self.keys(theme)), rows[5]);
     }
 
-    fn summary(
-        &self,
-        slots: &[Slot],
-        res: Resolution,
-        now: DateTime<Utc>,
-        tz: Tz,
-        theme: &Theme,
-    ) -> Text<'static> {
+    fn summary(&self, slots: &[Slot], res: Resolution, ctx: &FrameCtx) -> Text<'static> {
+        let theme = ctx.theme;
+        let (now, tz, tariff) = (ctx.now, ctx.tz, ctx.tariff);
         let roles = theme.roles();
         let dim = Style::default().fg(roles.get(Role::Dim));
         let fg = Style::default().fg(roles.get(Role::Fg));
@@ -283,9 +269,14 @@ impl History {
         let covered: u32 = slots.iter().map(|s| s.cpu_covered_s).sum();
         let expected: u32 = slots.iter().map(|s| s.expected_s).sum();
         let pct = bucket::coverage(covered, expected);
+        let kwh = uj as f64 / 3.6e12;
+        let mut total = format!("total {kwh:.4} kWh");
+        if let Some(m) = tariff.money(kwh) {
+            total.push_str(&format!(" ≈ {m}"));
+        }
         spans.extend([
             Span::styled("  ·  ", dim),
-            Span::styled(format!("total {:.4} kWh", uj as f64 / 3.6e12), fg),
+            Span::styled(total, fg),
             Span::styled("  ·  ", dim),
             Span::styled(
                 format!("coverage {}", pct_text(pct)),
@@ -296,10 +287,14 @@ impl History {
                 },
             ),
         ]);
+        if let Some(r) = tariff.rate_text() {
+            spans.extend([Span::styled("  ·  ", dim), Span::styled(r, dim)]);
+        }
         Text::from(Line::from(spans))
     }
 
-    fn detail(&self, slots: &[Slot], sel: Option<usize>, theme: &Theme) -> Text<'static> {
+    fn detail(&self, slots: &[Slot], sel: Option<usize>, ctx: &FrameCtx) -> Text<'static> {
+        let (theme, tariff) = (ctx.theme, ctx.tariff);
         let roles = theme.roles();
         let style = |r: Role| Style::default().fg(roles.get(r));
         let Some(s) = sel.and_then(|i| slots.get(i)) else {
@@ -312,10 +307,11 @@ impl History {
         if s.gap {
             spans.push(Span::styled("no data", style(Role::Critical)));
         } else {
-            spans.push(Span::styled(
-                format!("{:.4} kWh  ", s.kwh()),
-                style(Role::Fg),
-            ));
+            let mut kwh = format!("{:.4} kWh", s.kwh());
+            if let Some(m) = tariff.money(s.kwh()) {
+                kwh.push_str(&format!(" ≈ {m}"));
+            }
+            spans.push(Span::styled(format!("{kwh}  "), style(Role::Fg)));
             spans.push(Span::styled(
                 format!("cpu {}", pct_text(s.cpu_pct())),
                 style(Role::Dim),

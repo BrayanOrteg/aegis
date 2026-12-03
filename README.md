@@ -13,6 +13,30 @@ and the `Mod+P` launch.
 · `l` back to live · `←` `→` select a bar · `r` re-read now · `c` toggle
 dynamic ↔ fixed theme.
 
+## Today's running total and money (COP)
+
+The live panel ends with `today 0.4056 kWh ≈ $217` and `recorded 11 h`: the
+fold's running total for the current local day and how many of its hours hold
+data. It comes from `hourly.tsv`, so it is as fresh as the timer (10 min),
+while the watts above it are 1 s old. Before the fold has produced an hour of
+today it reads `—`, never `0.0000`.
+
+Money is not a measurement — it is your contract, so it comes from a file and
+is never guessed:
+
+```
+~/.config/aegis/tariff          (or $AEGIS_TARIFF)
+  cop_per_kwh = 500
+  label = Sample utility A, subsistencia (nov-2026)
+```
+
+No file, no price: the money sections simply do not exist. The rate and its
+label are printed next to the numbers so they stay auditable. Sample publishes
+utility A at $500/kWh up to the household's 173 kWh/month subsistence and
+$900/kWh above it (regulated, nov-2026); aegis measures only this PC and
+cannot see the rest of the household, so the figure is optimistic once the
+home crosses that step.
+
 The mouse is click-only: clicking a bar in the history view selects it. No
 hover, no scroll, no motion tracking (that last part is deliberate: motion
 events would turn every pointer move into a redraw).

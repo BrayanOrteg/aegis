@@ -1,6 +1,7 @@
 use aegis::app;
 use aegis::data::clock::SystemClock;
 use aegis::data::{ingest, store::Store};
+use aegis::tariff::Tariff;
 use aegis::theme::{Theme, dms};
 use std::path::PathBuf;
 
@@ -26,6 +27,21 @@ fn data_dir() -> PathBuf {
             home().join(".local/share/aegis")
         }
         None => home().join(".local/share/aegis"),
+    }
+}
+
+/// `$AEGIS_TARIFF` is the test seam. The price is the user's contract, not a
+/// measurement, so there is no built-in number: no file, no money on screen.
+fn tariff_path() -> PathBuf {
+    if let Ok(p) = std::env::var("AEGIS_TARIFF") {
+        return PathBuf::from(p);
+    }
+    match std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.is_empty() && s.starts_with('/'))
+    {
+        Some(b) => PathBuf::from(b).join("aegis/tariff"),
+        None => home().join(".config/aegis/tariff"),
     }
 }
 
@@ -59,7 +75,7 @@ fn main() {
             print!("{}", Theme::load(dms::default_path()).dump());
         }
         _ => {
-            if let Err(e) = app::run(csv_path(), data_dir()) {
+            if let Err(e) = app::run(csv_path(), data_dir(), Tariff::load(&tariff_path())) {
                 eprintln!("aegis: {e}"); // the terminal is already restored
                 std::process::exit(1);
             }

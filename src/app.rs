@@ -11,7 +11,10 @@ use crate::data::store::Store;
 use crate::modules::energy::history::History;
 use crate::modules::energy::live::{self, Live};
 use crate::screen::{Range, Screen};
+use crate::tariff::Tariff;
 use crate::theme::{Theme, dms};
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::widgets::Block;
@@ -34,6 +37,18 @@ pub enum Action {
     Quit,
 }
 
+/// Everything a screen needs that is not its own state. A struct rather than a
+/// growing argument list, so R7's `render(&self, frame, area)` stays honest as
+/// more modules arrive.
+pub struct FrameCtx<'a> {
+    pub theme: &'a Theme,
+    pub tariff: &'a Tariff,
+    pub now: DateTime<Utc>,
+    pub tz: Tz,
+    /// Animation phase; a screen that does not animate ignores it.
+    pub phase: u64,
+}
+
 /// R7 module event set.
 #[derive(Clone, Debug)]
 pub enum ModuleEvent {
@@ -45,7 +60,7 @@ pub enum ModuleEvent {
     HistoryUnavailable,
 }
 
-pub fn run(csv_path: PathBuf, data_dir: PathBuf) -> io::Result<()> {
+pub fn run(csv_path: PathBuf, data_dir: PathBuf, tariff: Tariff) -> io::Result<()> {
     let (tx, rx) = channel::<ModuleEvent>();
     let (kick_tx, kick_rx) = channel::<()>();
     let store = Store { dir: data_dir };
@@ -56,6 +71,7 @@ pub fn run(csv_path: PathBuf, data_dir: PathBuf) -> io::Result<()> {
     let res = event_loop(
         &mut terminal,
         &mut Theme::load(dms::default_path()),
+        &tariff,
         rx,
         kick_tx,
     );
@@ -89,6 +105,7 @@ impl Drop for MouseGuard {
 fn event_loop(
     terminal: &mut DefaultTerminal,
     theme: &mut Theme,
+    tariff: &Tariff,
     rx: Receiver<ModuleEvent>,
     kick: Sender<()>,
 ) -> io::Result<()> {
@@ -142,10 +159,15 @@ fn event_loop(
         anim.advance();
         theme.refresh();
         while let Ok(ev) = rx.try_recv() {
-            match ev {
-                ModuleEvent::Buckets(_) | ModuleEvent::HistoryUnavailable => history.apply(ev),
-                other => live.apply(other),
+            // The fold's output feeds both screens: history draws it, and the
+            // live panel needs today's running total.
+            if matches!(
+                ev,
+                ModuleEvent::Buckets(_) | ModuleEvent::HistoryUnavailable
+            ) {
+                history.apply(ev.clone());
             }
+            live.apply(ev);
         }
         let now = SystemClock.now();
 
@@ -157,9 +179,16 @@ fn event_loop(
                 return;
             }
             f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
+            let ctx = FrameCtx {
+                theme,
+                tariff,
+                now,
+                tz,
+                phase: anim.phase(),
+            };
             match screen {
-                Screen::Live => live.render(f, area, theme, now.timestamp()),
-                Screen::History => history.render(f, area, theme, now, tz, anim.phase()),
+                Screen::Live => live.render(f, area, &ctx),
+                Screen::History => history.render(f, area, &ctx),
             }
         })?;
     }

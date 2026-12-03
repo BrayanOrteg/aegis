@@ -1,7 +1,7 @@
 //! Pure rollup math (Canonical Rules R1, R3, R5). No I/O, no clock.
 
 use crate::data::csv::Sample;
-use chrono::{Datelike, Days, NaiveDate, TimeZone};
+use chrono::{DateTime, Datelike, Days, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use std::collections::BTreeMap;
 
@@ -365,4 +365,28 @@ fn regroup(slots: &[Slot], label_len: usize) -> Vec<Slot> {
         }
     }
     out
+}
+
+/// Today so far, for the live panel. `kwh` is `None` when no hour of today has
+/// any data: a day with no records has no known energy, it does not have zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Today {
+    pub kwh: Option<f64>,
+    pub hours: usize,
+}
+
+pub fn today(hourly: &[Bucket], now: DateTime<Utc>, tz: Tz) -> Today {
+    let slots = hour_slots(hourly, now.with_timezone(&tz).date_naive(), tz);
+    let mut uj = 0u64;
+    let mut hours = 0;
+    for s in &slots {
+        if !s.gap {
+            uj += s.uj();
+            hours += 1;
+        }
+    }
+    Today {
+        kwh: (hours > 0).then(|| uj as f64 / 3.6e12),
+        hours,
+    }
 }

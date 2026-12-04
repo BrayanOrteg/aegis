@@ -3,7 +3,7 @@
 build:
 	cargo build --release
 
-check: test-prune
+check: test-prune test-prune-days3
 	cargo fmt --check
 	cargo clippy -- -D warnings
 	cargo test
@@ -32,3 +32,6 @@ uninstall:
 
 test-prune:
 	bash tests/prune.sh
+
+test-prune-days3:
+	bash tests/prune_days3.sh

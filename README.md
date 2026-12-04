@@ -77,6 +77,15 @@ with no data at all says so instead of printing `0.0000 kWh`. R5's ladder
 picks hourly/daily/monthly/yearly by count, and the summary line states the
 span, the resolution, the total and the CPU coverage.
 
+## The pruner's 3-day case
+
+`tests/prune.sh` covers the cutoff arithmetic; `tests/prune_days3.sh` covers the
+state the design actually worries about: a 3-day outage, an unprivileged CSV,
+a stale watermark. It moves `NOW` (`NOW_OVERRIDE`) instead of waiting three
+days, asserts nothing older than `W` survives, that live rows and the header
+stay, that the mode stays `0644` (without it the first prune makes the CSV
+root-only and the fold stops), and that a second run is a no-op.
+
 ## Rules that bind every contributor
 
 - Canonical rules R1–R7 live in the design doc; this README never restates
@@ -97,7 +106,7 @@ span, the resolution, the total and the CPU coverage.
 ## Dev
 
 ```
-make check    # fmt + clippy -D warnings + cargo test + tests/prune.sh
+make check    # fmt + clippy -D warnings + cargo test + the two pruner scripts
 make install  # binary + user timer + linger (Phase 5 wires the niri stanza)
 ```
 

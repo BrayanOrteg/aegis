@@ -29,10 +29,11 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Price {
     /// What the subsidized tranche costs: the average-cost reading.
-    #[default]
     Subsistence,
-    /// What a kWh costs once the household is past subsistence: the
-    /// marginal-cost reading, and the likelier one for a home with a fridge.
+    /// What a kWh costs once the household is past subsistence. This is the
+    /// default: a fridge spends the 173 kWh allowance before the computer
+    /// wakes, so the unsusbsidized rate is what this PC actually adds.
+    #[default]
     Full,
 }
 

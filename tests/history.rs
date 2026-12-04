@@ -389,10 +389,12 @@ fn money_appears_in_the_summary_and_the_selected_bar() {
     let mut h = history(Range::Today, day_with_holes(day, Madrid, &[12, 13, 14]));
     let (text, _) = draw_at(&mut h, 100, 30, 0, &calif_tariff());
     insta::assert_snapshot!("cuj2_today_cop", text);
-    // 21 h x 0.1 kWh = 2.1 kWh -> 1124,99 pesos, grouped Colombian-style
+    // 21 h x 0.1 kWh = 2.1 kWh -> $1.125 at the only rate this file has
     assert!(text.contains("total 2.1000 kWh ≈ $1.125"), "{text}");
+    // ... and with one rate the marginal reading falls back to it, so the
+    // amount holds and only the word says which question is answered
     assert!(
-        text.contains("@ $536 media"),
+        text.contains("@ $536 marginal"),
         "the rate is auditable: {text}"
     );
     assert!(
@@ -456,7 +458,7 @@ fn the_summary_drops_the_rate_whole_rather_than_clipping_it() {
     // 100 columns is where the marginal reading used to run off the edge
     let (text, _) = draw_at(&mut h, 100, 30, 0, &tariff);
     assert!(
-        text.contains("total 2.1000 kWh ≈ $1.125"),
+        text.contains("total 2.1000 kWh ≈ $2.017"),
         "the money stays: {text}"
     );
     for w in [99u16, 100, 101, 102] {
@@ -472,7 +474,7 @@ fn the_summary_drops_the_rate_whole_rather_than_clipping_it() {
         }
     }
 
-    // a wide screen gets the rate
+    // a wide screen gets the rate (the default reading is the marginal one)
     let (wide, _) = draw_at(&mut h, 120, 30, 0, &tariff);
-    assert!(wide.contains("@ $536 media"), "{wide}");
+    assert!(wide.contains("@ $960 marginal"), "{wide}");
 }

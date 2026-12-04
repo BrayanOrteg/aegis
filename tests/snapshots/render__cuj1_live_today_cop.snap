@@ -13,4 +13,4 @@ expression: text
   recorded     3 h
 
   kWh = watts summed over time (estimated from 5 s samples)
-  @ $536/kWh media · Sample utility A, subsistencia (nov-2026)
+  @ $536/kWh marginal · Sample utility A, subsistencia (nov-2026)

@@ -1,0 +1,17 @@
+# Energy price for aegis. Not a measurement: it is YOUR contract. The numbers
+# below are made up; put the ones from your bill.
+#
+# Which of the two rates is right depends on something this PC cannot know:
+# where the subsidy for the first kWh applies, it applies to the WHOLE
+# household, and aegis only measures this machine.
+#
+#   marginal   = cop_per_kwh_above: what this PC ADDS to the bill once the
+#                home has used up its subsidized allowance.
+#   media      = cop_per_kwh: what the subsidized energy costs.
+#
+# aegis starts on marginal; `p` switches between the two. With one rate only,
+# leave the `_above` lines out.
+cop_per_kwh = 500
+label = Example utility, subsidized rate
+cop_per_kwh_above = 900
+label_above = Example utility, full rate

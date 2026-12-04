@@ -310,7 +310,7 @@ fn live_shows_todays_running_total_and_the_hours_recorded() {
     assert_eq!(value_of(&text, "today"), "0.4500 kWh ≈ $241");
     assert_eq!(value_of(&text, "recorded"), "3 h");
     assert!(
-        text.contains("@ $536/kWh media · Sample utility A"),
+        text.contains("@ $536/kWh marginal · Sample utility A"),
         "the rate and its source belong on screen: {text}"
     );
 }
@@ -359,7 +359,7 @@ fn the_longest_allowed_label_is_never_clipped() {
     // 90 columns is the narrowest screen that prints the price line at all
     let (text, _) = draw_at(&live, 90, 30, T0 + 3, &tariff);
     assert!(
-        text.contains(&format!("@ $536/kWh media · {}", "e".repeat(48))),
+        text.contains(&format!("@ $536/kWh marginal · {}", "e".repeat(48))),
         "the loader's 48-char cap must land whole: {text}"
     );
     assert!(

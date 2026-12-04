@@ -28,14 +28,20 @@ is never guessed:
 ~/.config/aegis/tariff          (or $AEGIS_TARIFF)
   cop_per_kwh = 500
   label = Sample utility A, subsistencia (nov-2026)
+  cop_per_kwh_above = 900
+  label_above = Sample utility A, tarifa plena (nov-2026)
 ```
+
+`make install` copies `config/tariff.example` (the numbers above) only when
+there is no file yet — it never overwrites your contract.
 
 No file, no price: the money sections simply do not exist.
 
 `p` switches between the two readings of the same contract, and the screen
-says which one it is showing: `@ $500/kWh media` (what the household pays on
-average) or `@ $900/kWh marginal` (what this PC adds once the home has passed
-its 173 kWh tranche — the honest one for a house with a fridge). The rate and its
+says which one it is showing: `@ $900/kWh marginal` by default (what this PC
+adds once the home has passed its 173 kWh tranche — the honest reading for a
+house with a fridge) or `@ $500/kWh media` (what the household pays on
+average). The rate and its
 label are printed next to the numbers so they stay auditable. Sample publishes
 utility A at $500/kWh up to the household's 173 kWh/month subsistence and
 $900/kWh above it (regulated, nov-2026); aegis measures only this PC and

@@ -147,3 +147,18 @@ fn an_above_rate_without_a_subsidized_one_is_not_a_tariff() {
         "a lone above-rate is a typo, not a price"
     );
 }
+
+#[test]
+fn the_shipped_example_is_a_working_two_rate_tariff() {
+    // `make install` copies this on a fresh machine; a broken example would
+    // show either no money or a wrong one.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/tariff.example");
+    let t = Tariff::load(&path);
+    assert!(t.two_rates(), "the example must exercise both readings");
+    assert_eq!(t.rate(Price::Full), Some(900.0));
+    assert_eq!(t.rate(Price::Subsistence), Some(500.0));
+    assert!(
+        t.label(Price::Full).is_some_and(|l| !l.is_empty()),
+        "the money must say where its number comes from"
+    );
+}

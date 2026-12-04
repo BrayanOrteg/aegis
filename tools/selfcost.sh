@@ -32,7 +32,7 @@ if awk -v l="$load1" 'BEGIN{exit !(l > 2.0)}'; then
   echo "ABORT: load1=$load1 — the box is busy; this measurement needs it quiet"
   exit 2
 fi
-if pgrep -f 'bin/aegis' >/dev/null; then
+if pgrep -f "bin/aegis" >/dev/null; then
   echo "ABORT: an aegis is already open; close it (phase B must have none)"
   exit 2
 fi

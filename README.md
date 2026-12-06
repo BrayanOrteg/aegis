@@ -107,6 +107,33 @@ shows (`src/visibility.rs` listens to niri's event stream). Elsewhere (tmux,
 ssh, other compositors) only with focus. Out of sight nothing moves and it
 draws only for new data.
 
+## Floating window
+
+`aegis --toggle` shows and hides aegis under niri: it closes the window when it
+is on the focused workspace, brings it over when it is on another one, and
+opens it when there is none. niri cannot minimize, so hiding is closing; it
+comes back on the panel.
+
+It opens in foot, which draws its own title bar and borders: drag the bar to
+move it, any side or corner to resize it. `make install` copies
+`config/foot.ini` to `~/.config/aegis/` when there is none. Its size and
+position are remembered per monitor (`window.json`, next to the history) when
+it is hidden with the key or closed with `q`.
+
+In `~/.config/niri/config.kdl`:
+
+```
+window-rule {
+    match app-id="^aegis$"
+    open-floating true
+    default-column-width { proportion 0.7; }
+    default-window-height { proportion 0.75; }
+}
+binds {
+    Mod+P repeat=false { spawn "/path/to/aegis" "--toggle"; }
+}
+```
+
 ## Credits
 
 The three screens are adapted from ascii-magic-art (MIT, © 2026 ASCII Magic):

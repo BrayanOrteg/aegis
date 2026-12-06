@@ -17,6 +17,7 @@ install: build
 	  install -D -m 644 config/tariff.example $(HOME)/.config/aegis/tariff; \
 	  echo "tariff installed (example rate - edit it): $(HOME)/.config/aegis/tariff"; \
 	fi
+	@[ -e $(HOME)/.config/aegis/foot.ini ] || install -D -m 644 config/foot.ini $(HOME)/.config/aegis/foot.ini
 	install -D systemd/aegis-ingest.service $(HOME)/.config/systemd/user/aegis-ingest.service
 	install -D systemd/aegis-ingest.timer $(HOME)/.config/systemd/user/aegis-ingest.timer
 	systemctl --user daemon-reload

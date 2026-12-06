@@ -80,6 +80,12 @@ fn main() {
                 }
             }
         }
+        Some("--toggle") => {
+            if let Err(e) = aegis::toggle::run(&data_dir(), &config_dir().join("foot.ini")) {
+                eprintln!("aegis: {e}");
+                std::process::exit(1);
+            }
+        }
         Some("--dump-theme") => {
             // Resolved role table: the Phase 2 acceptance check.
             print!("{}", Theme::load(dms::default_path()).dump());
@@ -94,6 +100,7 @@ fn main() {
                 eprintln!("aegis: {e}"); // the terminal is already restored
                 std::process::exit(1);
             }
+            aegis::toggle::remember(&data_dir());
         }
     }
 }

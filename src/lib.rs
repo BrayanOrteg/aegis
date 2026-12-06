@@ -4,5 +4,6 @@ pub mod modules;
 pub mod screen;
 pub mod tariff;
 pub mod theme;
+pub mod toggle;
 pub mod ui;
 pub mod visibility;

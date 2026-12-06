@@ -1,0 +1,1 @@
+{"time":"2026-12-06T01:23:57Z","command":"gate","change":"gate","unit":"scope-frame.mjs","crate":"scope-frame-rs","crate_dir":"rust/scope-frame-rs","cases":{"matched":37,"total":37},"gate":{"passed":true,"checks_passed":19,"checks":19},"version":"5.1.1","commit":"d1dde6a25ab88d082617d95b1067649093327425"}

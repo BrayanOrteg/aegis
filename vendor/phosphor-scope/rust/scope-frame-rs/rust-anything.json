@@ -1,0 +1,31 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "scope-frame.mjs",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "scope-frame-rs",
+  "exports": [
+    {
+      "name": "frame",
+      "file": "scope-frame.mjs",
+      "line": 7,
+      "params": [
+        {
+          "name": "t",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}

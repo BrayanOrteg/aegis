@@ -63,7 +63,7 @@ worst = 0.0
 print(f"{cols}x{rows}")
 print(f"{'view':<10}{'core %':>8}{'term B/s':>10}{'RSS MB':>8}")
 # ESC [ O = the terminal reporting lost focus.
-for name, key in (('live', b''), ('unfocused', b'\x1b[O'), ('today', b't'), ('week', b'w'), ('all', b'a')):
+for name, key in (('live', b''), ('unfocused', b'\x1b[O'), ('cal-day', b't'), ('cal-month', b'm'), ('history', b'a')):
     pct, bps, rss = arm(key)
     worst = max(worst, pct)
     print(f"{name:<10}{pct:>8.2f}{bps:>10.0f}{rss:>8.1f}")

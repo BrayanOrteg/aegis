@@ -36,6 +36,8 @@ impl Range {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Live,
+    /// The month grid (`t w m`, or a click on the panel's Hoy/Semana/Mes).
+    Calendar,
     /// The range lives in `History`, not here: two copies could disagree with
     /// the header they render.
     History,

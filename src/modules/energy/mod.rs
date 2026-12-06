@@ -1,3 +1,4 @@
+pub mod calendar;
 pub mod history;
 pub mod live;
 pub mod panel;

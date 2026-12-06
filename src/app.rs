@@ -8,9 +8,10 @@ use crate::data::bucket::Bucket;
 use crate::data::clock::{Clock, SystemClock, local_tz};
 use crate::data::csv::{self, Sample};
 use crate::data::store::Store;
+use crate::modules::energy::calendar::{self, Calendar, Go, Span};
 use crate::modules::energy::history::{self, History};
 use crate::modules::energy::live::{self, Live};
-use crate::screen::{Nav, Range, Screen};
+use crate::screen::{Clicks, Nav, Range, Screen};
 use crate::tariff::{Price, Tariff};
 use crate::theme::{Theme, dms};
 use crate::ui::wave::Bands;
@@ -204,10 +205,14 @@ fn event_loop(
     live.tz = tz;
     live.bands = bands;
     let mut history = History::default();
+    let mut calendar = Calendar::default();
+    let mut clicks = Clicks::default();
     let mut nav = Nav::new(Screen::Live);
     let mut anim = Anim::default();
     let mut price = Price::default();
     let mut pacer = Pacer::new(fps_env());
+
+    let cat_frame = Duration::from_secs(1) / crate::ui::cat::FPS;
 
     let mut dirty = true;
     let mut focused = true;
@@ -225,7 +230,9 @@ fn event_loop(
         let animating = shown && screen == Screen::Live;
         let timeout = if animating {
             pacer.interval().saturating_sub(last_frame.elapsed())
-        } else if !shown {
+        } else if shown && screen == Screen::Calendar && calendar.animated() {
+            cat_frame.saturating_sub(last_frame.elapsed())
+        } else if !shown || screen == Screen::Calendar {
             Duration::from_secs(1) // only to drain the worker
         } else if screen == Screen::History {
             TICK.saturating_sub(last_tick.elapsed())
@@ -240,6 +247,17 @@ fn event_loop(
             // Any handled event redraws; an ignored one (a key release) must
             // not cancel a redraw that was already due.
             let mut handled = true;
+            let today = SystemClock.now().with_timezone(&tz).date_naive();
+            // Until the chart (phase 3) exists, the calendar's "open the
+            // chart" shows the old history bars for the span.
+            let chart = |span: Span, history: &mut History, nav: &mut Nav| {
+                history.set_range(match span {
+                    Span::Day => Range::Today,
+                    Span::Week => Range::Week,
+                    Span::Month => Range::Month,
+                });
+                nav.open(Screen::History);
+            };
             match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => {
                     if k.code == KeyCode::Char('q') {
@@ -253,14 +271,32 @@ fn event_loop(
                     }
                     let action = match screen {
                         Screen::Live => live.on_key(k),
+                        Screen::Calendar => match calendar.on_key(k.code, today) {
+                            Go::Chart => {
+                                chart(calendar.span(), &mut history, &mut nav);
+                                Action::Redraw
+                            }
+                            Go::Redraw => Action::Redraw,
+                            Go::None => Action::None,
+                        },
                         Screen::History => history.on_key(k.code),
                     };
                     if action == Action::Quit {
                         return Ok(());
                     }
                     if let Some(r) = Range::from_key(k.code) {
-                        history.set_range(r);
-                        nav.open(Screen::History);
+                        match (screen, Span::from_range(r)) {
+                            (Screen::Calendar, Some(_)) => {} // the calendar's own keys
+                            (Screen::History, _) => history.set_range(r),
+                            (_, Some(span)) => {
+                                calendar.open(span, today);
+                                nav.open(Screen::Calendar);
+                            }
+                            (_, None) => {
+                                history.set_range(Range::All);
+                                nav.open(Screen::History);
+                            }
+                        }
                     }
                     match k.code {
                         KeyCode::Char('c') => theme.toggle(),
@@ -278,14 +314,22 @@ fn event_loop(
                     }
                 }
                 Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                    let double = clicks.press(Instant::now(), m.column, m.row);
                     match screen {
                         Screen::History => {
                             history.on_mouse(m.column, m.row);
                         }
+                        Screen::Calendar => {
+                            if calendar.on_click(m.column, m.row, double, today) == Go::Chart {
+                                chart(calendar.span(), &mut history, &mut nav);
+                            }
+                        }
                         Screen::Live => {
-                            if let Some(r) = live.on_click(m.column, m.row) {
-                                history.set_range(r);
-                                nav.open(Screen::History);
+                            if let Some(span) =
+                                live.on_click(m.column, m.row).and_then(Span::from_range)
+                            {
+                                calendar.open(span, today);
+                                nav.open(Screen::Calendar);
                             }
                         }
                     }
@@ -312,6 +356,7 @@ fn event_loop(
                 ModuleEvent::Buckets(_) | ModuleEvent::HistoryUnavailable
             ) {
                 history.apply(ev.clone());
+                dirty |= calendar.apply(ev.clone()) && screen == Screen::Calendar;
             }
             dirty |= live.apply(ev);
         }
@@ -319,6 +364,15 @@ fn event_loop(
         if shown && screen == Screen::Live && last_frame.elapsed() >= pacer.interval() {
             last_frame = Instant::now();
             live.animate(clock.elapsed().as_secs_f64());
+            dirty = true;
+        }
+        if shown
+            && screen == Screen::Calendar
+            && calendar.animated()
+            && last_frame.elapsed() >= cat_frame
+        {
+            last_frame = Instant::now();
+            calendar.animate(clock.elapsed().as_secs_f64());
             dirty = true;
         }
         if shown && screen == Screen::History && last_tick.elapsed() >= TICK {
@@ -346,6 +400,12 @@ fn event_loop(
                 crate::modules::refuse(f, area, theme, (history::MIN_W, history::MIN_H));
                 return;
             }
+            if screen == Screen::Calendar
+                && (area.width < calendar::MIN_W || area.height < calendar::MIN_H)
+            {
+                crate::modules::refuse(f, area, theme, (calendar::MIN_W, calendar::MIN_H));
+                return;
+            }
             f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
             let ctx = FrameCtx {
                 theme,
@@ -357,6 +417,7 @@ fn event_loop(
             };
             match screen {
                 Screen::Live => live.render(f, area, &ctx),
+                Screen::Calendar => calendar.render(f, area, &ctx),
                 Screen::History => history.render(f, area, &ctx),
             }
         })?;

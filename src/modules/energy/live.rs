@@ -193,7 +193,7 @@ fn total(s: &Sample) -> Option<f64> {
 }
 
 /// `sáb 6 dic · 19:42`, local.
-fn clock(ctx: &FrameCtx) -> String {
+pub(crate) fn clock(ctx: &FrameCtx) -> String {
     const DAYS: [&str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"];
     const MONTHS: [&str; 12] = [
         "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",

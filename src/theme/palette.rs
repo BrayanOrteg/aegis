@@ -23,3 +23,8 @@ pub const FIXED: Roles = Roles::new([
     rgb(0x3b, 0x2f, 0x52), // border
     rgb(0x54, 0x47, 0x6e), // off
 ]);
+
+/// The calendar's cat: neon orange, the same in both modes. Not a role,
+/// because it says nothing about the data.
+pub const CAT_FUR: Color = rgb(0xff, 0xa0, 0x3a);
+pub const CAT_COAT: Color = rgb(0xff, 0x6a, 0x00);

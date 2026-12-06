@@ -126,7 +126,7 @@ struct Painter<'a> {
 }
 
 /// `48.1 W`, `263 W`, `—`.
-fn watts(w: Option<f64>) -> String {
+pub(crate) fn watts(w: Option<f64>) -> String {
     match w {
         Some(w) if w >= 100.0 => format!("{w:.0} W"),
         Some(w) => format!("{w:.1} W"),
@@ -134,7 +134,7 @@ fn watts(w: Option<f64>) -> String {
     }
 }
 
-fn kwh(k: Option<f64>) -> String {
+pub(crate) fn kwh(k: Option<f64>) -> String {
     match k {
         Some(k) if k >= 100.0 => format!("{k:.0} kWh"),
         Some(k) if k >= 10.0 => format!("{k:.1} kWh"),

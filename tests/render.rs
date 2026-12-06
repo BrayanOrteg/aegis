@@ -53,7 +53,6 @@ fn ctx<'a>(theme: &'a Theme, tariff: &'a Tariff, now: i64, price: Price) -> Fram
         tariff,
         now,
         tz: Madrid,
-        phase: 0,
         price,
     }
 }

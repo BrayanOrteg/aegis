@@ -9,8 +9,8 @@ fn esc_climbs_one_level_and_does_nothing_at_the_root() {
     let mut n = Nav::new(Screen::Live);
     assert!(!n.back());
     assert_eq!(n.current(), Screen::Live);
-    n.open(Screen::History);
-    assert_eq!(n.current(), Screen::History);
+    n.open(Screen::Calendar);
+    assert_eq!(n.current(), Screen::Calendar);
     assert!(n.back());
     assert_eq!(n.current(), Screen::Live);
 }
@@ -18,12 +18,12 @@ fn esc_climbs_one_level_and_does_nothing_at_the_root() {
 #[test]
 fn opening_a_screen_already_on_the_path_goes_back_to_it() {
     let mut n = Nav::new(Screen::Live);
-    n.open(Screen::History);
-    n.open(Screen::History);
+    n.open(Screen::Calendar);
+    n.open(Screen::Calendar);
     assert!(n.back());
     assert_eq!(n.current(), Screen::Live);
     assert!(!n.back(), "no duplicate level left behind");
-    n.open(Screen::History);
+    n.open(Screen::Calendar);
     n.open(Screen::Live);
     assert_eq!(n, Nav::new(Screen::Live));
 }
@@ -31,7 +31,7 @@ fn opening_a_screen_already_on_the_path_goes_back_to_it() {
 #[test]
 fn home_returns_to_the_root() {
     let mut n = Nav::new(Screen::Live);
-    n.open(Screen::History);
+    n.open(Screen::Calendar);
     n.home();
     assert_eq!(n, Nav::new(Screen::Live));
 }

@@ -90,7 +90,6 @@ fn ctx<'a>(theme: &'a Theme, tariff: &'a Tariff) -> FrameCtx<'a> {
         tariff,
         now: now(),
         tz: TZ,
-        phase: 0,
         price: Price::default(),
     }
 }

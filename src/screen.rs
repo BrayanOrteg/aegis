@@ -12,16 +12,7 @@ pub enum Range {
 }
 
 impl Range {
-    pub fn label(self) -> &'static str {
-        match self {
-            Range::Today => "Today",
-            Range::Week => "Week",
-            Range::Month => "Month",
-            Range::All => "All",
-        }
-    }
-
-    /// `t w m a` — the four history ranges (CUJ 2, CUJ 3).
+    /// `t w m a` — day, week, month, everything.
     pub fn from_key(code: KeyCode) -> Option<Range> {
         match code {
             KeyCode::Char('t') => Some(Range::Today),
@@ -38,9 +29,9 @@ pub enum Screen {
     Live,
     /// The month grid (`t w m`, or a click on the panel's Hoy/Semana/Mes).
     Calendar,
-    /// The range lives in `History`, not here: two copies could disagree with
-    /// the header they render.
-    History,
+    /// The energy adding up over a range (Enter or a double click on the
+    /// calendar, `a` from anywhere).
+    Chart,
 }
 
 /// Where the user is, as a path from the root: panel → calendar → chart.

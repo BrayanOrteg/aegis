@@ -3,13 +3,12 @@
 //! Rule (README): module data loading is always off-thread. The UI thread never
 //! opens a file — it only drains `ModuleEvent`s.
 
-use crate::anim::Anim;
 use crate::data::bucket::Bucket;
 use crate::data::clock::{Clock, SystemClock, local_tz};
 use crate::data::csv::{self, Sample};
 use crate::data::store::Store;
 use crate::modules::energy::calendar::{self, Calendar, Go, Span};
-use crate::modules::energy::history::{self, History};
+use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
 use crate::screen::{Clicks, Nav, Range, Screen};
 use crate::tariff::{Price, Tariff};
@@ -26,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-/// 500 ms tick (TP §4): the history's tide phase moves at this rate.
+/// How often the theme file is checked.
 pub const TICK: Duration = Duration::from_millis(500);
 
 /// `$AEGIS_FPS` (1–60) fixes the live beam's frame rate; unset, the rate
@@ -126,8 +125,6 @@ pub struct FrameCtx<'a> {
     pub tariff: &'a Tariff,
     pub now: DateTime<Utc>,
     pub tz: Tz,
-    /// Animation phase; a screen that does not animate ignores it.
-    pub phase: u64,
     /// Which contract rate the money on screen answers for (`p`).
     pub price: Price,
 }
@@ -187,7 +184,7 @@ impl Drop for MouseGuard {
 }
 
 /// Draws only when something on screen changed: a key, a resize, focus, new
-/// data, the theme, the sample age's second, the history tick, or a frame of
+/// data, the theme, the sample age's second, or a frame of
 /// the panel's wave (paced by `Pacer`). It animates while it can be seen:
 /// focused, or (under niri) on a workspace some monitor shows, focus or not
 /// (`visibility`). Out of sight nothing animates and it draws only for new
@@ -204,60 +201,50 @@ fn event_loop(
     let mut live = Live::default();
     live.tz = tz;
     live.bands = bands;
-    let mut history = History::default();
+    let mut chart = Chart::default();
     let mut calendar = Calendar::default();
     let mut clicks = Clicks::default();
     let mut nav = Nav::new(Screen::Live);
-    let mut anim = Anim::default();
     let mut price = Price::default();
     let mut pacer = Pacer::new(fps_env());
 
     let cat_frame = Duration::from_secs(1) / crate::ui::cat::FPS;
+    let chart_frame = Duration::from_secs(1) / chart::FPS;
 
     let mut dirty = true;
     let mut focused = true;
     let visible = crate::visibility::watch();
     let clock = Instant::now();
-    let mut last_tick = Instant::now();
     let mut last_frame = Instant::now() - Duration::from_secs(1);
     let mut last_theme = Instant::now();
     let mut drawn_second = 0i64;
+
+    // Time between frames of whatever moves on a screen, if anything does.
+    macro_rules! frame_gap {
+        ($screen:expr, $shown:expr) => {
+            match $screen {
+                _ if !$shown => None,
+                Screen::Live => Some(pacer.interval()),
+                Screen::Calendar => calendar.animated().then_some(cat_frame),
+                Screen::Chart => chart.animated().then_some(chart_frame),
+            }
+        };
+    }
 
     loop {
         let screen = nav.current();
         // Animate while someone can see it: focused, or on a shown workspace.
         let shown = focused || visible.get() == Seen::Visible;
-        let animating = shown && screen == Screen::Live;
-        let timeout = if animating {
-            pacer.interval().saturating_sub(last_frame.elapsed())
-        } else if shown && screen == Screen::Calendar && calendar.animated() {
-            cat_frame.saturating_sub(last_frame.elapsed())
-        } else if !shown || screen == Screen::Calendar {
-            Duration::from_secs(1) // only to drain the worker
-        } else if screen == Screen::History {
-            TICK.saturating_sub(last_tick.elapsed())
-        } else {
-            // until the next wall-clock second, when the age text changes
-            let ms = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |d| d.subsec_millis());
-            Duration::from_millis(u64::from(1000 - ms.min(999)))
+        let frame = frame_gap!(screen, shown);
+        let timeout = match frame {
+            Some(f) => f.saturating_sub(last_frame.elapsed()),
+            None => Duration::from_secs(1), // only to drain the worker
         };
         if event::poll(timeout)? {
             // Any handled event redraws; an ignored one (a key release) must
             // not cancel a redraw that was already due.
             let mut handled = true;
             let today = SystemClock.now().with_timezone(&tz).date_naive();
-            // Until the chart (phase 3) exists, the calendar's "open the
-            // chart" shows the old history bars for the span.
-            let chart = |span: Span, history: &mut History, nav: &mut Nav| {
-                history.set_range(match span {
-                    Span::Day => Range::Today,
-                    Span::Week => Range::Week,
-                    Span::Month => Range::Month,
-                });
-                nav.open(Screen::History);
-            };
             match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => {
                     if k.code == KeyCode::Char('q') {
@@ -273,30 +260,38 @@ fn event_loop(
                         Screen::Live => live.on_key(k),
                         Screen::Calendar => match calendar.on_key(k.code, today) {
                             Go::Chart => {
-                                chart(calendar.span(), &mut history, &mut nav);
+                                let day = calendar.anchor(today);
+                                chart.money = calendar.money;
+                                chart.open(Some(calendar.span()), day);
+                                nav.open(Screen::Chart);
                                 Action::Redraw
                             }
                             Go::Redraw => Action::Redraw,
                             Go::None => Action::None,
                         },
-                        Screen::History => history.on_key(k.code),
+                        Screen::Chart => {
+                            chart.on_key(k.code, today);
+                            Action::None
+                        }
                     };
                     if action == Action::Quit {
                         return Ok(());
                     }
-                    if let Some(r) = Range::from_key(k.code) {
-                        match (screen, Span::from_range(r)) {
-                            (Screen::Calendar, Some(_)) => {} // the calendar's own keys
-                            (Screen::History, _) => history.set_range(r),
-                            (_, Some(span)) => {
+                    // `t w m` are the calendar's and the chart's own keys
+                    // there; from the panel they open the calendar.
+                    match (screen, Range::from_key(k.code)) {
+                        (Screen::Live | Screen::Calendar, Some(Range::All)) => {
+                            chart.money = calendar.money;
+                            chart.open(None, today);
+                            nav.open(Screen::Chart);
+                        }
+                        (Screen::Live, Some(r)) => {
+                            if let Some(span) = Span::from_range(r) {
                                 calendar.open(span, today);
                                 nav.open(Screen::Calendar);
                             }
-                            (_, None) => {
-                                history.set_range(Range::All);
-                                nav.open(Screen::History);
-                            }
                         }
+                        _ => {}
                     }
                     match k.code {
                         KeyCode::Char('c') => theme.toggle(),
@@ -316,12 +311,14 @@ fn event_loop(
                 Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
                     let double = clicks.press(Instant::now(), m.column, m.row);
                     match screen {
-                        Screen::History => {
-                            history.on_mouse(m.column, m.row);
+                        Screen::Chart => {
+                            chart.on_click(m.column, m.row, today);
                         }
                         Screen::Calendar => {
                             if calendar.on_click(m.column, m.row, double, today) == Go::Chart {
-                                chart(calendar.span(), &mut history, &mut nav);
+                                chart.money = calendar.money;
+                                chart.open(Some(calendar.span()), calendar.anchor(today));
+                                nav.open(Screen::Chart);
                             }
                         }
                         Screen::Live => {
@@ -340,6 +337,13 @@ fn event_loop(
                 _ => handled = false,
             }
             dirty |= handled;
+            // Going back finds the calendar where the chart was left.
+            if screen == Screen::Chart {
+                calendar.money = chart.money;
+                if let Some(span) = chart.scope() {
+                    calendar.open(span, chart.anchor(today));
+                }
+            }
         }
         let screen = nav.current(); // a key may have moved it
         let shown = focused || visible.get() == Seen::Visible;
@@ -349,35 +353,27 @@ fn event_loop(
             dirty |= theme.refresh();
         }
         while let Ok(ev) = rx.try_recv() {
-            // The fold's output feeds both screens: history draws it, and the
+            // The fold's output feeds every screen: calendar and chart draw it, and the
             // live screen needs today's running total.
             if matches!(
                 ev,
                 ModuleEvent::Buckets(_) | ModuleEvent::HistoryUnavailable
             ) {
-                history.apply(ev.clone());
+                dirty |= chart.apply(ev.clone()) && screen == Screen::Chart;
                 dirty |= calendar.apply(ev.clone()) && screen == Screen::Calendar;
             }
             dirty |= live.apply(ev);
         }
-        // The beam oscillates while someone is looking at it.
-        if shown && screen == Screen::Live && last_frame.elapsed() >= pacer.interval() {
+        // Only what someone can see moves.
+        let frame = frame_gap!(screen, shown);
+        if frame.is_some_and(|f| last_frame.elapsed() >= f) {
             last_frame = Instant::now();
-            live.animate(clock.elapsed().as_secs_f64());
-            dirty = true;
-        }
-        if shown
-            && screen == Screen::Calendar
-            && calendar.animated()
-            && last_frame.elapsed() >= cat_frame
-        {
-            last_frame = Instant::now();
-            calendar.animate(clock.elapsed().as_secs_f64());
-            dirty = true;
-        }
-        if shown && screen == Screen::History && last_tick.elapsed() >= TICK {
-            last_tick = Instant::now();
-            anim.advance();
+            let t = clock.elapsed().as_secs_f64();
+            match screen {
+                Screen::Live => live.animate(t),
+                Screen::Calendar => calendar.animate(t),
+                Screen::Chart => chart.animate(t),
+            }
             dirty = true;
         }
         let now = SystemClock.now();
@@ -393,17 +389,15 @@ fn event_loop(
         let started = Instant::now();
         terminal.draw(|f| {
             let area = f.area();
-            if screen == Screen::History
-                && (area.width < history::MIN_W || area.height < history::MIN_H)
-            {
-                // A terminal-level refusal, so history cannot skip it either.
-                crate::modules::refuse(f, area, theme, (history::MIN_W, history::MIN_H));
-                return;
-            }
-            if screen == Screen::Calendar
-                && (area.width < calendar::MIN_W || area.height < calendar::MIN_H)
-            {
-                crate::modules::refuse(f, area, theme, (calendar::MIN_W, calendar::MIN_H));
+            // A terminal-level refusal, so no screen can skip it (the panel
+            // has its own smaller layouts).
+            let min = match screen {
+                Screen::Live => (live::MIN_W, live::MIN_H),
+                Screen::Calendar => (calendar::MIN_W, calendar::MIN_H),
+                Screen::Chart => (chart::MIN_W, chart::MIN_H),
+            };
+            if area.width < min.0 || area.height < min.1 {
+                crate::modules::refuse(f, area, theme, min);
                 return;
             }
             f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
@@ -412,13 +406,12 @@ fn event_loop(
                 tariff,
                 now,
                 tz,
-                phase: anim.phase(),
                 price,
             };
             match screen {
                 Screen::Live => live.render(f, area, &ctx),
                 Screen::Calendar => calendar.render(f, area, &ctx),
-                Screen::History => history.render(f, area, &ctx),
+                Screen::Chart => chart.render(f, area, &ctx),
             }
         })?;
         if screen == Screen::Live {

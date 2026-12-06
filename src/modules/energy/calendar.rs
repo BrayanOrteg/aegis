@@ -76,6 +76,25 @@ impl Span {
         }
     }
 
+    /// `a` moved by `n` selections: days, weeks or months.
+    pub fn step(self, a: NaiveDate, n: i32) -> Option<NaiveDate> {
+        let k = n.unsigned_abs();
+        let days = |d: u32| {
+            let d = Days::new(u64::from(d) * u64::from(k));
+            if n < 0 {
+                a.checked_sub_days(d)
+            } else {
+                a.checked_add_days(d)
+            }
+        };
+        match self {
+            Span::Day => days(1),
+            Span::Week => days(7),
+            Span::Month if n < 0 => a.checked_sub_months(Months::new(k)),
+            Span::Month => a.checked_add_months(Months::new(k)),
+        }
+    }
+
     /// First and last day of the selection around `a`.
     pub fn bounds(self, a: NaiveDate) -> (NaiveDate, NaiveDate) {
         match self {
@@ -288,7 +307,7 @@ pub struct Calendar {
     /// The selected day; `None` = today.
     anchor: Option<NaiveDate>,
     /// `x`: money instead of kWh in the cells (when there is a tariff).
-    money: bool,
+    pub money: bool,
     /// Day cells from the last render.
     hits: RefCell<Vec<(Rect, NaiveDate)>>,
     /// Seconds on the animation clock.
@@ -317,10 +336,11 @@ impl Calendar {
         self.anchor.unwrap_or(today).min(today)
     }
 
-    /// From the panel: `span` around today.
-    pub fn open(&mut self, span: Span, today: NaiveDate) {
+    /// Select `span` around `day`: today from the panel, or wherever the
+    /// chart was left.
+    pub fn open(&mut self, span: Span, day: NaiveDate) {
         self.span = span;
-        self.anchor = Some(today);
+        self.anchor = Some(day);
     }
 
     /// Whether anything on screen moves, as of the last render.
@@ -369,29 +389,13 @@ impl Calendar {
     /// span's own key again goes back to today.
     pub fn on_key(&mut self, code: KeyCode, today: NaiveDate) -> Go {
         let a = self.anchor(today);
-        let days = |n: i64| {
-            if n >= 0 {
-                a.checked_add_days(Days::new(n as u64))
-            } else {
-                a.checked_sub_days(Days::new(n.unsigned_abs()))
-            }
-        };
-        let months = |n: i32| {
-            if n >= 0 {
-                a.checked_add_months(Months::new(n as u32))
-            } else {
-                a.checked_sub_months(Months::new(n.unsigned_abs()))
-            }
-        };
         let next = match (code, self.span) {
-            (KeyCode::Char('[') | KeyCode::PageUp, _) => months(-1),
-            (KeyCode::Char(']') | KeyCode::PageDown, _) => months(1),
-            (KeyCode::Left | KeyCode::Up, Span::Month) => months(-1),
-            (KeyCode::Right | KeyCode::Down, Span::Month) => months(1),
-            (KeyCode::Left, Span::Day) => days(-1),
-            (KeyCode::Right, Span::Day) => days(1),
-            (KeyCode::Left | KeyCode::Up, Span::Week) | (KeyCode::Up, Span::Day) => days(-7),
-            (KeyCode::Right | KeyCode::Down, Span::Week) | (KeyCode::Down, Span::Day) => days(7),
+            (KeyCode::Char('[') | KeyCode::PageUp, _) => Span::Month.step(a, -1),
+            (KeyCode::Char(']') | KeyCode::PageDown, _) => Span::Month.step(a, 1),
+            (KeyCode::Up, Span::Day) => Span::Week.step(a, -1),
+            (KeyCode::Down, Span::Day) => Span::Week.step(a, 1),
+            (KeyCode::Left | KeyCode::Up, s) => s.step(a, -1),
+            (KeyCode::Right | KeyCode::Down, s) => s.step(a, 1),
             (KeyCode::Home, _) => Some(today),
             (KeyCode::Char(c), _) if Span::from_char(c).is_some() => {
                 let s = Span::from_char(c).unwrap_or_default();
@@ -696,7 +700,7 @@ fn draw(buf: &mut Buffer, area: Rect, cal: &Calendar, ctx: &FrameCtx) -> Vec<(Re
 }
 
 /// `sáb 5 dic`, `30 nov – 6 dic`, `diciembre 2026`.
-fn sel_label(span: Span, a: NaiveDate) -> String {
+pub(crate) fn sel_label(span: Span, a: NaiveDate) -> String {
     match span {
         Span::Day => es::date_short(a),
         Span::Week => {

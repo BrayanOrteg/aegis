@@ -117,7 +117,6 @@ fn the_two_readings_of_a_real_sample_bill() {
     assert_eq!(t.money(0.45, Price::Subsistence), Some("$241".into()));
     assert_eq!(t.money(0.45, Price::Full), Some("$432".into()));
     assert_eq!(t.rate_text(Price::Full), Some("@ $960/kWh marginal".into()));
-    assert_eq!(t.rate_short(Price::Full), Some("@ $960 marginal".into()));
     assert_eq!(
         t.label(Price::Full),
         Some("Sample utility A, tarifa plena (nov-2026)")

@@ -102,13 +102,6 @@ impl Tariff {
             .map(|r| format!("@ {}/kWh {}", cop(r), word(price)))
     }
 
-    /// The same, without `/kWh`: the history header has one line and a
-    /// kilowatt-hour price is only ever per kilowatt-hour.
-    pub fn rate_short(&self, price: Price) -> Option<String> {
-        self.rate(price)
-            .map(|r| format!("@ {} {}", cop(r), word(price)))
-    }
-
     pub fn label(&self, price: Price) -> Option<&str> {
         match price {
             Price::Subsistence => self.label_sub.as_deref(),
@@ -135,7 +128,7 @@ fn word(price: Price) -> &'static str {
 }
 
 /// Whole pesos, `.` as the thousands separator (Colombian convention).
-fn cop(v: f64) -> String {
+pub fn cop(v: f64) -> String {
     let neg = v < 0.0;
     let mut s = (v.abs().round() as i64).to_string();
     let mut out = String::new();

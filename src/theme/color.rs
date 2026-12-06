@@ -19,6 +19,17 @@ pub fn mix(a: Color, b: Color, k: f64) -> Color {
     }
 }
 
+/// How different two colours look at a glance: 0 the same, 1 black and white.
+pub fn apart(a: Color, b: Color) -> f64 {
+    match (a, b) {
+        (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
+            let d = |x: u8, y: u8| (f64::from(x) - f64::from(y)).powi(2);
+            ((d(r1, r2) + d(g1, g2) + d(b1, b2)) / (3.0 * 255.0 * 255.0)).sqrt()
+        }
+        _ => 1.0,
+    }
+}
+
 /// The largest turn `harmonize` makes, in degrees.
 const MAX_TURN: f64 = 15.0;
 

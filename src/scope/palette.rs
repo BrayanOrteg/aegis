@@ -6,6 +6,7 @@
 //! the DMS roles, so `c` switches both screens at once.
 
 use super::tube::key;
+use crate::theme::color::mix;
 use crate::theme::{Mode, Role, Roles, Theme};
 use ratatui::style::Color;
 
@@ -46,17 +47,6 @@ pub const ORIGINAL: Palette = [
     hex(0x8a8678), // 19 body = the original's 8
     hex(0xbfe8ff), // 20 accent = the beam
 ];
-
-/// `a` mixed toward `b` by `k` (0 = a, 1 = b). Non-RGB colors pass through.
-fn mix(a: Color, b: Color, k: f64) -> Color {
-    match (a, b) {
-        (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
-            let m = |x: u8, y: u8| (f64::from(x) + (f64::from(y) - f64::from(x)) * k).round() as u8;
-            Color::Rgb(m(r1, r2), m(g1, g2), m(b1, b2))
-        }
-        _ => a,
-    }
-}
 
 /// Beam = accent (primary), afterglow = tertiary fading into the face,
 /// graticule = dim role faded, frame = chart_fill (primary_container),

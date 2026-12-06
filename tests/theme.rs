@@ -16,16 +16,21 @@ const GOOD: &str = r##"{
       "on_surface_variant": "#c4c9b4",
       "primary": "#e9a823",
       "primary_container": "#5d4200",
-      "secondary": "#62f648",
-      "tertiary": "#ffdd38",
-      "error": "#ffb4ab"
+      "error": "#ffb4ab",
+      "outline": "#8e9380",
+      "outline_variant": "#44483a"
     },
     "light": {
       "background": "#f6fce8",
       "primary": "#815c00"
     }
   },
-  "dank16": { "color0": { "dark": "#10150a" } },
+  "dank16": {
+    "color0": { "dark": "#10150a" },
+    "color1": { "dark": "#ff6040", "light": "#000000" },
+    "color2": { "dark": "#62f648" },
+    "color3": { "default": "#ffdd38" }
+  },
   "unknown_key_ignored": [1, 2, 3]
 }"##;
 
@@ -47,10 +52,20 @@ fn t6_torn_palette_json_keeps_previous_roles_and_never_panics() {
     assert_eq!(good.get(Role::Bg), Color::Rgb(0x10, 0x15, 0x0a));
     assert_eq!(good.get(Role::Fg), Color::Rgb(0xdf, 0xe5, 0xd2));
     assert_eq!(good.get(Role::Accent), Color::Rgb(0xe9, 0xa8, 0x23));
-    assert_eq!(good.get(Role::Ok), Color::Rgb(0x62, 0xf6, 0x48));
-    assert_eq!(good.get(Role::Warn), Color::Rgb(0xff, 0xdd, 0x38));
-    assert_eq!(good.get(Role::Critical), Color::Rgb(0xff, 0xb4, 0xab));
     assert_eq!(good.get(Role::ChartFill), Color::Rgb(0x5d, 0x42, 0x00));
+    assert_eq!(good.get(Role::Border), Color::Rgb(0x44, 0x48, 0x3a));
+    assert_eq!(good.get(Role::Off), Color::Rgb(0x8e, 0x93, 0x80));
+    // semantic hues: dank16's own green and yellow (dark, else default),
+    // Material's error, and orange halfway between dank16's red and yellow
+    assert_eq!(good.get(Role::Ok), Color::Rgb(0x62, 0xf6, 0x48));
+    assert_eq!(good.get(Role::Highlight), Color::Rgb(0xff, 0xdd, 0x38));
+    assert_eq!(good.get(Role::Critical), Color::Rgb(0xff, 0xb4, 0xab));
+    assert_eq!(good.get(Role::Warn), Color::Rgb(0xff, 0x9f, 0x3c));
+    // no cyan in dank16: the fixed one, turned toward primary, still cyan-ish
+    let info = good.get(Role::Info);
+    assert_ne!(info, FIXED.get(Role::Info));
+    let Color::Rgb(r, g, b) = info else { panic!() };
+    assert!(g > 0xb0 && b > 0x80 && r < 0x80, "{info:?}");
 
     // every way a live write can be caught mid-air
     let torn = [
@@ -86,20 +101,23 @@ fn partial_file_falls_back_per_role_and_dump_says_which() {
     assert_eq!(t.roles().get(Role::Bg), Color::Rgb(0x12, 0x34, 0x56));
     assert_eq!(t.roles().get(Role::Accent), Color::Rgb(0xab, 0xcd, 0xef));
     assert_eq!(t.roles().get(Role::Fg), FIXED.get(Role::Fg)); // absent → fixed
-    assert_eq!(t.roles().get(Role::Critical), FIXED.get(Role::Critical));
+    // a semantic hue the file lacks is the fixed one turned toward primary
+    assert_eq!(
+        t.roles().get(Role::Critical),
+        aegis::theme::color::harmonize(FIXED.get(Role::Critical), Color::Rgb(0xab, 0xcd, 0xef))
+    );
 
     let dump = t.dump();
     assert!(dump.starts_with("mode = dynamic\n"), "{dump}");
     assert!(dump.contains("bg = #123456 (dms)"), "{dump}");
     assert!(dump.contains("accent = #abcdef (dms)"), "{dump}");
     assert!(
-        dump.lines().filter(|l| l.contains(" = #")).count() == 8,
+        dump.lines().filter(|l| l.contains(" = #")).count() == aegis::theme::N_ROLES,
         "{dump}"
     );
-    assert!(dump.contains(&format!(
-        "critical = {} (fixed)",
-        hex(FIXED.get(Role::Critical))
-    )));
+    assert!(dump.contains(&format!("fg = {} (fixed)", hex(FIXED.get(Role::Fg)))));
+    assert!(dump.contains("critical = #"), "{dump}");
+    assert!(!dump.contains("critical = #ff2e63"), "{dump}");
 }
 
 #[test]

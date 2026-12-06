@@ -3,6 +3,7 @@ use aegis::data::clock::SystemClock;
 use aegis::data::{ingest, store::Store};
 use aegis::tariff::Tariff;
 use aegis::theme::{Theme, dms};
+use aegis::ui::wave::Bands;
 use std::path::PathBuf;
 
 /// `$CSV` override is the test seam mirroring the producer (TP §1).
@@ -36,12 +37,21 @@ fn tariff_path() -> PathBuf {
     if let Ok(p) = std::env::var("AEGIS_TARIFF") {
         return PathBuf::from(p);
     }
+    config_dir().join("tariff")
+}
+
+/// The wave's bands (`bands = 40, 80, 150, 230`); defaults without it.
+fn panel_path() -> PathBuf {
+    config_dir().join("panel")
+}
+
+fn config_dir() -> PathBuf {
     match std::env::var("XDG_CONFIG_HOME")
         .ok()
         .filter(|s| !s.is_empty() && s.starts_with('/'))
     {
-        Some(b) => PathBuf::from(b).join("aegis/tariff"),
-        None => home().join(".config/aegis/tariff"),
+        Some(b) => PathBuf::from(b).join("aegis"),
+        None => home().join(".config/aegis"),
     }
 }
 
@@ -75,7 +85,12 @@ fn main() {
             print!("{}", Theme::load(dms::default_path()).dump());
         }
         _ => {
-            if let Err(e) = app::run(csv_path(), data_dir(), Tariff::load(&tariff_path())) {
+            if let Err(e) = app::run(
+                csv_path(),
+                data_dir(),
+                Tariff::load(&tariff_path()),
+                Bands::load(&panel_path()),
+            ) {
                 eprintln!("aegis: {e}"); // the terminal is already restored
                 std::process::exit(1);
             }

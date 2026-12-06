@@ -1,0 +1,12 @@
+aegis's three screens (panel, calendar, chart) are adapted from three pieces
+of ascii-magic-art:
+  smart-home-panel    https://www.ascii-magic.com/ascii/smart-home-panel
+  calendar-month      https://www.ascii-magic.com/ascii/calendar-month
+  star-history-climb  https://www.ascii-magic.com/ascii/star-history-climb
+  https://github.com/kailashsr38/ascii-magic-art (commit b324cb0)
+Copyright (c) 2026 ASCII Magic (ascii-magic.com), released under the MIT
+License, reproduced in LICENSE in this directory.
+
+The halftone "dots" look (glyph ramp " ·•●", ink x luminance, gamma 0.35)
+follows runtime/glyphs.js. The JavaScript files here are unmodified copies,
+kept as the design reference. They are not shipped in the binary.

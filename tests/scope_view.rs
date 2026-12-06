@@ -309,7 +309,7 @@ fn the_fixed_palette_is_the_originals() {
 #[test]
 fn the_dynamic_palette_maps_by_role() {
     let rgb = |v: u8| Color::Rgb(v, v, v);
-    let mut roles = Roles::new([rgb(0); 8]);
+    let mut roles = Roles::new([rgb(0); aegis::theme::N_ROLES]);
     roles.set(Role::Bg, rgb(10));
     roles.set(Role::Fg, rgb(240));
     roles.set(Role::Accent, rgb(200));
@@ -337,18 +337,6 @@ fn the_dynamic_palette_maps_by_role() {
         trail[0] < trail[1] && trail[1] < trail[2] && trail[2] < 250,
         "{trail:?}"
     );
-}
-
-#[test]
-fn x_toggles_dual_and_xy_on_the_live_screen() {
-    use aegis::modules::energy::live::Live;
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    let mut live = Live::default();
-    assert_eq!(live.mode, ScopeMode::Dual, "DUAL is the default");
-    live.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
-    assert_eq!(live.mode, ScopeMode::Xy);
-    live.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
-    assert_eq!(live.mode, ScopeMode::Dual);
 }
 
 #[test]
@@ -398,7 +386,7 @@ fn the_pacer_keeps_the_beam_within_its_cpu_budget() {
         p.record(Duration::from_micros(550));
     }
     let f = fps(&p);
-    assert!(f < Pacer::MAX_FPS && f >= Pacer::MIN_FPS, "{f}");
+    assert!((Pacer::MIN_FPS..Pacer::MAX_FPS).contains(&f), "{f}");
     assert!(0.00055 * f64::from(f) <= Pacer::BUDGET * 1.05);
     // never below the floor, however slow
     for _ in 0..30 {

@@ -1,4 +1,6 @@
-//! The `fixed` palette: purple-neon on near-black. Order matches `Role::ALL`.
+//! The `fixed` palette: aegis's purple neon on near-black, with the semantic
+//! map of the ascii-magic pieces (green on, orange high, red critical, cyan
+//! data, yellow lit). Order matches `Role::ALL`.
 
 use super::Roles;
 use ratatui::style::Color;
@@ -11,9 +13,13 @@ pub const FIXED: Roles = Roles::new([
     rgb(0x0b, 0x04, 0x10), // bg
     rgb(0xe8, 0xdd, 0xff), // fg
     rgb(0x7a, 0x6e, 0x9e), // dim
-    rgb(0xc0, 0x30, 0xff), // accent
-    rgb(0x38, 0xe8, 0xff), // ok (cyan)
-    rgb(0xff, 0xb0, 0x20), // warn
+    rgb(0xc0, 0x30, 0xff), // accent (purple neon)
+    rgb(0x3d, 0xff, 0x8a), // ok (green neon)
+    rgb(0xff, 0x8a, 0x1f), // warn (orange)
     rgb(0xff, 0x2e, 0x63), // critical
     rgb(0x8a, 0x2b, 0xe2), // chart_fill
+    rgb(0x38, 0xe8, 0xff), // info (cyan)
+    rgb(0xff, 0xe1, 0x4d), // highlight (yellow)
+    rgb(0x3b, 0x2f, 0x52), // border
+    rgb(0x54, 0x47, 0x6e), // off
 ]);

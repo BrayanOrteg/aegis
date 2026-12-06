@@ -1,5 +1,5 @@
-//! Phase 3 acceptance: CUJ 1 and CUJ 4 at the scope's sizes. Numeric and
-//! semantic facts are read from `live.reading(&ctx)`; rendering facts are
+//! The live panel: CUJ 1 and CUJ 4 at the panel's sizes. Numeric and
+//! semantic facts are read from `live.data(&ctx)`; rendering facts are
 //! checked against the text buffer; a handful of frames are pinned as
 //! snapshots. `TestBackend` + explicit `now`, so nothing touches a terminal,
 //! the wall clock or a real CSV.
@@ -8,11 +8,11 @@ use aegis::app::{FrameCtx, ModuleEvent};
 use aegis::data::bucket::Bucket;
 use aegis::data::csv::Sample;
 use aegis::modules::energy::live::{self, Live};
-use aegis::scope::palette::ORIGINAL;
-use aegis::scope::tube::key;
-use aegis::scope::view::{self, Status};
+use aegis::modules::energy::panel::{Feed, PanelData};
+use aegis::screen::Range;
 use aegis::tariff::{Price, Tariff};
-use aegis::theme::Theme;
+use aegis::theme::palette::FIXED;
+use aegis::theme::{Role, Theme};
 use chrono::{Datelike, TimeZone, Utc};
 use chrono_tz::Europe::Madrid;
 use ratatui::Terminal;
@@ -30,6 +30,7 @@ fn sample(t: i64, cpu: Option<f64>, gpu: Option<f64>, profile: &str) -> Sample {
 
 fn live_with(samples: Vec<Sample>) -> Live {
     let mut l = Live::default();
+    l.tz = Madrid;
     l.apply(ModuleEvent::Samples(samples));
     l
 }
@@ -41,7 +42,7 @@ fn live_failed(msg: &str) -> Live {
 }
 
 fn theme() -> Theme {
-    // Fixed mode: the scope palette is the original's, so colors are stable.
+    // No dms file: the fixed palette, so colors are stable.
     Theme::load("/nonexistent/aegis-test/dms-colors.json")
 }
 
@@ -57,22 +58,15 @@ fn ctx<'a>(theme: &'a Theme, tariff: &'a Tariff, now: i64, price: Price) -> Fram
     }
 }
 
-/// The numbers the scope shows, computed from module state only.
-fn reading(live: &Live, now: i64, tariff: &Tariff, price: Price) -> view::Reading {
+/// The numbers the panel shows, computed from module state only.
+fn data(live: &Live, now: i64, tariff: &Tariff, price: Price) -> PanelData {
     let theme = theme();
-    live.reading(&ctx(&theme, tariff, now, price))
+    live.data(&ctx(&theme, tariff, now, price))
 }
 
-fn draw_at_price(
-    live: &Live,
-    w: u16,
-    h: u16,
-    now: i64,
-    tariff: &Tariff,
-    price: Price,
-) -> (String, Buffer) {
+fn draw_at(live: &Live, w: u16, h: u16, now: i64, tariff: &Tariff) -> (String, Buffer) {
     let theme = theme();
-    let c = ctx(&theme, tariff, now, price);
+    let c = ctx(&theme, tariff, now, Price::default());
     let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
     term.draw(|f| live.render(f, f.area(), &c)).unwrap();
     let buf = term.backend().buffer().clone();
@@ -80,11 +74,7 @@ fn draw_at_price(
 }
 
 fn draw(live: &Live, w: u16, h: u16, now: i64) -> (String, Buffer) {
-    draw_at_price(live, w, h, now, &Tariff::default(), Price::default())
-}
-
-fn draw_at(live: &Live, w: u16, h: u16, now: i64, tariff: &Tariff) -> (String, Buffer) {
-    draw_at_price(live, w, h, now, tariff, Price::default())
+    draw_at(live, w, h, now, &Tariff::default())
 }
 
 fn to_text(buf: &Buffer) -> String {
@@ -122,6 +112,11 @@ fn find_cell(buf: &Buffer, needle: &str) -> Option<(u16, u16)> {
     None
 }
 
+fn fg_of(buf: &Buffer, needle: &str) -> ratatui::style::Color {
+    let (x, y) = find_cell(buf, needle).unwrap_or_else(|| panic!("{needle:?} not drawn"));
+    buf[(x, y)].fg
+}
+
 const T0: i64 = 1_800_000_000;
 
 fn healthy() -> Live {
@@ -132,58 +127,68 @@ fn healthy() -> Live {
 }
 
 #[test]
-fn reading_reports_values_and_age() {
-    let r = reading(&healthy(), T0 + 3, &Tariff::default(), Price::default());
-    assert_eq!(r.cpu, Some(132.0));
-    assert_eq!(r.gpu, Some(55.0));
-    assert_eq!(r.total, Some(187.0), "total = cpu + gpu");
-    assert_eq!(r.avg, Some(179.5));
-    assert_eq!(r.peak, Some(187.0));
-    assert_eq!(r.status, Status::Live(3));
+fn data_reports_values_and_age() {
+    let d = data(&healthy(), T0 + 3, &Tariff::default(), Price::default());
+    assert_eq!(d.cpu, Some(132.0));
+    assert_eq!(d.gpu, Some(55.0));
+    assert_eq!(d.total, Some(187.0), "total = cpu + gpu");
+    assert_eq!(d.feed, Feed::Live(3));
+    assert_eq!(d.profile.as_deref(), Some("balanced"));
+    assert_eq!(d.series.len(), 2);
 }
 
 #[test]
-fn scope_side_100x30() {
+fn panel_full_100x30() {
     let (text, buf) = draw(&healthy(), 100, 30, T0 + 3);
-    insta::assert_snapshot!("scope_side_100x30", text);
-    assert!(text.contains("CH1 CPU"), "{text}");
-    assert!(text.contains("132 W"), "{text}");
-    assert!(text.contains("3 s ago"), "{text}");
-    // Fresh values are at full display brightness.
-    let (x, y) = find_cell(&buf, "132 W").expect("cpu value drawn");
-    assert_eq!(buf[(x, y)].fg, ORIGINAL[key::DISPLAY as usize]);
+    insta::assert_snapshot!("panel_full_100x30", text);
+    for s in [
+        "CPU",
+        "132 W",
+        "55.0 W",
+        "187 W",
+        "alto",
+        "● hace 3 s",
+        "Consumo",
+        "Potencia ahora",
+    ] {
+        assert!(text.contains(s), "{s:?} missing:\n{text}");
+    }
+    // A fresh total wears its band's color: 187 W is "alto".
+    assert_eq!(fg_of(&buf, "187 W"), FIXED.get(Role::Warn));
+    assert_eq!(fg_of(&buf, "132 W"), FIXED.get(Role::Fg));
 }
 
 #[test]
-fn scope_below_70x24() {
-    let (text, _) = draw(&healthy(), 70, 24, T0 + 3);
-    insta::assert_snapshot!("scope_below_70x24", text);
-    assert!(text.contains("TOTAL 187 W"), "{text}");
+fn panel_compact_70x20() {
+    let (text, _) = draw(&healthy(), 70, 20, T0 + 3);
+    insta::assert_snapshot!("panel_compact_70x20", text);
+    assert!(text.contains("187 W"), "{text}");
+    assert!(text.contains("Semana"), "{text}");
 }
 
 #[test]
-fn scope_compact_44x12() {
+fn panel_minimal_44x12() {
     let (text, _) = draw(&healthy(), 44, 12, T0 + 3);
-    insta::assert_snapshot!("scope_compact_44x12", text);
+    insta::assert_snapshot!("panel_minimal_44x12", text);
     assert!(text.contains("187 W"), "{text}");
     assert!(text.contains("132 W"), "{text}");
 }
 
 #[test]
-fn scope_no_source_120x40() {
-    let (text, _) = draw(&live_failed(live::NO_SOURCE), 120, 40, T0);
-    insta::assert_snapshot!("scope_no_source_120x40", text);
-    assert!(text.contains("NO SIGNAL"), "{text}");
+fn panel_no_source_120x40() {
+    let (text, buf) = draw(&live_failed(live::NO_SOURCE), 120, 40, T0);
+    insta::assert_snapshot!("panel_no_source_120x40", text);
     assert!(
         text.contains("no data source — is power-meter running?"),
         "{text}"
     );
+    assert_eq!(fg_of(&buf, "● sin fuente"), FIXED.get(Role::Critical));
 }
 
 #[test]
-fn scope_refuse_39x9() {
+fn panel_refuse_39x9() {
     let (text, _) = draw(&healthy(), 39, 9, T0 + 3);
-    insta::assert_snapshot!("scope_refuse_39x9", text);
+    insta::assert_snapshot!("panel_refuse_39x9", text);
     assert!(
         text.contains("aegis needs at least 40×10 (now 39×9)"),
         "{text}"
@@ -195,85 +200,73 @@ fn scope_refuse_39x9() {
 fn kind_thresholds() {
     use aegis::modules::energy::live::Kind;
     assert_eq!(live::kind(39, 9), Kind::Refuse);
-    assert_eq!(live::kind(40, 10), Kind::Compact);
-    assert_eq!(live::kind(49, 30), Kind::Compact);
-    assert_eq!(live::kind(50, 22), Kind::Below);
-    assert_eq!(live::kind(89, 40), Kind::Below);
-    assert_eq!(live::kind(90, 24), Kind::Side);
-    assert_eq!(live::kind(100, 30), Kind::Side);
+    assert_eq!(live::kind(40, 10), Kind::Minimal);
+    assert_eq!(live::kind(59, 30), Kind::Minimal);
+    assert_eq!(live::kind(60, 18), Kind::Compact);
+    assert_eq!(live::kind(91, 40), Kind::Compact);
+    assert_eq!(live::kind(92, 26), Kind::Full);
+    assert_eq!(live::kind(283, 64), Kind::Full);
 }
 
 #[test]
 fn unknown_gpu_leaves_total_unknown() {
-    let live = live_with(vec![sample(T0, Some(132.0), None, "balanced")]);
-    let r = reading(&live, T0 + 2, &Tariff::default(), Price::default());
-    assert_eq!(r.cpu, Some(132.0));
-    assert_eq!(r.gpu, None);
-    assert_eq!(r.total, None, "a partial sum is not a total");
-
-    let (text, _) = draw(&live, 70, 24, T0 + 2);
-    assert!(text.contains("GPU —"), "unknown gpu renders as —:\n{text}");
-    assert!(text.contains("TOTAL —"), "{text}");
-    assert!(
-        text.contains("CPU 132 W"),
-        "the known component still shows:\n{text}"
-    );
+    let live = live_with(vec![sample(T0, Some(132.0), None, "")]);
+    let d = data(&live, T0 + 2, &Tariff::default(), Price::default());
+    assert_eq!(d.cpu, Some(132.0));
+    assert_eq!(d.gpu, None);
+    assert_eq!(d.total, None, "a partial sum is not a total");
+    let (text, _) = draw(&live, 100, 30, T0 + 2);
+    assert!(text.contains("132 W"), "{text}");
+    assert!(text.contains("│ —"), "unknown renders as —:\n{text}");
+    assert!(!text.contains("132 W ·"), "no total from one part:\n{text}");
 }
 
 #[test]
 fn zero_watts_is_a_real_measurement() {
     let live = live_with(vec![sample(T0, Some(0.0), Some(0.0), "")]);
-    let r = reading(&live, T0 + 1, &Tariff::default(), Price::default());
-    assert_eq!(r.cpu, Some(0.0));
-    assert_eq!(r.total, Some(0.0), "0.0 is a real measurement, not unknown");
-    assert_eq!(
-        r.profile.as_deref(),
-        None,
-        "empty profile column is unknown"
-    );
+    let d = data(&live, T0 + 1, &Tariff::default(), Price::default());
+    assert_eq!(d.cpu, Some(0.0));
+    assert_eq!(d.total, Some(0.0), "0.0 is a real measurement, not unknown");
+    let (text, _) = draw(&live, 100, 30, T0 + 1);
+    assert!(text.contains("0.0 W"), "{text}");
 }
 
 #[test]
-fn stale_values_dim_and_say_so() {
-    let r = reading(&healthy(), T0 + 45, &Tariff::default(), Price::default());
-    assert_eq!(r.status, Status::Live(45));
-
+fn stale_values_stay_dimmed_and_the_meter_says_so() {
+    let d = data(&healthy(), T0 + 45, &Tariff::default(), Price::default());
+    assert_eq!(d.feed, Feed::Live(45));
     let (text, buf) = draw(&healthy(), 100, 30, T0 + 45);
-    assert!(text.contains("45 s ago — stale"), "{text}");
-    let (x, y) = find_cell(&buf, "132 W").expect("cpu value drawn");
+    assert!(text.contains("● sin datos hace 45 s"), "{text}");
+    assert_eq!(fg_of(&buf, "● sin datos"), FIXED.get(Role::Critical));
     assert_eq!(
-        buf[(x, y)].fg,
-        ORIGINAL[key::LABEL as usize],
-        "stale numbers go dim"
+        fg_of(&buf, "132 W"),
+        FIXED.get(Role::Dim),
+        "stale = dim, not gone"
     );
-    let (x, y) = find_cell(&buf, "45 s ago — stale").expect("age drawn");
-    assert_eq!(buf[(x, y)].fg, ORIGINAL[key::WARN as usize]);
+    assert!(text.contains("sin datos frescos"), "{text}");
 }
 
 #[test]
 fn age_warn_between_15_and_30s() {
-    let (_, buf) = draw(&healthy(), 100, 30, T0 + 16);
-    let (x, y) = find_cell(&buf, "16 s ago").expect("age drawn");
-    assert_eq!(buf[(x, y)].fg, ORIGINAL[key::WARN as usize]);
+    let (text, buf) = draw(&healthy(), 100, 30, T0 + 20);
+    assert!(text.contains("● hace 20 s"), "{text}");
+    assert_eq!(fg_of(&buf, "● hace 20 s"), FIXED.get(Role::Warn));
+    assert_eq!(fg_of(&buf, "132 W"), FIXED.get(Role::Fg), "not stale yet");
 }
 
 #[test]
 fn no_source_and_collecting() {
-    let r = reading(
+    let d = data(
         &live_failed(live::NO_SOURCE),
         T0,
         &Tariff::default(),
         Price::default(),
     );
-    assert_eq!(r.status, Status::NoSource(live::NO_SOURCE.to_string()));
-
-    let r = reading(
-        &live_with(Vec::new()),
-        T0,
-        &Tariff::default(),
-        Price::default(),
-    );
-    assert_eq!(r.status, Status::Collecting);
+    assert_eq!(d.feed, Feed::NoSource(live::NO_SOURCE.to_string()));
+    let d = data(&live_with(vec![]), T0, &Tariff::default(), Price::default());
+    assert_eq!(d.feed, Feed::Collecting);
+    let (text, _) = draw(&live_with(vec![]), 100, 30, T0);
+    assert!(text.contains("● esperando datos"), "{text}");
 }
 
 #[test]
@@ -324,32 +317,32 @@ fn tariff_at(rate: f64) -> Tariff {
     ))
 }
 
-#[test]
-fn today_running_total_and_hours() {
-    let mut live = Live::default();
-    live.apply(ModuleEvent::Samples(vec![sample(
-        T0,
-        Some(132.0),
-        Some(55.0),
-        "balanced",
-    )]));
+fn folded() -> Live {
+    let mut live = live_with(vec![sample(T0, Some(132.0), Some(55.0), "balanced")]);
     live.apply(ModuleEvent::Buckets(vec![
         hour_bucket(T0, 8, 100.0, 50.0),
         hour_bucket(T0, 9, 100.0, 50.0),
         hour_bucket(T0, 10, 100.0, 50.0),
     ]));
-    let r = reading(&live, T0 + 3, &tariff_at(535.71), Price::Subsistence);
+    live
+}
+
+#[test]
+fn today_running_total_and_money() {
+    let d = data(&folded(), T0 + 3, &tariff_at(535.71), Price::Subsistence);
     // 3 h x (100 + 50) W = 0.45 kWh; x 535.71 = $241.07
-    assert_eq!(r.today_kwh, Some(0.45));
-    assert_eq!(r.today_hours, 3);
-    assert_eq!(r.money.as_deref(), Some("$241"));
+    let today = d.totals.today.unwrap();
+    assert!((today - 0.45).abs() < 1e-9, "{today}");
+    assert_eq!(d.money[0].as_deref(), Some("$241"));
+    let (text, _) = draw_at(&folded(), 100, 30, T0 + 3, &tariff_at(535.71));
+    assert!(text.contains("0.45 kWh"), "{text}");
 }
 
 #[test]
 fn today_is_a_dash_until_an_hour_is_folded() {
-    let r = reading(&healthy(), T0 + 3, &tariff_at(535.71), Price::default());
-    assert_eq!(r.today_kwh, None, "no folded hour is not zero");
-    assert_eq!(r.today_hours, 0);
+    let d = data(&healthy(), T0 + 3, &tariff_at(535.71), Price::default());
+    assert_eq!(d.totals.today, None, "no folded hour is not zero");
+    assert_eq!(d.money[0], None);
 }
 
 #[test]
@@ -359,54 +352,51 @@ fn two_price_readings() {
          cop_per_kwh_above = 960.38\nlabel_above = Sample utility A, tarifa plena (nov-2026)\n",
     );
     assert!(tariff.two_rates());
-
-    let mut live = Live::default();
-    live.apply(ModuleEvent::Samples(vec![sample(
-        T0,
-        Some(132.0),
-        Some(55.0),
-        "balanced",
-    )]));
-    live.apply(ModuleEvent::Buckets(vec![
-        hour_bucket(T0, 8, 100.0, 50.0),
-        hour_bucket(T0, 9, 100.0, 50.0),
-        hour_bucket(T0, 10, 100.0, 50.0),
-    ]));
-
-    let avg = reading(&live, T0 + 3, &tariff, Price::Subsistence);
-    let marg = reading(&live, T0 + 3, &tariff, Price::Full);
-    assert_eq!(avg.money.as_deref(), Some("$241"));
-    assert_eq!(marg.money.as_deref(), Some("$432"));
+    let avg = data(&folded(), T0 + 3, &tariff, Price::Subsistence);
+    let marg = data(&folded(), T0 + 3, &tariff, Price::Full);
+    assert_eq!(avg.money[0].as_deref(), Some("$241"));
+    assert_eq!(marg.money[0].as_deref(), Some("$432"));
     assert_eq!(avg.rate.as_deref(), Some("@ $536/kWh media"));
     assert_eq!(marg.rate.as_deref(), Some("@ $960/kWh marginal"));
-    assert_eq!(
-        marg.label.as_deref(),
-        Some("Sample utility A, tarifa plena (nov-2026)"),
-        "the label follows the rate"
-    );
+    assert!(marg.two_rates);
 }
 
 #[test]
-fn the_longest_allowed_label_is_never_clipped() {
-    let tariff = tariff_from(&format!(
-        "cop_per_kwh = 535.71\nlabel = {}\n",
-        "e".repeat(60)
-    ));
-    let mut live = Live::default();
-    live.apply(ModuleEvent::Samples(vec![sample(
-        T0,
-        Some(132.0),
-        Some(55.0),
-        "balanced",
-    )]));
-    live.apply(ModuleEvent::Buckets(vec![hour_bucket(T0, 8, 100.0, 50.0)]));
-    let (text, _) = draw_at(&live, 100, 30, T0 + 3, &tariff);
-    // The loader caps at 48; the side panel wraps it to two 24-column rows, so
-    // the whole label lands and no run overflows.
-    assert_eq!(
-        text.matches(&"e".repeat(24)).count(),
-        2,
-        "the 48 'e' label lands whole, as two 24-column rows:\n{text}"
-    );
-    assert!(!text.contains(&"e".repeat(49)), "never a 49-run:\n{text}");
+fn no_tariff_means_no_money_on_the_panel() {
+    let (text, _) = draw(&folded(), 100, 30, T0 + 3);
+    assert!(!text.contains('$'), "{text}");
+    assert!(text.contains("sin tarifa"), "{text}");
+}
+
+#[test]
+fn clicking_hoy_semana_mes_opens_that_range() {
+    let live = folded();
+    let (_, buf) = draw(&live, 100, 30, T0 + 3);
+    for (word, range) in [
+        ("Hoy ", Range::Today),
+        ("Semana", Range::Week),
+        ("Mes ", Range::Month),
+    ] {
+        let (x, y) = find_cell(&buf, word).unwrap_or_else(|| panic!("{word}"));
+        assert_eq!(live.on_click(x + 6, y), Some(range), "{word}");
+    }
+    assert_eq!(live.on_click(0, 0), None);
+}
+
+#[test]
+fn a_backfill_after_the_tail_still_counts_the_whole_day() {
+    // Madrid midnight before T0, then a row every 5 s for an hour.
+    let start = Madrid
+        .with_ymd_and_hms(2027, 1, 15, 0, 0, 0)
+        .unwrap()
+        .timestamp();
+    let rows: Vec<Sample> = (0..720)
+        .map(|i| sample(start + i * 5, Some(30.0 + (i % 7) as f64), Some(10.0), ""))
+        .collect();
+    let mut live = live_with(rows[rows.len() - 240..].to_vec());
+    live.apply(ModuleEvent::Backfill(rows.clone()));
+    let d = data(&live, start + 3600, &Tariff::default(), Price::default());
+    let cov = d.coverage.unwrap();
+    assert!(cov > 0.99, "{cov}");
+    assert_eq!(d.peak.as_ref().map(|p| p.0), Some(46.0));
 }

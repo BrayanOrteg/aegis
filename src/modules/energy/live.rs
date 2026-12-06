@@ -1,46 +1,44 @@
-//! Live screen (TP §6) — the first implementer of R7, drawn as the phosphor
-//! oscilloscope (`crate::scope`).
+//! Live screen (TP §6), the first implementer of R7, drawn as the panel
+//! (`panel.rs`, after ascii-magic's `smart-home-panel`).
 //!
 //! Owns its own state: CUJ 1 (values + sample age + stale) and CUJ 4 (no data
-//! source / collecting) come from module state only (`reading`), so a snapshot
-//! with a `FixedClock` fully pins the screen.
+//! source / collecting) come from module state only (`data`), so a snapshot
+//! with a fixed clock fully pins the screen.
 
+use super::panel::{self, Feed, Hits, PanelData};
+use super::stats::{self, DayTrack};
 use crate::app::{Action, FrameCtx, ModuleEvent};
-use crate::data::bucket::{self, Bucket};
-use crate::data::clock::Clock;
+use crate::data::bucket::Bucket;
 use crate::data::csv::Sample;
-use crate::scope::blit::blit;
-use crate::scope::palette;
-use crate::scope::signal::{Animator, Beam};
-use crate::scope::view::{self, Point, Reading, Status};
+use crate::screen::Range;
+use crate::ui::wave::Bands;
+use chrono::{Datelike, TimeZone, Timelike};
+use chrono_tz::Tz;
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::layout::Rect;
+use ratatui::crossterm::event::KeyEvent;
+use ratatui::layout::{Position, Rect};
+use std::cell::RefCell;
 
 /// CUJ 4 wording. `power-meter` is the only writer of the file.
 pub const NO_SOURCE: &str = "no data source — is power-meter running?";
 
-/// CUJ 1: older than this the numbers dim and say `stale`; past `AGE_WARN_S`
-/// the age turns to a warning first.
-pub use crate::scope::view::{AGE_WARN_S, STALE_S};
-
-pub use crate::scope::view::{Kind, MIN_H, MIN_W, ScopeMode, kind};
+pub use super::panel::{AGE_WARN_S, Kind, MIN_H, MIN_W, STALE_S, kind};
 
 pub struct Live {
     samples: Vec<Sample>,
-    /// The fold's output: the live panel needs today's running total, which is
-    /// bucket data, not the 20-minute sample tail.
+    /// The fold's output: the totals need bucket data, not the sample tail.
     buckets: Vec<Bucket>,
     failed: Option<String>,
-    /// `x`: DUAL (Y-T) or X-Y.
-    pub mode: ScopeMode,
-    /// Cell height / width in pixels; 2.0 until the terminal says otherwise.
-    pub aspect: f64,
-    /// Eases the beam toward each sample and stages ratio changes.
-    anim: Animator,
-    /// The beam's last animated frame; `None` until `animate` runs (a still
-    /// frame at the current values is drawn then).
-    beam: Option<Beam>,
+    /// Today's peak and measured seconds, from the raw rows.
+    day: DayTrack,
+    /// The wave's bands (`~/.config/aegis/panel`).
+    pub bands: Bands,
+    /// The zone `DayTrack` cuts days in; the app sets the local one.
+    pub tz: Tz,
+    /// The animation clock; the wave's ripple moves with it.
+    t: f64,
+    /// Where the last frame put its clickable rows.
+    hits: RefCell<Hits>,
 }
 
 impl Default for Live {
@@ -49,10 +47,11 @@ impl Default for Live {
             samples: Vec::new(),
             buckets: Vec::new(),
             failed: None,
-            mode: ScopeMode::default(),
-            aspect: 2.0,
-            anim: Animator::default(),
-            beam: None,
+            day: DayTrack::default(),
+            bands: Bands::default(),
+            tz: chrono_tz::UTC,
+            t: 0.0,
+            hits: RefCell::new(Hits::new()),
         }
     }
 }
@@ -65,9 +64,17 @@ impl Live {
         match ev {
             ModuleEvent::Samples(s) => {
                 let changed = s != self.samples || self.failed.is_some();
+                self.day.feed(&s, self.tz);
                 self.samples = s;
                 self.failed = None;
                 changed
+            }
+            ModuleEvent::Backfill(mut rows) => {
+                // The tail may already be in: replay everything in order, so
+                // older rows are not dropped as already seen.
+                rows.extend(self.samples.iter().cloned());
+                self.day = DayTrack::default();
+                self.day.feed(&rows, self.tz)
             }
             ModuleEvent::LoadFailed(m) => {
                 let changed = self.failed.as_ref() != Some(&m);
@@ -86,20 +93,9 @@ impl Live {
         }
     }
 
-    /// Advances the beam to `t` seconds (the app's animation clock).
+    /// Advances the wave's ripple to `t` seconds (the app's animation clock).
     pub fn animate(&mut self, t: f64) {
-        let (cpu, gpu) = self.targets();
-        self.beam = Some(self.anim.step(t, cpu, gpu));
-    }
-
-    /// What the beam settles on: the newest sample, unknown as 0 (the
-    /// beam collapses rather than inventing a size).
-    fn targets(&self) -> (f64, f64) {
-        let s = self.latest();
-        (
-            s.and_then(|s| s.cpu_w).unwrap_or(0.0),
-            s.and_then(|s| s.gpu_w).unwrap_or(0.0),
-        )
+        self.t = t;
     }
 
     pub fn latest(&self) -> Option<&Sample> {
@@ -111,81 +107,79 @@ impl Live {
         self.latest().map(|s| (now - s.t_utc).max(0))
     }
 
-    /// R7. The age text changes every second, so a tick redraws.
-    pub fn on_tick(&mut self, _now: &dyn Clock) -> bool {
-        true
+    /// R7. Every key on the panel is global (`app`).
+    pub fn on_key(&mut self, _key: KeyEvent) -> Action {
+        Action::None
     }
 
-    /// R7. `x` switches DUAL ↔ X-Y; every other key is global (`app`).
-    pub fn on_key(&mut self, key: KeyEvent) -> Action {
-        if key.code == KeyCode::Char('x') {
-            self.mode = self.mode.toggled();
-            return Action::Redraw;
-        }
-        Action::None
+    /// What a click at `(col, row)` opens, if anything.
+    pub fn on_click(&self, col: u16, row: u16) -> Option<Range> {
+        self.hits
+            .borrow()
+            .iter()
+            .find(|(r, _)| r.contains(Position::new(col, row)))
+            .map(|&(_, range)| range)
     }
 
     pub fn render(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx) {
         if kind(area.width, area.height) == Kind::Refuse {
             super::super::refuse(f, area, ctx.theme, (MIN_W, MIN_H));
+            self.hits.borrow_mut().clear();
             return;
         }
-        let g = view::draw(
-            &self.reading(ctx),
-            area.width,
-            area.height,
-            self.aspect,
-            self.mode,
-        );
-        blit(&g, &palette::for_theme(ctx.theme), area, f.buffer_mut());
+        let hits = panel::draw(f.buffer_mut(), area, &self.data(ctx), ctx.theme.roles());
+        *self.hits.borrow_mut() = hits;
     }
 
-    /// Everything the scope shows, computed from module state only.
-    pub fn reading(&self, ctx: &FrameCtx) -> Reading {
+    /// Everything the panel shows, computed from module state only.
+    pub fn data(&self, ctx: &FrameCtx) -> PanelData {
         let now = ctx.now.timestamp();
-        let mut series: Vec<Point> = self
+        let now_f = now as f64 + f64::from(ctx.now.timestamp_subsec_millis()) / 1000.0;
+        let mut series: Vec<(i64, Option<f64>, Option<f64>)> = self
             .samples
             .iter()
-            .filter(|s| s.t_utc > now - view::WINDOW_S && s.t_utc <= now)
-            .map(|s| Point {
-                t: s.t_utc,
-                cpu: s.cpu_w,
-                gpu: s.gpu_w,
-            })
+            .filter(|s| (s.t_utc as f64) > now_f - panel::WAVE_S - 20.0 && s.t_utc <= now)
+            .map(|s| (s.t_utc, s.cpu_w, s.gpu_w))
             .collect();
-        series.sort_by_key(|p| p.t);
-        series.dedup_by_key(|p| p.t);
-        let totals: Vec<f64> = series
-            .iter()
-            .filter_map(|p| Some(p.cpu? + p.gpu?))
-            .collect();
+        series.sort_by_key(|p| p.0);
+        series.dedup_by_key(|p| p.0);
         let newest = self.latest();
-        let status = match (&self.failed, newest) {
-            (Some(m), _) => Status::NoSource(m.clone()),
-            (None, None) => Status::Collecting,
-            (None, Some(s)) => Status::Live((now - s.t_utc).max(0)),
+        let feed = match (&self.failed, newest) {
+            (Some(m), _) => Feed::NoSource(m.clone()),
+            (None, None) => Feed::Collecting,
+            (None, Some(s)) => Feed::Live((now - s.t_utc).max(0)),
         };
-        let t = bucket::today(&self.buckets, ctx.now, ctx.tz);
-        Reading {
-            status,
-            series,
-            now,
+        let today = ctx.now.with_timezone(&ctx.tz).date_naive();
+        let peak = self.day.on(today).and_then(|d| d.peak).map(|(t, w)| {
+            let at = ctx
+                .tz
+                .timestamp_opt(t, 0)
+                .earliest()
+                .map_or_else(String::new, |d| {
+                    format!("{:02}:{:02}", d.hour(), d.minute())
+                });
+            (w, at)
+        });
+        let totals = stats::totals(&self.buckets, ctx.now, ctx.tz);
+        let money = [totals.today, totals.week, totals.month, totals.projection]
+            .map(|k| k.and_then(|k| ctx.tariff.money(k, ctx.price)));
+        PanelData {
+            feed,
             cpu: newest.and_then(|s| s.cpu_w),
             gpu: newest.and_then(|s| s.gpu_w),
             total: newest.and_then(total),
-            avg: (!totals.is_empty()).then(|| totals.iter().sum::<f64>() / totals.len() as f64),
-            peak: totals.iter().copied().reduce(f64::max),
             profile: newest.and_then(|s| s.profile.clone()),
-            today_kwh: t.kwh,
-            today_hours: t.hours,
-            money: t.kwh.and_then(|k| ctx.tariff.money(k, ctx.price)),
+            series,
+            now: now_f,
+            t: self.t,
+            peak,
+            coverage: stats::coverage(&self.day, ctx.now, ctx.tz),
+            totals,
+            money,
             rate: ctx.tariff.rate_text(ctx.price),
-            label: ctx.tariff.label(ctx.price).map(str::to_string),
-            theme: ctx.theme.mode().label(),
-            beam: self.beam.unwrap_or_else(|| {
-                let (cpu, gpu) = self.targets();
-                Beam::still(cpu, gpu)
-            }),
+            two_rates: ctx.tariff.two_rates(),
+            clock: clock(ctx),
+            bands: self.bands,
         }
     }
 }
@@ -196,4 +190,21 @@ fn total(s: &Sample) -> Option<f64> {
         (Some(c), Some(g)) => Some(c + g),
         _ => None,
     }
+}
+
+/// `sáb 6 dic · 19:42`, local.
+fn clock(ctx: &FrameCtx) -> String {
+    const DAYS: [&str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"];
+    const MONTHS: [&str; 12] = [
+        "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+    ];
+    let l = ctx.now.with_timezone(&ctx.tz);
+    format!(
+        "{} {} {} · {:02}:{:02}",
+        DAYS[l.weekday().num_days_from_monday() as usize],
+        l.day(),
+        MONTHS[l.month0() as usize],
+        l.hour(),
+        l.minute()
+    )
 }

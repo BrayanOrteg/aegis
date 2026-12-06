@@ -17,18 +17,24 @@ set -u
 BIN=${BIN:-$HOME/.local/bin/aegis}
 SECS=${SECS:-30}
 LIMIT=${LIMIT:-1.0}
+COLS=${COLS:-100}
+ROWS=${ROWS:-30}
 [ -x "$BIN" ] || { echo "ABORT: no aegis at $BIN"; exit 2; }
 
-python3 - "$BIN" "$SECS" "$LIMIT" <<'PY'
+python3 - "$BIN" "$SECS" "$LIMIT" "$COLS" "$ROWS" <<'PY'
 import os, pty, fcntl, termios, struct, select, sys, time
 binp, secs, limit = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+cols, rows = int(sys.argv[4]), int(sys.argv[5])
 tck = os.sysconf('SC_CLK_TCK')
 
 def arm(key):
     pid, fd = pty.fork()
     if pid == 0:
+        # Out of any niri window: "unfocused" must measure the hidden case
+        # (a visible-but-unfocused panel animates and costs what "live" does).
+        os.environ.pop('NIRI_SOCKET', None)
         os.execv(binp, ['aegis'])
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
     def cpu():
         f = open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()
         return (int(f[11]) + int(f[12])) / tck
@@ -54,9 +60,10 @@ def arm(key):
     return 100 * (c1 - c0) / (t1 - t0), n / (t1 - t0), int(rss) / 1024
 
 worst = 0.0
+print(f"{cols}x{rows}")
 print(f"{'view':<10}{'core %':>8}{'term B/s':>10}{'RSS MB':>8}")
-# `x` = the scope's X-Y mode; ESC [ O = the terminal reporting lost focus.
-for name, key in (('live', b''), ('live x-y', b'x'), ('unfocused', b'\x1b[O'), ('today', b't'), ('week', b'w'), ('all', b'a')):
+# ESC [ O = the terminal reporting lost focus.
+for name, key in (('live', b''), ('unfocused', b'\x1b[O'), ('today', b't'), ('week', b'w'), ('all', b'a')):
     pct, bps, rss = arm(key)
     worst = max(worst, pct)
     print(f"{name:<10}{pct:>8.2f}{bps:>10.0f}{rss:>8.1f}")

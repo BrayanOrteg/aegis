@@ -1,5 +1,7 @@
 pub mod history;
 pub mod live;
+pub mod panel;
+pub mod stats;
 
 use crate::theme::{Role, Theme};
 use ratatui::Frame;

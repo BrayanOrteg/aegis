@@ -10,9 +10,11 @@ use crate::data::csv::{self, Sample};
 use crate::data::store::Store;
 use crate::modules::energy::history::{self, History};
 use crate::modules::energy::live::{self, Live};
-use crate::screen::{Range, Screen};
+use crate::screen::{Nav, Range, Screen};
 use crate::tariff::{Price, Tariff};
 use crate::theme::{Theme, dms};
+use crate::ui::wave::Bands;
+use crate::visibility::Seen;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use ratatui::DefaultTerminal;
@@ -133,6 +135,9 @@ pub struct FrameCtx<'a> {
 #[derive(Clone, Debug)]
 pub enum ModuleEvent {
     Samples(Vec<Sample>),
+    /// Once at start: the raw rows so far (≤ 2 days, R4), for today's peak and
+    /// coverage, which the 20-minute tail cannot know.
+    Backfill(Vec<Sample>),
     Buckets(Vec<Bucket>),
     /// The live source is unusable (absent, torn, permission).
     LoadFailed(String),
@@ -140,7 +145,7 @@ pub enum ModuleEvent {
     HistoryUnavailable,
 }
 
-pub fn run(csv_path: PathBuf, data_dir: PathBuf, tariff: Tariff) -> io::Result<()> {
+pub fn run(csv_path: PathBuf, data_dir: PathBuf, tariff: Tariff, bands: Bands) -> io::Result<()> {
     let (tx, rx) = channel::<ModuleEvent>();
     let (kick_tx, kick_rx) = channel::<()>();
     let store = Store { dir: data_dir };
@@ -150,7 +155,7 @@ pub fn run(csv_path: PathBuf, data_dir: PathBuf, tariff: Tariff) -> io::Result<(
     theme.start_fixed();
     let mut terminal = ratatui::init();
     let mouse = MouseGuard::on()?;
-    let res = event_loop(&mut terminal, &mut theme, &tariff, rx, kick_tx);
+    let res = event_loop(&mut terminal, &mut theme, &tariff, bands, rx, kick_tx);
     drop(mouse); // before restore, so the disable lands on the alt screen
     ratatui::restore();
     res
@@ -182,26 +187,31 @@ impl Drop for MouseGuard {
 
 /// Draws only when something on screen changed: a key, a resize, focus, new
 /// data, the theme, the sample age's second, the history tick, or a frame of
-/// the live beam (paced by `Pacer`). Without focus nothing animates and it
-/// draws only for new data.
+/// the panel's wave (paced by `Pacer`). It animates while it can be seen:
+/// focused, or (under niri) on a workspace some monitor shows, focus or not
+/// (`visibility`). Out of sight nothing animates and it draws only for new
+/// data.
 fn event_loop(
     terminal: &mut DefaultTerminal,
     theme: &mut Theme,
     tariff: &Tariff,
+    bands: Bands,
     rx: Receiver<ModuleEvent>,
     kick: Sender<()>,
 ) -> io::Result<()> {
     let tz = local_tz();
     let mut live = Live::default();
-    live.aspect = cell_aspect();
+    live.tz = tz;
+    live.bands = bands;
     let mut history = History::default();
-    let mut screen = Screen::Live;
+    let mut nav = Nav::new(Screen::Live);
     let mut anim = Anim::default();
     let mut price = Price::default();
     let mut pacer = Pacer::new(fps_env());
 
     let mut dirty = true;
     let mut focused = true;
+    let visible = crate::visibility::watch();
     let clock = Instant::now();
     let mut last_tick = Instant::now();
     let mut last_frame = Instant::now() - Duration::from_secs(1);
@@ -209,10 +219,13 @@ fn event_loop(
     let mut drawn_second = 0i64;
 
     loop {
-        let animating = focused && screen == Screen::Live;
+        let screen = nav.current();
+        // Animate while someone can see it: focused, or on a shown workspace.
+        let shown = focused || visible.get() == Seen::Visible;
+        let animating = shown && screen == Screen::Live;
         let timeout = if animating {
             pacer.interval().saturating_sub(last_frame.elapsed())
-        } else if !focused {
+        } else if !shown {
             Duration::from_secs(1) // only to drain the worker
         } else if screen == Screen::History {
             TICK.saturating_sub(last_tick.elapsed())
@@ -229,8 +242,14 @@ fn event_loop(
             let mut handled = true;
             match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => {
-                    if k.code == KeyCode::Char('q') || k.code == KeyCode::Esc {
+                    if k.code == KeyCode::Char('q') {
                         return Ok(());
+                    }
+                    // One level up; at the root Esc does nothing (only q quits).
+                    if matches!(k.code, KeyCode::Esc | KeyCode::Backspace) {
+                        nav.back();
+                        dirty = true;
+                        continue;
                     }
                     let action = match screen {
                         Screen::Live => live.on_key(k),
@@ -241,14 +260,14 @@ fn event_loop(
                     }
                     if let Some(r) = Range::from_key(k.code) {
                         history.set_range(r);
-                        screen = Screen::History;
+                        nav.open(Screen::History);
                     }
                     match k.code {
                         KeyCode::Char('c') => theme.toggle(),
                         KeyCode::Char('r') => {
                             let _ = kick.send(()); // worker re-reads now
                         }
-                        KeyCode::Char('l') => screen = Screen::Live,
+                        KeyCode::Char('l') => nav.home(),
                         KeyCode::Char('p') if tariff.two_rates() => {
                             price = match price {
                                 Price::Subsistence => Price::Full,
@@ -259,17 +278,27 @@ fn event_loop(
                     }
                 }
                 Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
-                    if screen == Screen::History {
-                        history.on_mouse(m.column, m.row);
+                    match screen {
+                        Screen::History => {
+                            history.on_mouse(m.column, m.row);
+                        }
+                        Screen::Live => {
+                            if let Some(r) = live.on_click(m.column, m.row) {
+                                history.set_range(r);
+                                nav.open(Screen::History);
+                            }
+                        }
                     }
                 }
-                Event::Resize(_, _) => live.aspect = cell_aspect(),
+                Event::Resize(_, _) => {}
                 Event::FocusLost => focused = false,
                 Event::FocusGained => focused = true,
                 _ => handled = false,
             }
             dirty |= handled;
         }
+        let screen = nav.current(); // a key may have moved it
+        let shown = focused || visible.get() == Seen::Visible;
 
         if last_theme.elapsed() >= TICK {
             last_theme = Instant::now();
@@ -287,18 +316,18 @@ fn event_loop(
             dirty |= live.apply(ev);
         }
         // The beam oscillates while someone is looking at it.
-        if focused && screen == Screen::Live && last_frame.elapsed() >= pacer.interval() {
+        if shown && screen == Screen::Live && last_frame.elapsed() >= pacer.interval() {
             last_frame = Instant::now();
             live.animate(clock.elapsed().as_secs_f64());
             dirty = true;
         }
-        if focused && screen == Screen::History && last_tick.elapsed() >= TICK {
+        if shown && screen == Screen::History && last_tick.elapsed() >= TICK {
             last_tick = Instant::now();
             anim.advance();
             dirty = true;
         }
         let now = SystemClock.now();
-        if focused && screen == Screen::Live && now.timestamp() != drawn_second {
+        if shown && screen == Screen::Live && now.timestamp() != drawn_second {
             dirty = true;
         }
         if !dirty {
@@ -343,6 +372,7 @@ fn event_loop(
 /// panel is allowed to say anything, so a mid-rewrite file is not "no data".
 fn worker(csv_path: PathBuf, store: Store, tx: Sender<ModuleEvent>, kick: Receiver<()>) {
     let mut first = true;
+    let mut backfill = true;
     let mut hourly_mtime: Option<SystemTime> = None;
     loop {
         let _ = kick.recv_timeout(Duration::from_secs(1));
@@ -356,6 +386,16 @@ fn worker(csv_path: PathBuf, store: Store, tx: Sender<ModuleEvent>, kick: Receiv
         }
         if tx.send(ev).is_err() {
             return; // the TUI is gone
+        }
+        if backfill {
+            // Once: today's peak and coverage need the rows before the tail.
+            backfill = false;
+            if tx
+                .send(ModuleEvent::Backfill(csv::rows_all(&csv_path)))
+                .is_err()
+            {
+                return;
+            }
         }
 
         // Derived data changes once per fold; reload only when it moved.

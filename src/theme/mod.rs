@@ -5,6 +5,7 @@
 //! palettes honest — a role missing from the dms file falls back to the fixed
 //! palette instead of rendering nothing.
 
+pub mod color;
 pub mod dms;
 pub mod palette;
 
@@ -22,10 +23,21 @@ pub enum Role {
     Warn,
     Critical,
     ChartFill,
+    /// Data at rest: the idle band, plain series (cyan in the fixed palette).
+    Info,
+    /// A lit thing: a bulb, the medium band, a highlight (yellow).
+    Highlight,
+    /// Box lines and grid rules.
+    Border,
+    /// A switched-off thing: dark, but still visible on `Bg`.
+    Off,
 }
 
+/// How many roles there are; `Roles` is an array of this length.
+pub const N_ROLES: usize = 12;
+
 impl Role {
-    pub const ALL: [Role; 8] = [
+    pub const ALL: [Role; N_ROLES] = [
         Role::Bg,
         Role::Fg,
         Role::Dim,
@@ -34,6 +46,10 @@ impl Role {
         Role::Warn,
         Role::Critical,
         Role::ChartFill,
+        Role::Info,
+        Role::Highlight,
+        Role::Border,
+        Role::Off,
     ];
 
     pub fn name(self) -> &'static str {
@@ -46,6 +62,10 @@ impl Role {
             Role::Warn => "warn",
             Role::Critical => "critical",
             Role::ChartFill => "chart_fill",
+            Role::Info => "info",
+            Role::Highlight => "highlight",
+            Role::Border => "border",
+            Role::Off => "off",
         }
     }
 
@@ -55,12 +75,12 @@ impl Role {
 }
 
 /// A complete role table. Indexed by `Role` so `dump` and the dms overlay are
-/// a loop instead of eight copy-pasted arms.
+/// a loop instead of a dozen copy-pasted arms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Roles([Color; 8]);
+pub struct Roles([Color; N_ROLES]);
 
 impl Roles {
-    pub const fn new(c: [Color; 8]) -> Self {
+    pub const fn new(c: [Color; N_ROLES]) -> Self {
         Roles(c)
     }
 
@@ -96,8 +116,9 @@ pub struct Theme {
     pub path: PathBuf,
     fixed: Roles,
     dynamic: Option<Roles>,
-    /// bit i set = role i came from the dms file, not the fixed fallback
-    dynamic_src: u8,
+    /// bit i set = role i came from the dms file (read, or derived from its
+    /// colors), not the fixed fallback
+    dynamic_src: u16,
     mode: Mode,
     mtime: Option<SystemTime>,
 }

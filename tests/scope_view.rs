@@ -1,8 +1,9 @@
 //! The live oscilloscope's engine: geometry at any size, the data mapping
-//! (scale, gaps, newest at the right edge, sweep) and the two palettes.
+//! (scale, gaps, newest at the right edge, the oscillation) and the two palettes.
 
 use aegis::scope::grid::Grid;
 use aegis::scope::palette::{self, ORIGINAL};
+use aegis::scope::signal::{self, Animator, Beam};
 use aegis::scope::tube::{Tube, key};
 use aegis::scope::view::{self, Kind, Point, Reading, ScopeMode, Status, WINDOW_S};
 use aegis::theme::{Role, Roles};
@@ -27,6 +28,10 @@ fn reading(series: Vec<Point>) -> Reading {
         rate: Some("@ $536/kWh media".into()),
         label: Some("Sample utility A, subsistencia (nov-2026)".into()),
         theme: "fixed",
+        beam: Beam::still(
+            newest.and_then(|p| p.cpu).unwrap_or(0.0),
+            newest.and_then(|p| p.gpu).unwrap_or(0.0),
+        ),
         series,
     }
 }
@@ -40,12 +45,6 @@ fn steady(f: impl Fn(i64) -> f64) -> Vec<Point> {
             gpu: Some(20.0),
         })
         .collect()
-}
-
-fn braille_cells(g: &Grid) -> usize {
-    g.ch.iter()
-        .filter(|c| ('\u{2801}'..='\u{28ff}').contains(*c))
-        .count()
 }
 
 fn find(g: &Grid, s: &str) -> Option<(usize, usize)> {
@@ -109,7 +108,7 @@ fn every_size_draws_a_full_grid_without_panicking() {
     for w in (40..=200).step_by(7) {
         for h in (10..=60).step_by(5) {
             for mode in [ScopeMode::Dual, ScopeMode::Xy] {
-                let g = view::draw(&r, w, h, 2.0, mode, 0.5);
+                let g = view::draw(&r, w, h, 2.0, mode);
                 assert_eq!((g.w, g.h), (usize::from(w), usize::from(h)));
                 assert!(
                     g.text_rows()
@@ -131,100 +130,165 @@ fn volts_per_div_is_the_smallest_step_that_holds_the_peak() {
     assert_eq!(view::per_div(900.0), 200.0);
 }
 
-#[test]
-fn a_gap_blanks_the_beam_instead_of_drawing_a_line_across_it() {
-    // two samples 60 s apart: no segment may join them (R1)
-    let r = reading(vec![
-        Point {
-            t: NOW - 65,
-            cpu: Some(50.0),
-            gpu: Some(20.0),
-        },
-        Point {
-            t: NOW - 5,
-            cpu: Some(50.0),
-            gpu: Some(20.0),
-        },
-    ]);
-    assert_eq!(
-        braille_cells(&view::draw(&r, 100, 34, 2.0, ScopeMode::Dual, 1.0)),
-        0
-    );
-    // the same two samples 5 s apart are a segment
-    let r = reading(vec![
-        Point {
-            t: NOW - 10,
-            cpu: Some(50.0),
-            gpu: Some(20.0),
-        },
-        Point {
-            t: NOW - 5,
-            cpu: Some(50.0),
-            gpu: Some(20.0),
-        },
-    ]);
-    assert!(braille_cells(&view::draw(&r, 100, 34, 2.0, ScopeMode::Dual, 1.0)) > 0);
+/// Braille cells in columns `[x0, x1)` and rows `[y0, y1)`.
+fn braille_in(g: &Grid, (x0, x1): (usize, usize), (y0, y1): (usize, usize)) -> usize {
+    (y0..y1.min(g.h))
+        .flat_map(|y| (x0..x1.min(g.w)).map(move |x| (x, y)))
+        .filter(|&(x, y)| ('\u{2801}'..='\u{28ff}').contains(&g.get(x as i64, y as i64)))
+        .count()
+}
+
+/// The column of time `t` in DUAL (the window spans ±4 divisions).
+fn dual_x(tb: &Tube, t: i64) -> f64 {
+    let (sx, _) = tb.div();
+    let (l, r) = (tb.cx - 4.0 * sx, tb.cx + 4.0 * sx);
+    l + (t - (NOW - WINDOW_S)) as f64 / WINDOW_S as f64 * (r - l)
 }
 
 #[test]
-fn the_newest_sample_is_at_the_right_edge_and_higher_watts_draw_higher() {
-    let low = view::draw(
-        &reading(steady(|_| 30.0)),
-        100,
-        34,
-        2.0,
-        ScopeMode::Dual,
-        1.0,
+fn a_gap_blanks_the_beam_instead_of_drawing_across_it() {
+    // two samples 900 s apart: nothing may be drawn between them (R1)
+    let p = |t| Point {
+        t,
+        cpu: Some(50.0),
+        gpu: Some(20.0),
+    };
+    let r = reading(vec![p(NOW - 1000), p(NOW - 100)]);
+    let g = view::draw(&r, 100, 34, 2.0, ScopeMode::Dual);
+    let tb = view::tube_for(100, 34, 2.0).expect("tube");
+    let (a, b) = (
+        dual_x(&tb, NOW - 900) as usize,
+        dual_x(&tb, NOW - 200) as usize,
     );
-    let high = view::draw(
-        &reading(steady(|i| if i > 200 { 140.0 } else { 30.0 })),
-        100,
-        34,
-        2.0,
-        ScopeMode::Dual,
-        1.0,
-    );
+    assert_eq!(braille_in(&g, (a, b), (0, 34)), 0, "blank inside the gap");
+    // the beam is there after the newest sample
+    let c = dual_x(&tb, NOW - 50) as usize;
+    assert!(braille_in(&g, (c, c + 3), (0, 34)) > 0);
+}
+
+#[test]
+fn dual_channels_swing_with_their_watts_and_end_at_the_right_edge() {
+    // the same 140 W peak in both, so the scale is the same; only the
+    // newest minutes differ
+    let quiet = reading(steady(|i| if i == 0 { 140.0 } else { 30.0 }));
+    let busy = reading(steady(|i| if i == 0 || i > 180 { 140.0 } else { 30.0 }));
     let tb = view::tube_for(100, 34, 2.0).expect("tube");
     let (sx, _) = tb.div();
-    let region = (tb.x0 + tb.w) as usize;
-    let (x_low, y_low) = find_left_of(&low, "1", region).expect("CH1 tag");
-    let (_, y_high) = find_left_of(&high, "1", region).expect("CH1 tag");
+    let edge = (tb.cx + 3.0 * sx) as usize..(tb.cx + 4.0 * sx) as usize;
+    let rows_with_beam = |r: &Reading| {
+        let g = view::draw(r, 100, 34, 2.0, ScopeMode::Dual);
+        (0..tb.cy as usize)
+            .filter(|&y| braille_in(&g, (edge.start, edge.end), (y, y + 1)) > 0)
+            .count()
+    };
     assert!(
-        (x_low as f64 - (tb.cx + 3.0 * sx)).abs() <= 2.0,
-        "head at the right edge: {x_low}"
+        rows_with_beam(&busy) > rows_with_beam(&quiet),
+        "140 W swings wider than 30 W"
     );
-    assert!(y_high < y_low, "140 W above 30 W");
-    assert!(find_left_of(&low, "2", region).is_some(), "CH2 tagged too");
+    let g = view::draw(&quiet, 100, 34, 2.0, ScopeMode::Dual);
+    let region = (tb.x0 + tb.w) as usize;
+    let (x, _) = find_left_of(&g, "1", region).expect("CH1 tag");
+    assert!(
+        (x as f64 - (tb.cx + 4.0 * sx)).abs() <= 2.0,
+        "CH1 ends at the right edge: {x}"
+    );
+    assert!(find_left_of(&g, "2", region).is_some(), "CH2 tagged too");
 }
 
 #[test]
-fn the_sweep_draws_the_newest_segment_in() {
-    // a jump on the last sample: at sweep 0 the rise is not drawn yet
-    let r = reading(steady(|i| if i == WINDOW_S / 5 - 1 { 140.0 } else { 30.0 }));
-    let start = braille_cells(&view::draw(&r, 100, 34, 2.0, ScopeMode::Dual, 0.0));
-    let end = braille_cells(&view::draw(&r, 100, 34, 2.0, ScopeMode::Dual, 1.0));
-    assert!(start < end, "{start} < {end}");
+fn the_beam_moves_from_frame_to_frame() {
+    for mode in [ScopeMode::Dual, ScopeMode::Xy] {
+        let mut r = reading(steady(|_| 40.0));
+        let a = view::draw(&r, 100, 34, 2.0, mode);
+        r.beam.t = 0.4;
+        let b = view::draw(&r, 100, 34, 2.0, mode);
+        assert_ne!(a.ch, b.ch, "{mode:?} oscillates");
+    }
 }
 
 #[test]
-fn xy_mode_says_so_and_marks_the_present() {
-    let g = view::draw(
-        &reading(steady(|i| 30.0 + (i % 20) as f64)),
-        100,
-        34,
-        2.0,
-        ScopeMode::Xy,
-        1.0,
-    );
+fn xy_is_a_lissajous_sized_by_cpu_across_and_gpu_up() {
+    let width = |cpu: f64, gpu: f64| {
+        let mut r = reading(steady(|_| 60.0));
+        r.beam = Beam::still(cpu, gpu);
+        let g = view::draw(&r, 100, 34, 2.0, ScopeMode::Xy);
+        let tb = view::tube_for(100, 34, 2.0).expect("tube");
+        let cols: Vec<usize> = (0..g.w)
+            .filter(|&x| braille_in(&g, (x, x + 1), (0, g.h)) > 0 && x < (tb.x0 + tb.w) as usize)
+            .collect();
+        let rows: Vec<usize> = (0..g.h)
+            .filter(|&y| braille_in(&g, (0, (tb.x0 + tb.w) as usize), (y, y + 1)) > 0)
+            .collect();
+        (
+            cols.last().unwrap() - cols.first().unwrap(),
+            rows.last().unwrap() - rows.first().unwrap(),
+        )
+    };
+    let (w_low, h_low) = width(20.0, 20.0);
+    let (w_high, h_high) = width(60.0, 20.0);
+    assert!(w_high > w_low, "more CPU, wider: {w_low} → {w_high}");
+    assert!(h_high.abs_diff(h_low) <= 1, "same GPU, same height");
+    let mut r = reading(steady(|_| 40.0));
+    r.beam = Beam::still(40.0, 20.0);
+    let g = view::draw(&r, 100, 34, 2.0, ScopeMode::Xy);
     assert!(find(&g, "LIVE · X-Y").is_some());
-    assert!(find(&g, "●").is_some());
+    assert!(find(&g, "RATIO 2:1").is_some(), "the ratio is CPU:GPU");
+}
+
+#[test]
+fn the_ratio_is_the_cpu_gpu_split_as_a_small_fraction() {
+    assert_eq!(signal::ratio_for(30.0, 30.0), (1, 1));
+    assert_eq!(signal::ratio_for(40.0, 20.0), (2, 1));
+    assert_eq!(signal::ratio_for(41.0, 27.0), (3, 2));
+    assert_eq!(signal::ratio_for(10.0, 32.0), (1, 3));
+    assert_eq!(signal::ratio_for(0.0, 0.0), (1, 1), "nothing measured");
+}
+
+#[test]
+fn curve_s_is_reanimates_s_curve() {
+    assert_eq!(signal::curve_s(0.0), 0.0);
+    assert_eq!(signal::curve_s(0.5), 0.5);
+    assert_eq!(signal::curve_s(1.0), 1.0);
+    assert_eq!(signal::curve_s(0.25), 0.125, "0.5 · (2s)^2");
+    let mut prev = 0.0;
+    for i in 1..=100 {
+        let v = signal::curve_s(f64::from(i) / 100.0);
+        assert!(v >= prev);
+        prev = v;
+    }
+}
+
+#[test]
+fn the_animator_eases_and_swaps_ratios_through_a_fade() {
+    let mut a = Animator::default();
+    let b = a.step(0.0, 30.0, 30.0);
+    assert_eq!((b.cpu, b.ratio, b.fade), (30.0, (1, 1), 1.0));
+    // a new sample: the beam moves toward it, never past it, never jumps
+    let b = a.step(0.05, 60.0, 30.0);
+    assert!(b.cpu > 30.0 && b.cpu < 45.0, "eased: {}", b.cpu);
+    let mut t = 0.05;
+    let mut min_fade: f64 = 1.0;
+    while t < 4.0 {
+        t += 0.05;
+        let b = a.step(t, 60.0, 30.0);
+        assert!(b.cpu <= 60.0);
+        min_fade = min_fade.min(b.fade);
+    }
+    let b = a.step(t, 60.0, 30.0);
+    assert!((b.cpu - 60.0).abs() < 0.1, "settled: {}", b.cpu);
+    assert_eq!(b.ratio, (2, 1));
+    assert_eq!(b.fade, 1.0);
+    assert!(
+        min_fade < 0.1,
+        "the swap shrank the figure first: {min_fade}"
+    );
 }
 
 #[test]
 fn no_signal_is_said_on_the_face() {
     let mut r = reading(Vec::new());
     r.status = Status::NoSource("no data source — is power-meter running?".into());
-    let g = view::draw(&r, 120, 40, 2.0, ScopeMode::Dual, 1.0);
+    let g = view::draw(&r, 120, 40, 2.0, ScopeMode::Dual);
     assert!(find(&g, "NO SIGNAL").is_some());
     assert!(find(&g, "no data source — is power-meter running?").is_some());
 }
@@ -262,14 +326,15 @@ fn the_dynamic_palette_maps_by_role() {
         "frame = chart_fill"
     );
     assert_eq!(p[usize::from(key::WARN)], Color::Rgb(250, 180, 30));
-    // the afterglow fades from the beam toward the face, oldest darkest
+    // the afterglow is tertiary (another hue than the beam, as in the
+    // original) fading toward the face, oldest darkest
     let lum = |c: Color| match c {
         Color::Rgb(r, _, _) => r,
         _ => 0,
     };
     let trail: Vec<u8> = key::TRAIL.iter().map(|k| lum(p[usize::from(*k)])).collect();
     assert!(
-        trail[0] < trail[1] && trail[1] < trail[2] && trail[2] < 200,
+        trail[0] < trail[1] && trail[1] < trail[2] && trail[2] < 250,
         "{trail:?}"
     );
 }
@@ -304,4 +369,44 @@ fn a_dms_theme_still_opens_in_the_original_colors() {
         Color::Rgb(0xff, 0, 0xff),
         "c brings the theme in"
     );
+}
+
+#[test]
+fn osc_is_sin_without_calling_sin() {
+    let (ph, step) = (0.7, 0.013);
+    for (i, v) in signal::Osc::new(ph, step).take(5000).enumerate() {
+        let want = (ph + step * i as f64).sin();
+        assert!((v - want).abs() < 1e-9, "step {i}: {v} vs {want}");
+    }
+}
+
+#[test]
+fn the_pacer_keeps_the_beam_within_its_cpu_budget() {
+    use aegis::app::Pacer;
+    use std::time::Duration;
+    let ms = Duration::from_millis;
+    let fps = |p: &Pacer| (1.0 / p.interval().as_secs_f64()).round() as u32;
+    // nothing measured yet, or a cheap small terminal: full rate
+    let mut p = Pacer::new(None);
+    assert_eq!(fps(&p), Pacer::MAX_FPS);
+    for _ in 0..30 {
+        p.record(Duration::from_micros(300));
+    }
+    assert_eq!(fps(&p), Pacer::MAX_FPS);
+    // a full-screen frame: the rate drops so cost × rate stays in budget
+    for _ in 0..30 {
+        p.record(Duration::from_micros(550));
+    }
+    let f = fps(&p);
+    assert!(f < Pacer::MAX_FPS && f >= Pacer::MIN_FPS, "{f}");
+    assert!(0.00055 * f64::from(f) <= Pacer::BUDGET * 1.05);
+    // never below the floor, however slow
+    for _ in 0..30 {
+        p.record(ms(20));
+    }
+    assert_eq!(fps(&p), Pacer::MIN_FPS);
+    // $AEGIS_FPS is kept as given
+    let mut p = Pacer::new(Some(30));
+    p.record(ms(20));
+    assert_eq!(fps(&p), 30);
 }

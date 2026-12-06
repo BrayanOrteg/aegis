@@ -13,6 +13,7 @@ pub type Key = u8;
 pub const NONE: Key = u8::MAX;
 
 /// One character and one palette key per cell, like kit.js `Grid`.
+#[derive(Clone)]
 pub struct Grid {
     pub w: usize,
     pub h: usize,
@@ -167,10 +168,22 @@ impl Dots {
     /// A straight stroke between two dot positions, one dot per step along
     /// the longer axis, so a steep edge stays continuous.
     pub fn line(&mut self, (x0, y0): (f64, f64), (x1, y1): (f64, f64), l: u8) {
-        let n = (x1 - x0).abs().max((y1 - y0).abs()).ceil().max(1.0) as usize;
+        let m = (x1 - x0).abs().max((y1 - y0).abs());
+        // ceil without the libm call
+        let n = ((m as usize) + usize::from(m.fract() > 0.0)).max(1);
+        let (dx, dy) = ((x1 - x0) / n as f64, (y1 - y0) / n as f64);
+        let (w, h) = ((self.w * 2) as f64, (self.h * 4) as f64);
         for i in 0..=n {
-            let k = i as f64 / n as f64;
-            self.plot(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, l);
+            // `js_round` is `floor(v + 0.5)`, and for v ≥ 0 floor is the
+            // truncating cast: no libm call in the beam's hot path
+            let x = x0 + dx * i as f64 + 0.5;
+            let y = y0 + dy * i as f64 + 0.5;
+            if x >= 0.0 && y >= 0.0 && x < w && y < h {
+                let (x, y) = (x as usize, y as usize);
+                let c = (x >> 1) + (y >> 2) * self.w;
+                self.bits[c] |= BIT[y & 3][x & 1];
+                self.lev[c] = self.lev[c].max(l);
+            }
         }
     }
 

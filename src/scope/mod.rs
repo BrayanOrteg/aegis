@@ -8,5 +8,6 @@ pub mod blit;
 pub mod grid;
 pub mod original;
 pub mod palette;
+pub mod signal;
 pub mod tube;
 pub mod view;

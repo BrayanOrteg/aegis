@@ -78,28 +78,38 @@ The live screen is a phosphor oscilloscope: a Rust port of "Round Tube XY
 Scope" (phosphor-scope-xy) from ascii-magic-art (MIT, © 2026 ASCII Magic).
 Attribution: `vendor/phosphor-scope/LICENSE` and `NOTICE`; code in `src/scope/`.
 
-**DUAL** (default, Y-T): CH1 = CPU W (solid trace, tag "1"), CH2 = GPU W
-(dashed, tag "2"), last 18 min in 6 divisions of 3 min. W/div comes from the
-1-2-2.5-5 ladder so the six divisions hold the window's peak with 5 % headroom.
-Afterglow follows age: the last minute draws in the beam color, then three
-fading levels (to 4 min, 9 min, older). A gap over 15 s (R1) blanks the beam —
-no invented zero. `x` switches to **X-Y** (X = CPU W, Y = GPU W, the window
-drawn as a figure, `●` marks the present).
+The beam oscillates like the original's: sinusoids whose sizes are the
+measurements, a phase that keeps turning, and the original's four-pass
+afterglow (the beam 80, 160 and 240 ms ago, dimmer each time). The motion is
+the display's; the sizes are the data; the panel prints the numbers.
 
-The beam does not move on its own: data arrives every 5 s, and when a sample
-lands the newest segment is drawn in over 0.6 s, then the screen is still.
+**DUAL** (default): two carriers, CH1 = CPU (sine above center, tag "1") and
+CH2 = GPU (cosine below, tag "2", 3:2 the frequency of CH1), travelling left.
+Each carrier's envelope is that channel's watts across the last 18 min, newest
+at the right edge, eased into the live value. One W/div (1-2-2.5-5 ladder)
+for both, so their swings compare. A gap over 15 s (R1) blanks the beam: no
+invented zero.
+
+**X-Y** (`x`): the original's Lissajous figure. Width = CPU W, height = GPU W
+(scales follow the last 30 s), and the frequency ratio is the CPU:GPU split as
+the closest of 1:1, 2:1, 1:2, 3:2, 2:3, 3:1, 1:3 (the panel prints `RATIO`).
+When the split moves to another ratio the figure shrinks to its center and
+grows back in the new shape, eased with reanimate's `curveS`
+(github.com/reanimate/reanimate, only the curve is borrowed, not the library);
+watts ease into each new sample with a 0.35 s time constant, so nothing jumps.
 
 The panel shows TOTAL in big digits, CH1 CPU / CH2 GPU watts, AVG and PEAK
 over the window, W/div and min/div, the profile, TODAY kWh and `≈` money
 (`p` picks media/marginal), REC hours, the rate line and its tariff label
 (wrapped, never cut), the POWER lamp (ok/warn/critical color) with the sample
-age, the X-Y/DUAL switches and key hints. The knobs point proportionally to
-CPU and GPU watts.
+age, the X-Y/DUAL switches and key hints. The knobs turn one notch per
+division of CPU and GPU watts. A tall panel doubles TOTAL's digits.
 
 Palettes: `c` toggles as before, and aegis now always opens in **fixed** even
 when a DMS file parses. **fixed** = the piece's original 16 colors (plus
 status colors; history keeps its purple-neon); **dynamic** = DMS mapped by role: beam = primary (accent
-role), afterglow = beam fading into the face, graticule = `on_surface_variant`
+role), afterglow = tertiary fading into the face (the original's afterglow
+is another hue than its beam), graticule = `on_surface_variant`
 faded, frame = `primary_container`, text = `on_background`, accent =
 `secondary`, face = `background`.
 
@@ -142,22 +152,26 @@ reading?". RAPL already includes aegis's own draw; the only question is how
 much it adds, and comparing CSV watts with aegis open vs closed cannot see it
 under this desktop's background drift. So it measures the cause: aegis's own
 CPU time in each view, drawing into a pty, 60 s per view, as % of one core.
-Measured 2026-12-05:
+Measured 2026-12-05 at 100×30 (20 s per view):
 
-| view | before (old live panel) | after (oscilloscope) |
-|---|---|---|
-| live | 0.03 | 0.08 |
-| live x-y | — | 0.07 |
-| unfocused | — | 0.00 |
-| today | 0.07 | 0.07 |
-| week | 0.05 | 0.05 |
-| all | 0.05 | 0.03 |
+| view | old live panel | still scope | oscillating scope |
+|---|---|---|---|
+| live | 0.03 | 0.08 | 0.65 |
+| live x-y | — | 0.07 | 0.55 |
+| unfocused | — | 0.00 | 0.00 |
+| today | 0.07 | 0.07 | 0.10 |
+| week | 0.05 | 0.05 | 0.10 |
+| all | 0.05 | 0.03 | 0.05 |
 
-PASS against the 1 % limit (RSS 5.5–5.9 MB, 0.1–8.5 KB/s to the terminal). It
-stays cheap because it redraws only on change — key, resize, focus, new data,
-theme, the age's second, history's 500 ms tick, the 0.6 s sweep — and the
-sweep is capped by `AEGIS_FPS` (default 15, 1–60). An unfocused terminal
-(focus reports, DECSET 1004) gets no animation and no per-second redraws,
+PASS against the 1 % limit (RSS ~6 MB). At full screen (283×64) live costs
+1.3–1.45 %: a frame there is ~0.8 ms, mostly ratatui diffing and writing
+18 000 cells, not the beam (~0.1 ms). `Pacer` (`src/app.rs`) measures each
+frame and slows the beam to stay within 0.8 % of a core, between 20 and
+12 fps; at full screen the 12 fps floor wins, since below it the motion
+stutters. That is ~0.2 W, an order below the plan's 2 W. `AEGIS_FPS` (1–60)
+fixes the rate instead. Everything else redraws only on change (key, resize,
+focus, new data, theme, the age's second, history's 500 ms tick), and an
+unfocused terminal (focus reports, DECSET 1004) gets no animation at all,
 only new data.
 
 ## Rules that bind every contributor

@@ -58,7 +58,7 @@ fn mix(a: Color, b: Color, k: f64) -> Color {
     }
 }
 
-/// Beam = accent (primary), afterglow = the beam fading into the face,
+/// Beam = accent (primary), afterglow = tertiary fading into the face,
 /// graticule = dim role faded, frame = chart_fill (primary_container),
 /// text = fg, accent = ok (secondary), face = bg.
 pub fn from_roles(r: Roles) -> Palette {
@@ -70,9 +70,12 @@ pub fn from_roles(r: Roles) -> Palette {
     );
     let frame = r.get(Role::ChartFill);
     let mut p = ORIGINAL;
-    p[usize::from(key::TRAIL[0])] = mix(beam, bg, 0.78);
-    p[usize::from(key::TRAIL[1])] = mix(beam, bg, 0.58);
-    p[usize::from(key::TRAIL[2])] = mix(beam, bg, 0.32);
+    // The original's afterglow is another hue than its beam (yellow behind
+    // blue-white); tertiary plays that part here.
+    let glow = r.get(Role::Warn);
+    p[usize::from(key::TRAIL[0])] = mix(glow, bg, 0.72);
+    p[usize::from(key::TRAIL[1])] = mix(glow, bg, 0.48);
+    p[usize::from(key::TRAIL[2])] = mix(glow, bg, 0.2);
     p[usize::from(key::BEAM)] = beam;
     p[4] = fg;
     p[usize::from(key::GRATICULE)] = mix(dim, bg, 0.62);

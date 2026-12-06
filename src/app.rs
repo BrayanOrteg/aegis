@@ -26,16 +26,62 @@ use std::time::{Duration, Instant, SystemTime};
 /// 500 ms tick (TP §4): the history's tide phase moves at this rate.
 pub const TICK: Duration = Duration::from_millis(500);
 
-/// How long the beam takes to draw in a new sample's segment.
-pub const SWEEP: Duration = Duration::from_millis(600);
-
-/// Frame cap while the beam sweeps: `$AEGIS_FPS` (1–60), default 15. Nothing
-/// else in the app animates faster than the 500 ms tick.
-pub fn fps_cap() -> u32 {
+/// `$AEGIS_FPS` (1–60) fixes the live beam's frame rate; unset, the rate
+/// adapts (see `Pacer`). The beam oscillates only while the live screen is
+/// shown and the terminal has focus.
+pub fn fps_env() -> Option<u32> {
     std::env::var("AEGIS_FPS")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
-        .map_or(15, |f| f.clamp(1, 60))
+        .map(|f| f.clamp(1, 60))
+}
+
+/// Paces the live beam so drawing it costs at most `BUDGET` of one core.
+///
+/// A frame's cost grows with the terminal's area (ratatui diffs and writes
+/// every cell), so a fixed rate that is cheap at 100×30 costs several times
+/// more at full screen. The pacer measures each frame and stretches the
+/// interval to fit the budget, between `MAX_FPS` and `MIN_FPS`; below the
+/// floor the motion would stutter, so the floor wins over the budget.
+#[derive(Clone, Debug)]
+pub struct Pacer {
+    fixed: Option<Duration>,
+    cost: Option<Duration>,
+}
+
+impl Pacer {
+    pub const BUDGET: f64 = 0.008;
+    pub const MAX_FPS: u32 = 20;
+    pub const MIN_FPS: u32 = 12;
+
+    /// `fixed`: `$AEGIS_FPS`, a rate the user chose and the pacer keeps.
+    pub fn new(fixed: Option<u32>) -> Pacer {
+        Pacer {
+            fixed: fixed.map(|f| Duration::from_secs(1) / f),
+            cost: None,
+        }
+    }
+
+    /// Records what one frame took (averaged, so one slow frame does not
+    /// halve the rate).
+    pub fn record(&mut self, took: Duration) {
+        self.cost = Some(match self.cost {
+            None => took,
+            Some(c) => c.mul_f64(0.8) + took.mul_f64(0.2),
+        });
+    }
+
+    /// Time between frames.
+    pub fn interval(&self) -> Duration {
+        if let Some(f) = self.fixed {
+            return f;
+        }
+        let fastest = Duration::from_secs(1) / Self::MAX_FPS;
+        let slowest = Duration::from_secs(1) / Self::MIN_FPS;
+        self.cost
+            .map_or(fastest, |c| c.div_f64(Self::BUDGET))
+            .clamp(fastest, slowest)
+    }
 }
 
 /// Cell height / width in pixels, so the tube stays round. The terminal
@@ -135,8 +181,9 @@ impl Drop for MouseGuard {
 }
 
 /// Draws only when something on screen changed: a key, a resize, focus, new
-/// data, the theme, the sample age's second, the history tick, or the beam's
-/// sweep. Without focus it draws only for new data, with no animation.
+/// data, the theme, the sample age's second, the history tick, or a frame of
+/// the live beam (paced by `Pacer`). Without focus nothing animates and it
+/// draws only for new data.
 fn event_loop(
     terminal: &mut DefaultTerminal,
     theme: &mut Theme,
@@ -151,18 +198,20 @@ fn event_loop(
     let mut screen = Screen::Live;
     let mut anim = Anim::default();
     let mut price = Price::default();
-    let frame = Duration::from_secs(1) / fps_cap();
+    let mut pacer = Pacer::new(fps_env());
 
     let mut dirty = true;
     let mut focused = true;
-    let mut sweep_from: Option<Instant> = None;
+    let clock = Instant::now();
     let mut last_tick = Instant::now();
+    let mut last_frame = Instant::now() - Duration::from_secs(1);
     let mut last_theme = Instant::now();
     let mut drawn_second = 0i64;
 
     loop {
-        let timeout = if sweep_from.is_some() {
-            frame
+        let animating = focused && screen == Screen::Live;
+        let timeout = if animating {
+            pacer.interval().saturating_sub(last_frame.elapsed())
         } else if !focused {
             Duration::from_secs(1) // only to drain the worker
         } else if screen == Screen::History {
@@ -215,11 +264,7 @@ fn event_loop(
                     }
                 }
                 Event::Resize(_, _) => live.aspect = cell_aspect(),
-                Event::FocusLost => {
-                    focused = false;
-                    sweep_from = None;
-                    live.sweep = 1.0;
-                }
+                Event::FocusLost => focused = false,
                 Event::FocusGained => focused = true,
                 _ => handled = false,
             }
@@ -230,7 +275,6 @@ fn event_loop(
             last_theme = Instant::now();
             dirty |= theme.refresh();
         }
-        let before = live.newest_t();
         while let Ok(ev) = rx.try_recv() {
             // The fold's output feeds both screens: history draws it, and the
             // live screen needs today's running total.
@@ -242,16 +286,10 @@ fn event_loop(
             }
             dirty |= live.apply(ev);
         }
-        // A new sample: the beam draws its segment in, if anyone is looking.
-        if before.is_some() && live.newest_t() > before && focused && screen == Screen::Live {
-            sweep_from = Some(Instant::now());
-        }
-        if let Some(t0) = sweep_from {
-            let k = t0.elapsed().as_secs_f64() / SWEEP.as_secs_f64();
-            live.sweep = k.min(1.0);
-            if k >= 1.0 {
-                sweep_from = None;
-            }
+        // The beam oscillates while someone is looking at it.
+        if focused && screen == Screen::Live && last_frame.elapsed() >= pacer.interval() {
+            last_frame = Instant::now();
+            live.animate(clock.elapsed().as_secs_f64());
             dirty = true;
         }
         if focused && screen == Screen::History && last_tick.elapsed() >= TICK {
@@ -269,6 +307,7 @@ fn event_loop(
         dirty = false;
         drawn_second = now.timestamp();
 
+        let started = Instant::now();
         terminal.draw(|f| {
             let area = f.area();
             if screen == Screen::History
@@ -292,6 +331,9 @@ fn event_loop(
                 Screen::History => history.render(f, area, &ctx),
             }
         })?;
+        if screen == Screen::Live {
+            pacer.record(started.elapsed());
+        }
     }
 }
 

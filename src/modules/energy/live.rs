@@ -11,6 +11,7 @@ use crate::data::clock::Clock;
 use crate::data::csv::Sample;
 use crate::scope::blit::blit;
 use crate::scope::palette;
+use crate::scope::signal::{Animator, Beam};
 use crate::scope::view::{self, Point, Reading, Status};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -35,8 +36,11 @@ pub struct Live {
     pub mode: ScopeMode,
     /// Cell height / width in pixels; 2.0 until the terminal says otherwise.
     pub aspect: f64,
-    /// How much of the newest segment the beam has drawn (`app` animates it).
-    pub sweep: f64,
+    /// Eases the beam toward each sample and stages ratio changes.
+    anim: Animator,
+    /// The beam's last animated frame; `None` until `animate` runs (a still
+    /// frame at the current values is drawn then).
+    beam: Option<Beam>,
 }
 
 impl Default for Live {
@@ -47,7 +51,8 @@ impl Default for Live {
             failed: None,
             mode: ScopeMode::default(),
             aspect: 2.0,
-            sweep: 1.0,
+            anim: Animator::default(),
+            beam: None,
         }
     }
 }
@@ -81,9 +86,20 @@ impl Live {
         }
     }
 
-    /// The newest sample's time: a new one is what starts the beam's sweep.
-    pub fn newest_t(&self) -> Option<i64> {
-        self.latest().map(|s| s.t_utc)
+    /// Advances the beam to `t` seconds (the app's animation clock).
+    pub fn animate(&mut self, t: f64) {
+        let (cpu, gpu) = self.targets();
+        self.beam = Some(self.anim.step(t, cpu, gpu));
+    }
+
+    /// What the beam settles on: the newest sample, unknown as 0 (the
+    /// beam collapses rather than inventing a size).
+    fn targets(&self) -> (f64, f64) {
+        let s = self.latest();
+        (
+            s.and_then(|s| s.cpu_w).unwrap_or(0.0),
+            s.and_then(|s| s.gpu_w).unwrap_or(0.0),
+        )
     }
 
     pub fn latest(&self) -> Option<&Sample> {
@@ -120,7 +136,6 @@ impl Live {
             area.height,
             self.aspect,
             self.mode,
-            self.sweep,
         );
         blit(&g, &palette::for_theme(ctx.theme), area, f.buffer_mut());
     }
@@ -167,6 +182,10 @@ impl Live {
             rate: ctx.tariff.rate_text(ctx.price),
             label: ctx.tariff.label(ctx.price).map(str::to_string),
             theme: ctx.theme.mode().label(),
+            beam: self.beam.unwrap_or_else(|| {
+                let (cpu, gpu) = self.targets();
+                Beam::still(cpu, gpu)
+            }),
         }
     }
 }

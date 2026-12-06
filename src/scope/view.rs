@@ -4,11 +4,14 @@
 //! go in, a `Grid` comes out. Nothing here reads a file or a clock, so a
 //! snapshot pins the screen.
 //!
-//! The data arrives every 5 s, so the beam never moves on its own: the only
-//! motion is `sweep`, the newest segment being drawn in after a sample lands.
+//! The beam oscillates like the original's (see `signal`): sinusoids whose
+//! sizes are the measurements, a phase that keeps turning, and the original's
+//! four-pass afterglow. `Reading::beam` carries the frame's clock and eased
+//! values, so a frame is still a pure function of its inputs.
 
 use super::grid::{Dots, Grid, Key};
 use super::palette::{ACCENT, BODY};
+use super::signal::{self, Beam};
 use super::tube::{self, Tube, key};
 
 /// The trace's time base: 6 divisions of 3 minutes.
@@ -81,6 +84,8 @@ pub struct Reading {
     pub label: Option<String>,
     /// `fixed` / `dynamic`, so `c` shows its effect.
     pub theme: &'static str,
+    /// This frame of the beam's motion.
+    pub beam: Beam,
 }
 
 /// Age bands of the sample (CUJ 1): fresh, ageing, stale.
@@ -126,25 +131,16 @@ pub fn tube_for(w: u16, h: u16, aspect: f64) -> Option<Tube> {
     }
 }
 
-/// The screen at `w × h`. `sweep` in `[0, 1]` is how much of the newest
-/// segment is drawn (1 = all of it).
-pub fn draw(r: &Reading, w: u16, h: u16, aspect: f64, mode: ScopeMode, sweep: f64) -> Grid {
+/// The screen at `w × h`.
+pub fn draw(r: &Reading, w: u16, h: u16, aspect: f64, mode: ScopeMode) -> Grid {
     let mut g = Grid::new(usize::from(w), usize::from(h));
     match kind(w, h) {
         Kind::Refuse => {}
-        Kind::Compact => compact(&mut g, r, sweep),
+        Kind::Compact => compact(&mut g, r),
         k => {
-            tube::cabinet(&mut g, BODY);
-            g.text(
-                2,
-                0,
-                &format!(" aegis · energy · {} ", r.theme),
-                key::DISPLAY,
-            );
+            g = backdrop(w, h, aspect, r.theme);
             if let Some(tb) = tube_for(w, h, aspect) {
-                tb.bezel(&mut g);
-                tb.graticule(&mut g);
-                beam(&mut g, &tb, r, mode, sweep);
+                beam(&mut g, &tb, r, mode);
             }
             if k == Kind::Side {
                 side_panel(
@@ -163,18 +159,62 @@ pub fn draw(r: &Reading, w: u16, h: u16, aspect: f64, mode: ScopeMode, sweep: f6
     g
 }
 
+/// Cabinet, header, bezel and graticule: everything that only changes with
+/// the size or the theme. The beam redraws many times a second over the
+/// same backdrop, so it is built once and copied.
+fn backdrop(w: u16, h: u16, aspect: f64, theme: &str) -> Grid {
+    type Key = (u16, u16, u64, String);
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(Key, Grid)>> = const { std::cell::RefCell::new(None) };
+    }
+    let k: Key = (w, h, aspect.to_bits(), theme.to_string());
+    CACHE.with_borrow_mut(|c| {
+        if let Some((ck, g)) = c.as_ref()
+            && *ck == k
+        {
+            return g.clone();
+        }
+        let mut g = Grid::new(usize::from(w), usize::from(h));
+        tube::cabinet(&mut g, BODY);
+        g.text(2, 0, &format!(" aegis · energy · {theme} "), key::DISPLAY);
+        if let Some(tb) = tube_for(w, h, aspect) {
+            tb.bezel(&mut g);
+            tb.graticule(&mut g);
+        }
+        *c = Some((k, g.clone()));
+        g
+    })
+}
+
 /// The smallest 1-2-2.5-5 step whose 6 divisions hold `peak` with headroom.
 pub fn per_div(peak: f64) -> f64 {
-    let need = (peak * 1.05 / 6.0).max(1.0);
-    let mut base = 1.0;
-    loop {
-        for m in [1.0, 2.0, 2.5, 5.0] {
-            if m * base >= need {
-                return m * base;
-            }
-        }
-        base *= 10.0;
-    }
+    signal::ladder(peak * 1.05 / 6.0)
+}
+
+/// DUAL: each channel swings at most this many divisions from its baseline.
+const DUAL_AMP: f64 = 1.45;
+/// X-Y: the figure's half-width and half-height, in divisions.
+const XY_AMP: (f64, f64) = (3.6, 2.8);
+/// X-Y scales follow the last 30 s, so the figure fills the tube.
+const XY_RECENT_S: i64 = 30;
+
+/// DUAL W/div, shared by both channels so their swings compare directly.
+pub fn dual_div(r: &Reading) -> f64 {
+    let peak = peak_of(&r.series, |p| p.cpu)
+        .max(peak_of(&r.series, |p| p.gpu))
+        .max(r.beam.cpu)
+        .max(r.beam.gpu);
+    signal::ladder(peak * 1.05 / DUAL_AMP)
+}
+
+/// X-Y W/div, (CPU on X, GPU on Y).
+pub fn xy_div(r: &Reading) -> (f64, f64) {
+    let c = signal::recent_peak(&r.series, r.now, XY_RECENT_S, |p| p.cpu).max(r.beam.cpu);
+    let g = signal::recent_peak(&r.series, r.now, XY_RECENT_S, |p| p.gpu).max(r.beam.gpu);
+    (
+        signal::fine_ladder(c * 1.05 / XY_AMP.0),
+        signal::fine_ladder(g * 1.05 / XY_AMP.1),
+    )
 }
 
 fn peak_of(series: &[Point], f: impl Fn(&Point) -> Option<f64>) -> f64 {
@@ -206,79 +246,105 @@ fn level(age_s: i64) -> u8 {
     }
 }
 
-fn beam(g: &mut Grid, tb: &Tube, r: &Reading, mode: ScopeMode, sweep: f64) {
+/// The original's afterglow: four passes of the beam, 80 ms apart, the
+/// oldest dimmest (`phosphor-scope-xy.js`, `trace(t - 0.24, 1)` …).
+const PASSES: [(f64, u8); 4] = [(0.24, 1), (0.16, 2), (0.08, 3), (0.0, 4)];
+
+/// A DUAL channel: baseline row, cycles across, phase offset, its watts in
+/// a sample, its eased watts now, its tag.
+type Chan = (f64, f64, f64, fn(&Point) -> Option<f64>, f64, &'static str);
+
+fn beam(g: &mut Grid, tb: &Tube, r: &Reading, mode: ScopeMode) {
     let (sx, sy) = tb.div();
-    let (left, right) = (tb.cx - 3.0 * sx, tb.cx + 3.0 * sx);
-    let (bottom, top) = (tb.cy + 3.0 * sy, tb.cy - 3.0 * sy);
     let mut dots = Dots::new(g.w, g.h);
-    let newest = r.series.last().map(|p| p.t);
-    let sweep = sweep.clamp(0.0, 1.0);
-    let mut heads: Vec<(f64, f64, &str)> = Vec::new();
+    let b = r.beam;
+    let live = matches!(r.status, Status::Live(_));
+    // Dot coordinates, the original's (cell × 2, cell × 4).
+    let dot = |x: f64, y: f64| (x * 2.0, y * 4.0);
+    let mut tags: Vec<(i64, i64, &str)> = Vec::new();
 
-    // Draws one channel; the newest segment only up to `sweep`.
-    let stroke = |dots: &mut Dots, segs: Vec<Seg>, dashed: bool| {
-        let mut head = None;
-        for (a, b, t_new, last) in segs {
-            let b = if last {
-                (a.0 + (b.0 - a.0) * sweep, a.1 + (b.1 - a.1) * sweep)
-            } else {
-                b
-            };
-            let l = level(r.now - t_new);
-            if dashed {
-                dashed_line(dots, a, b, l);
-            } else {
-                dots.line((a.0 * 2.0, a.1 * 4.0), (b.0 * 2.0, b.1 * 4.0), l);
-            }
-            head = Some(b);
-        }
-        head
-    };
-
-    match mode {
-        ScopeMode::Dual => {
-            let full =
-                6.0 * per_div(peak_of(&r.series, |p| p.cpu).max(peak_of(&r.series, |p| p.gpu)));
-            let x =
-                |t: i64| left + (t - (r.now - WINDOW_S)) as f64 / WINDOW_S as f64 * (right - left);
-            let y = |w: f64| bottom - (w / full).clamp(0.0, 1.02) * (bottom - top);
-            for (name, dashed, f) in [
-                ("1", false, (|p: &Point| p.cpu) as fn(&Point) -> Option<f64>),
-                ("2", true, |p: &Point| p.gpu),
-            ] {
-                let segs = segments(&r.series, f)
-                    .into_iter()
-                    .map(|((ta, wa), (tb_, wb))| {
-                        ((x(ta), y(wa)), (x(tb_), y(wb)), tb_, Some(tb_) == newest)
-                    })
-                    .collect();
-                if let Some((hx, hy)) = stroke(&mut dots, segs, dashed) {
-                    heads.push((hx, hy, name));
-                }
-            }
-        }
-        ScopeMode::Xy => {
-            let fx = 6.0 * per_div(peak_of(&r.series, |p| p.cpu));
-            let fy = 6.0 * per_div(peak_of(&r.series, |p| p.gpu));
-            let pts: Vec<Point> = r.series.clone();
-            let segs = pts
-                .windows(2)
-                .filter_map(|p| {
-                    let (a, b) = (&p[0], &p[1]);
-                    if !(1..=MAX_DT).contains(&(b.t - a.t)) {
-                        return None;
+    if live {
+        match mode {
+            ScopeMode::Xy => {
+                let (dx, dy) = xy_div(r);
+                let ax = b.cpu / dx * sx * b.fade;
+                let ay = b.gpu / dy * sy * b.fade;
+                let (fa, fb) = (f64::from(b.ratio.0), f64::from(b.ratio.1));
+                // About one sample per 3 dots of path: `Dots::line` fills
+                // between them, and fewer `sin` calls keep a frame cheap.
+                let path = 4.0 * fa.max(fb) * (ax * 2.0 + ay * 4.0);
+                let n = (path / 3.0).clamp(64.0, 4000.0) as usize;
+                let ds = std::f64::consts::TAU / n as f64;
+                // y does not depend on the pass: one table for all four
+                let ys: Vec<f64> = signal::Osc::new(0.0, fb * ds).take(n + 1).collect();
+                for (lag, l) in PASSES {
+                    let ph = (b.t - lag) * 0.9;
+                    let mut prev = None;
+                    for (sx_, sy_) in signal::Osc::new(ph, fa * ds).zip(&ys) {
+                        let p = dot(tb.cx + ax * sx_, tb.cy + ay * sy_);
+                        if let Some(q) = prev {
+                            dots.line(q, p, l);
+                        }
+                        prev = Some(p);
                     }
-                    let at = |q: &Point| -> Option<(f64, f64)> {
-                        Some((
-                            left + (q.cpu? / fx).clamp(0.0, 1.02) * (right - left),
-                            bottom - (q.gpu? / fy).clamp(0.0, 1.02) * (bottom - top),
-                        ))
-                    };
-                    Some((at(a)?, at(b)?, b.t, Some(b.t) == newest))
-                })
-                .collect();
-            if let Some((hx, hy)) = stroke(&mut dots, segs, false) {
-                heads.push((hx, hy, "●"));
+                }
+                tags.push((tb.cx.round() as i64, (tb.cy + ay).round() as i64 + 1, ""));
+            }
+            ScopeMode::Dual => {
+                let div = dual_div(r);
+                let (left, right) = (tb.cx - 4.0 * sx, tb.cx + 4.0 * sx);
+                let cycles = (4.0 * tb.rx / 29.0).round().max(3.0);
+                let newest = r.series.last().map(|p| p.t);
+                // CH1 sine above center, CH2 cosine below, 2:3 like the original's first ratio.
+                let chans: [Chan; 2] = [
+                    (tb.cy - 1.5 * sy, cycles, 0.0, |p| p.cpu, b.cpu, "1"),
+                    (
+                        tb.cy + 1.5 * sy,
+                        cycles * 1.5,
+                        std::f64::consts::FRAC_PI_2,
+                        |p| p.gpu,
+                        b.gpu,
+                        "2",
+                    ),
+                ];
+                // one sample per dot column, and never coarser than the data's
+                // 5 s, so even a few seconds of history draw
+                let n = (((right - left) * 2.0) as usize).max((WINDOW_S / 5) as usize);
+                for (base, cyc, off, f, now_w, tag) in chans {
+                    // the envelope: this channel's watts across the window,
+                    // newest at the right edge, eased into the live value
+                    let env: Vec<Option<f64>> = (0..=n)
+                        .map(|i| {
+                            let at =
+                                (r.now - WINDOW_S) as f64 + i as f64 / n as f64 * WINDOW_S as f64;
+                            match newest {
+                                Some(nt) if at >= nt as f64 => Some(now_w),
+                                _ => signal::at_time(&r.series, at, f),
+                            }
+                        })
+                        .collect();
+                    for (lag, l) in PASSES {
+                        let ph = (b.t - lag) * 3.0;
+                        let mut prev = None;
+                        let osc =
+                            signal::Osc::new(off - ph, std::f64::consts::TAU * cyc / n as f64);
+                        for (i, (w, sin)) in env.iter().zip(osc).enumerate() {
+                            let Some(w) = w else {
+                                prev = None; // a gap blanks the beam
+                                continue;
+                            };
+                            let u = i as f64 / n as f64;
+                            let amp = (w / div).min(DUAL_AMP + 0.1) * sy;
+                            let y = base - amp * sin;
+                            let p = dot(left + u * (right - left), y);
+                            if let Some(q) = prev {
+                                dots.line(q, p, l);
+                            }
+                            prev = Some(p);
+                        }
+                    }
+                    tags.push((right.round() as i64 + 1, base.round() as i64, tag));
+                }
             }
         }
     }
@@ -287,20 +353,9 @@ fn beam(g: &mut Grid, tb: &Tube, r: &Reading, mode: ScopeMode, sweep: f64) {
         [key::TRAIL[0], key::TRAIL[1], key::TRAIL[2], key::BEAM],
         |x, y| tb.on_face(x, y),
     );
-
-    // Channel tags just past each head, one row apart if they collide.
-    let mut used: Vec<(i64, i64)> = Vec::new();
-    for (hx, hy, name) in heads {
-        let (mut cx, mut cy) = (hx.floor() as i64 + 1, hy.floor() as i64);
-        while used.contains(&(cx, cy)) {
-            cy += 1;
-        }
-        if name == "●" {
-            cx -= 1;
-        }
-        if tb.on_face(cx.max(0) as usize, cy.max(0) as usize) {
-            g.text(cx, cy, name, key::DISPLAY);
-            used.push((cx, cy));
+    for (x, y, tag) in tags {
+        if !tag.is_empty() && tb.on_face(x.max(0) as usize, y.max(0) as usize) {
+            g.text(x, y, tag, key::DISPLAY);
         }
     }
 
@@ -323,17 +378,6 @@ fn beam(g: &mut Grid, tb: &Tube, r: &Reading, mode: ScopeMode, sweep: f64) {
                 g.text(x0, row + dy, s, k);
             }
         }
-    }
-}
-
-/// Every other dot: CH2's dashed stroke, so the two channels read apart in
-/// one color.
-fn dashed_line(dots: &mut Dots, a: (f64, f64), b: (f64, f64), l: u8) {
-    let (x0, y0, x1, y1) = (a.0 * 2.0, a.1 * 4.0, b.0 * 2.0, b.1 * 4.0);
-    let n = (x1 - x0).abs().max((y1 - y0).abs()).ceil().max(1.0) as usize;
-    for i in (0..=n).filter(|i| (x0.round() as usize + i) % 3 != 2) {
-        let k = i as f64 / n as f64;
-        dots.plot(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, l);
     }
 }
 
@@ -360,18 +404,18 @@ fn value_key(r: &Reading) -> Key {
 }
 
 fn scale_text(r: &Reading, mode: ScopeMode) -> String {
-    let pd = |f: fn(&Point) -> Option<f64>| per_div(peak_of(&r.series, f));
     match mode {
-        ScopeMode::Dual => format!(
-            "{} W/div  3 min/div",
-            fmt_num(pd(|p| p.cpu).max(pd(|p| p.gpu)))
-        ),
-        ScopeMode::Xy => format!(
-            "X {} · Y {} W/div",
-            fmt_num(pd(|p| p.cpu)),
-            fmt_num(pd(|p| p.gpu))
-        ),
+        ScopeMode::Dual => format!("{} W/div  3 min/div", fmt_num(dual_div(r))),
+        ScopeMode::Xy => {
+            let (x, y) = xy_div(r);
+            format!("X {} · Y {} W/div", fmt_num(x), fmt_num(y))
+        }
     }
+}
+
+/// X-Y only: the frequency ratio is the CPU:GPU split, so it is a reading.
+fn ratio_text(r: &Reading) -> String {
+    format!("RATIO {}:{}  CPU:GPU", r.beam.ratio.0, r.beam.ratio.1)
 }
 
 fn fmt_num(v: f64) -> String {
@@ -410,10 +454,6 @@ fn wrap(s: &str, w: usize) -> Vec<String> {
 
 type Line = Vec<(String, Key)>;
 
-/// A beam segment in cells: from, to, the newer sample's time, and whether it
-/// is the newest (drawn only up to `sweep`).
-type Seg = ((f64, f64), (f64, f64), i64, bool);
-
 /// A panel block and how much it matters: blocks are dropped lowest first
 /// until the panel fits, then shown in their original order.
 struct Block {
@@ -446,10 +486,17 @@ fn side_panel(g: &mut Grid, r: &Reading, mode: ScopeMode, px: i64, py: i64, ph: 
     let inner = (PANEL_W - 4) as usize;
     let vk = value_key(r);
     let (age, age_k, lamp_k) = age_text(r);
+    // A tall panel gets double-size digits, if three of them fit its width.
+    let total_digits = r.total.map_or_else(|| "—".into(), |v| format!("{v:.0}"));
+    let big_k: i64 = if ph >= 54 && total_digits.chars().count() as i64 * 8 <= PANEL_W - 4 {
+        2
+    } else {
+        1
+    };
 
     let mut blocks = vec![
         blk(3, vec![vec![], vec![]]), // knobs, drawn after layout
-        blk(4, vec![vec![]; 6]),      // big TOTAL, drawn after layout
+        blk(4, vec![vec![]; 1 + 5 * big_k as usize]), // big TOTAL, drawn after layout
         blk(10, vec![kv("TOTAL", watts(r.total), ACCENT, 7)]),
         blk(
             10,
@@ -465,7 +512,13 @@ fn side_panel(g: &mut Grid, r: &Reading, mode: ScopeMode, px: i64, py: i64, ph: 
                 kv("PEAK", watts(r.peak), vk, 5),
             ],
         ),
-        blk(7, vec![l1(scale_text(r, mode), key::LABEL)]),
+        blk(7, {
+            let mut v = vec![l1(scale_text(r, mode), key::LABEL)];
+            if mode == ScopeMode::Xy {
+                v.push(l1(ratio_text(r), key::LABEL));
+            }
+            v
+        }),
         blk(
             5,
             vec![kv(
@@ -545,7 +598,8 @@ fn side_panel(g: &mut Grid, r: &Reading, mode: ScopeMode, px: i64, py: i64, ph: 
         .map(|(b, _)| b.lines.len())
         .sum();
     let shown = keep.iter().filter(|k| **k).count();
-    let gap = usize::from(rows.saturating_sub(used) >= shown.saturating_sub(1));
+    // Spare rows go between the blocks, up to two each.
+    let gap = (rows.saturating_sub(used) / shown.saturating_sub(1).max(1)).min(2);
 
     let x = px + 2;
     let mut y = py + 1;
@@ -555,22 +609,15 @@ fn side_panel(g: &mut Grid, r: &Reading, mode: ScopeMode, px: i64, py: i64, ph: 
         }
         match i {
             0 => {
-                let full =
-                    6.0 * per_div(peak_of(&r.series, |p| p.cpu).max(peak_of(&r.series, |p| p.gpu)));
-                let ang = |w: Option<f64>| w.map_or(0.0, |w| (w / full * 3.0).round());
-                tube::knob(g, x + 2, y, "CPU", ang(r.cpu));
-                tube::knob(g, x + 15, y, "GPU", ang(r.gpu));
+                // one notch per division: the knobs turn as the beam eases
+                let div = dual_div(r);
+                tube::knob(g, x + 2, y, "CPU", (r.beam.cpu / div).round());
+                tube::knob(g, x + 15, y, "GPU", (r.beam.gpu / div).round());
             }
             1 => {
                 g.text(x, y, "TOTAL", key::CABINET);
-                let n = big_text(
-                    g,
-                    x,
-                    y + 1,
-                    &r.total.map_or_else(|| "—".into(), |v| format!("{v:.0}")),
-                    ACCENT,
-                );
-                g.text(x + n, y + 5, "W", ACCENT);
+                let n = big_text(g, x, y + 1, &total_digits, ACCENT, big_k);
+                g.text(x + n, y + 5 * big_k, "W", ACCENT);
             }
             11 => {
                 let lit = |m: ScopeMode| {
@@ -595,7 +642,7 @@ fn side_panel(g: &mut Grid, r: &Reading, mode: ScopeMode, px: i64, py: i64, ph: 
                 }
             }
         }
-        y += b.lines.len() as i64 + gap as i64;
+        y += (b.lines.len() + gap) as i64;
     }
 }
 
@@ -650,7 +697,7 @@ fn below_panel(g: &mut Grid, r: &Reading, mode: ScopeMode, py: i64) {
 
 /// Under 50×22 or 90×24: no tube, the numbers and a two-row Braille trace of
 /// the total.
-fn compact(g: &mut Grid, r: &Reading, sweep: f64) {
+fn compact(g: &mut Grid, r: &Reading) {
     let (w, h) = (g.w as i64, g.h as i64);
     g.fill(0, 0, w, h, ' ', Some(key::FACE));
     g.heavy_box(0, 0, w, h, key::BEZEL_SHADOW);
@@ -708,14 +755,10 @@ fn compact(g: &mut Grid, r: &Reading, sweep: f64) {
     let (x0, x1) = (2.0, (w - 3) as f64);
     let (yb, yt) = (f64::from(y as u16) + 1.9, f64::from(y as u16));
     let mut dots = Dots::new(g.w, g.h);
-    let newest = r.series.last().map(|p| p.t);
     for ((ta, wa), (tb, wb)) in segments(&r.series, |p| Some(p.cpu? + p.gpu?)) {
         let xf = |t: i64| x0 + (t - (r.now - WINDOW_S)) as f64 / WINDOW_S as f64 * (x1 - x0);
         let yf = |v: f64| yb - (v / full).clamp(0.0, 1.0) * (yb - yt);
-        let (a, mut b) = ((xf(ta), yf(wa)), (xf(tb), yf(wb)));
-        if Some(tb) == newest {
-            b = (a.0 + (b.0 - a.0) * sweep, a.1 + (b.1 - a.1) * sweep);
-        }
+        let (a, b) = ((xf(ta), yf(wa)), (xf(tb), yf(wb)));
         dots.line(
             (a.0 * 2.0, a.1 * 4.0),
             (b.0 * 2.0, b.1 * 4.0),
@@ -764,7 +807,8 @@ fn compact(g: &mut Grid, r: &Reading, sweep: f64) {
 }
 
 /// kit.js `bigText`: digits in a 3×5 block font. Returns the columns used.
-fn big_text(g: &mut Grid, x: i64, y: i64, s: &str, co: Key) -> i64 {
+/// `k` scales every pixel to `k × k` cells.
+fn big_text(g: &mut Grid, x: i64, y: i64, s: &str, co: Key, k: i64) -> i64 {
     const F3: [(char, &str); 13] = [
         ('0', "███│█ █│█ █│█ █│███"),
         ('1', " █ │██ │ █ │ █ │███"),
@@ -789,11 +833,11 @@ fn big_text(g: &mut Grid, x: i64, y: i64, s: &str, co: Key) -> i64 {
         for (r, row) in glyph.split('│').enumerate() {
             for (i, ch) in row.chars().enumerate() {
                 if ch != ' ' {
-                    g.set(cx + i as i64, y + r as i64, '█', Some(co));
+                    g.fill(cx + i as i64 * k, y + r as i64 * k, k, k, '█', Some(co));
                 }
             }
         }
-        cx += 4;
+        cx += 4 * k;
     }
     cx - x
 }

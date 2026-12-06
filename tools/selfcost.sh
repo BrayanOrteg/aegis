@@ -46,7 +46,11 @@ def arm(key):
     n = drain(t0 + secs)
     c1, t1 = cpu(), time.time()
     rss = next(l.split()[1] for l in open(f'/proc/{pid}/status') if l.startswith('VmRSS'))
-    os.write(fd, b'q'); os.waitpid(pid, 0)
+    os.write(fd, b'q')
+    # keep reading until it exits: a frame larger than the pty buffer would
+    # otherwise block it mid-write, before it ever sees the `q`
+    while os.waitpid(pid, os.WNOHANG) == (0, 0):
+        drain(time.time() + 0.2)
     return 100 * (c1 - c0) / (t1 - t0), n / (t1 - t0), int(rss) / 1024
 
 worst = 0.0

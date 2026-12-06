@@ -28,13 +28,13 @@ pub fn refuse(f: &mut Frame, area: Rect, theme: &Theme, (min_w, min_h): (u16, u1
     f.render_widget(Block::default().style(screen(theme)), area);
     let text = Text::from(vec![
         Line::from(Span::styled(
-            format!(
-                "aegis needs at least {min_w}×{min_h} (now {}×{})",
-                area.width, area.height
-            ),
+            format!("aegis necesita al menos {min_w}×{min_h}"),
             style(Role::Critical),
         )),
-        Line::from(Span::styled("q quits", style(Role::Dim))),
+        Line::from(Span::styled(
+            format!("ahora {}×{} · q para salir", area.width, area.height),
+            style(Role::Dim),
+        )),
     ]);
     let rows = Layout::vertical([Constraint::Length(2)])
         .flex(Flex::Center)

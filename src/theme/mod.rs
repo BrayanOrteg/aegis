@@ -159,8 +159,8 @@ impl Theme {
         }
     }
 
-    /// Start in the fixed palette even when a dms file parsed: the scope
-    /// opens in the original piece's colors, and `c` brings the theme in.
+    /// Start in the fixed palette even when a dms file parsed: aegis opens
+    /// in its own neon colours, and `c` brings the desktop's in.
     pub fn start_fixed(&mut self) {
         self.mode = Mode::Fixed;
     }

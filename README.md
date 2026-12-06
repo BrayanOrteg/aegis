@@ -3,24 +3,42 @@
 Live power consumption and energy history TUI for this PC. Rust + ratatui.
 Design: `docs/designs/aegis.md` (project root, rev. 3).
 
-Status: v1 complete. All five phases' exit criteria are met on the real
-machine: the phosphor-oscilloscope live screen, hourly/daily/monthly history,
-the fold timer, the pruner and the `Mod+P` launch.
+Three screens, each one level deeper than the last:
+
+- **Panel**: what the PC draws now, and what today, this week and this month
+  have used.
+- **Calendar**: the month by day, with the day, week or month selected.
+- **Chart**: the energy or money of a range, adding up hour by hour.
+
+The screens are in Spanish; the code and its documentation are in English.
 
 ## Keys
 
-`q` / `Esc` quit · `t` `w` `m` `a` history range (Today / Week / Month / All)
-· `l` back to live · `x` toggle DUAL ↔ X-Y scope · `←` `→` or click to select
-a bar · `r` re-read now · `c` toggle dynamic ↔ fixed theme · `p` toggle the
-price reading.
+| key | panel | calendar | chart |
+|---|---|---|---|
+| `t` `w` `m` | open the calendar on today's day / week / month | select day / week / month; the current one again goes back to today | same, for the range |
+| `a` | chart of the whole record | chart of the whole record | the whole record |
+| arrows | | `←` `→` one selection, `↑` `↓` a week (a month in month view) | `←` `→` previous / next range |
+| `[` `]` | | previous / next month | previous / next range |
+| `Home` | | today | today |
+| `Enter` | | chart of the selection | |
+| `x` | | kWh ↔ money | kWh ↔ money |
+| space | | | draw it again |
 
-## Today's running total and money (COP)
+Everywhere: `Esc` / `Backspace` go up one level, `l` goes to the panel, `c`
+switches fixed ↔ dynamic colours, `p` switches the price reading, `r` re-reads
+the data now, `q` quits.
 
-The panel shows `TODAY 0.4056 kWh` with `≈ $217` and `REC 11 h`: the fold's
-running total for the current local day, its cost, and how many of its hours
-hold data. It comes from `hourly.tsv`, so it is as fresh as the timer (10 min),
-while the watts on the scope are the latest 5 s sample. Before the fold has
-produced an hour of today it reads `—`, never `0.0000`.
+The mouse is click-only: Hoy / Semana / Mes on the panel, a day on the calendar
+(double click opens its chart), and the chart's tabs, arrows and curve (a click
+on the curve shows that hour). No hover, no scroll, no motion tracking: motion
+events would turn every pointer move into a redraw.
+
+## Energy totals and money (COP)
+
+Totals come from `hourly.tsv`, so they are as fresh as the timer (10 min),
+while the watts are the latest 5 s sample. A span with no records reads `—`,
+never `0`.
 
 Money is not a measurement — it is your contract, so it comes from a file and
 is never guessed:
@@ -28,104 +46,72 @@ is never guessed:
 ```
 ~/.config/aegis/tariff          (or $AEGIS_TARIFF)
   cop_per_kwh = 500
-  label = Sample utility A, subsistencia (nov-2026)
+  label = Example utility, subsidized rate
   cop_per_kwh_above = 900
-  label_above = Sample utility A, tarifa plena (nov-2026)
+  label_above = Example utility, full rate
 ```
 
-`make install` copies `config/tariff.example` (the numbers above) only when
-there is no file yet — it never overwrites your contract.
+`make install` copies `config/tariff.example` (the made-up numbers above) only
+when there is no file yet: it never overwrites your contract. No file, no
+price: the money sections simply do not exist.
 
-No file, no price: the money sections simply do not exist.
+`p` switches between the two readings of the same contract, and the screen says
+which one it is showing: `@ $900/kWh marginal` by default (what this PC adds
+once the home has used up its subsidized allowance, the honest reading for a
+house with a fridge) or `@ $500/kWh media` (what the subsidized energy costs).
+aegis measures only this PC and cannot see the rest of the household.
 
-`p` switches between the two readings of the same contract, and the screen
-says which one it is showing: `@ $900/kWh marginal` by default (what this PC
-adds once the home has passed its 173 kWh tranche — the honest reading for a
-house with a fridge) or `@ $500/kWh media` (what the household pays on
-average). The rate and its
-label are printed next to the numbers so they stay auditable. Sample publishes
-utility A at $500/kWh up to the household's 173 kWh/month subsistence and
-$900/kWh above it (regulated, nov-2026); aegis measures only this PC and
-cannot see the rest of the household, so the figure is optimistic once the
-home crosses that step.
+## Panel
 
-## Chart texture
+Full from 92×26, compact from 60×18, minimal from 40×10; anything smaller
+refuses with a message.
 
-Bars are graded by depth — `░` at the crest, `▓`, then `█` at the seabed — and
-the crest itself is the only animated cell of a bar. The gradient is phaseless:
-it costs the same cells as a flat fill and moves nothing, which is what lets it
-exist at all in an app that measures the machine it runs on. Gaps are drawn in
-`dim`, not `critical`: absence is not a fault, and the measured bars should be
-the subject of the screen.
+The wave at the bottom is the real total watts of the last 5 minutes on a log
+scale. The ripple on top shows how hard the machine is working: its size, speed
+and colour follow five bands, split by default at 40, 80, 150 and 230 W.
+`~/.config/aegis/panel` moves them:
 
-The mouse is click-only: clicking a bar in the history view selects it. No
-hover, no scroll, no motion tracking (that last part is deliberate: motion
-events would turn every pointer move into a redraw).
+```
+bands = 40, 80, 150, 230
+```
 
-## Screen layouts
+Time without samples has no wave.
 
-A ladder by terminal size, for the live screen:
-**Side** `≥90×24` (tube with the panel at its right) · **Below** `≥50×22`
-(tube with a 3-line panel under it) · **Compact** `≥40×10` (no tube: the
-numbers plus a 2-row Braille trace of total W) · anything smaller refuses with
-a message. The tube stays round using the cell aspect read from the terminal's
-pixel size (fallback 2.0; override `AEGIS_CELL_ASPECT`). History keeps its own
-`60×16` minimum, checked in `app` so it cannot skip it.
+## Calendar
 
-## Oscilloscope
+From 60×20; the side panel needs 84 columns. Each day shows its energy (or
+cost) and a dot sized against the month's heaviest day; taller cells add mean
+watts and a bar. Comparisons with the average leave today out, because it is
+not over. A cat sleeps under the side panel where there is room (`src/ui/cat.rs`).
 
-The live screen is a phosphor oscilloscope: a Rust port of "Round Tube XY
-Scope" (phosphor-scope-xy) from ascii-magic-art (MIT, © 2026 ASCII Magic).
-Attribution: `vendor/phosphor-scope/LICENSE` and `NOTICE`; code in `src/scope/`.
+## Chart
 
-The beam oscillates like the original's: sinusoids whose sizes are the
-measurements, a phase that keeps turning, and the original's four-pass
-afterglow (the beam 80, 160 and 240 ms ago, dimmer each time). The motion is
-the display's; the sizes are the data; the panel prints the numbers.
+From 60×18. The line is the running total; it draws itself in 2.5 s and then
+stays still. Flags mark round numbers. Inside an hour the energy is spread
+evenly, so on the day view a flag's minute is an estimate (`~20:40`). The dots
+under the line are that hour's use. Time without records is a faint area in
+another colour: the total did not grow because nothing was measured.
 
-**DUAL** (default): two carriers, CH1 = CPU (sine above center, tag "1") and
-CH2 = GPU (cosine below, tag "2", 3:2 the frequency of CH1), travelling left.
-Each carrier's envelope is that channel's watts across the last 18 min, newest
-at the right edge, eased into the live value. One W/div (1-2-2.5-5 ladder)
-for both, so their swings compare. A gap over 15 s (R1) blanks the beam: no
-invented zero.
+## Colours
 
-**X-Y** (`x`): the original's Lissajous figure. Width = CPU W, height = GPU W
-(scales follow the last 30 s), and the frequency ratio is the CPU:GPU split as
-the closest of 1:1, 2:1, 1:2, 3:2, 2:3, 3:1, 1:3 (the panel prints `RATIO`).
-When the split moves to another ratio the figure shrinks to its center and
-grows back in the new shape, eased with reanimate's `curveS`
-(github.com/reanimate/reanimate, only the curve is borrowed, not the library);
-watts ease into each new sample with a 0.35 s time constant, so nothing jumps.
+The UI names roles (`src/theme`), never colours; `tests/no_color_literals.rs`
+enforces it. aegis opens in **fixed** (its own neon palette); **dynamic** maps
+the roles from DankMaterialShell's `~/.cache/dms/dms-colors.json`, keeping ok
+green, warn orange and critical red, nudged toward the desktop's primary. The
+cat is orange in both.
 
-The panel shows TOTAL in big digits, CH1 CPU / CH2 GPU watts, AVG and PEAK
-over the window, W/div and min/div, the profile, TODAY kWh and `≈` money
-(`p` picks media/marginal), REC hours, the rate line and its tariff label
-(wrapped, never cut), the POWER lamp (ok/warn/critical color) with the sample
-age, the X-Y/DUAL switches and key hints. The knobs turn one notch per
-division of CPU and GPU watts. A tall panel doubles TOTAL's digits.
+## When it animates
 
-Palettes: `c` toggles as before, and aegis now always opens in **fixed** even
-when a DMS file parses. **fixed** = the piece's original 16 colors (plus
-status colors; history keeps its purple-neon); **dynamic** = DMS mapped by role: beam = primary (accent
-role), afterglow = tertiary fading into the face (the original's afterglow
-is another hue than its beam), graticule = `on_surface_variant`
-faded, frame = `primary_container`, text = `on_background`, accent =
-`secondary`, face = `background`.
+While it can be seen: focused, or, under niri, on a workspace that some monitor
+shows (`src/visibility.rs` listens to niri's event stream). Elsewhere (tmux,
+ssh, other compositors) only with focus. Out of sight nothing moves and it
+draws only for new data.
 
-Verification: rust-anything bridged the original's `frame(t)` and passed its
-gate (37/37 recorded cases exact, no tolerance). `tests/scope_golden.rs`
-compares 8 frames recorded from the JS cell for cell (text and color) against
-`scope::original`, which draws through the same grid/tube engine as the live
-screen; regenerate with `node tools/scope-golden.mjs`.
+## Credits
 
-## History
-
-One bar = one bucket (`hourly.tsv`), scaled to the largest non-gap bar in
-view. An hour with no data is a glitch column, never a zero bar, and a range
-with no data at all says so instead of printing `0.0000 kWh`. R5's ladder
-picks hourly/daily/monthly/yearly by count, and the summary line states the
-span, the resolution, the total and the CPU coverage.
+The three screens are adapted from ascii-magic-art (MIT, © 2026 ASCII Magic):
+smart-home-panel, calendar-month and star-history-climb. The originals, license
+and attribution are in `vendor/ascii-magic/`.
 
 ## The pruner's 3-day case
 
@@ -151,28 +137,21 @@ arithmetic.
 reading?". RAPL already includes aegis's own draw; the only question is how
 much it adds, and comparing CSV watts with aegis open vs closed cannot see it
 under this desktop's background drift. So it measures the cause: aegis's own
-CPU time in each view, drawing into a pty, 60 s per view, as % of one core.
-Measured 2026-12-05 at 100×30 (20 s per view):
+CPU time in each view, drawing into a pty, 30 s per view, as % of one core.
+Measured 2026-12-06:
 
-| view | old live panel | still scope | oscillating scope |
-|---|---|---|---|
-| live | 0.03 | 0.08 | 0.65 |
-| live x-y | — | 0.07 | 0.55 |
-| unfocused | — | 0.00 | 0.00 |
-| today | 0.07 | 0.07 | 0.10 |
-| week | 0.05 | 0.05 | 0.10 |
-| all | 0.05 | 0.03 | 0.05 |
+| view | 100×30 | 281×64 |
+|---|---|---|
+| panel | 0.33 | 0.80 |
+| panel, out of sight | 0.03 | 0.03 |
+| calendar, day | 0.17 | 0.57 |
+| calendar, month | 0.00 | 0.57 |
+| chart | 0.03 | 0.10 |
 
-PASS against the 1 % limit (RSS ~6 MB). At full screen (283×64) live costs
-1.3–1.45 %: a frame there is ~0.8 ms, mostly ratatui diffing and writing
-18 000 cells, not the beam (~0.1 ms). `Pacer` (`src/app.rs`) measures each
-frame and slows the beam to stay within 0.8 % of a core, between 20 and
-12 fps; at full screen the 12 fps floor wins, since below it the motion
-stutters. That is ~0.2 W, an order below the plan's 2 W. `AEGIS_FPS` (1–60)
-fixes the rate instead. Everything else redraws only on change (key, resize,
-focus, new data, theme, the age's second, history's 500 ms tick), and an
-unfocused terminal (focus reports, DECSET 1004) gets no animation at all,
-only new data.
+PASS against the 1 % limit (RSS 6–8 MB). The calendar's cost is the cat; at
+100×30 the month view has no room for it. `Pacer` (`src/app.rs`) measures each
+panel frame and slows the wave to stay near 0.8 % of a core, between 20 and
+12 fps; `AEGIS_FPS` (1–60) fixes the rate instead.
 
 ## Rules that bind every contributor
 
@@ -196,7 +175,7 @@ only new data.
 ```
 make check          # privacy gate + fmt + clippy -D warnings + cargo test
                     #   + the two pruner scripts + the test-2 oracle
-make install        # binary + user timer + linger (Phase 5 wires the niri stanza)
+make install        # binary + user timer + linger
 make install-meter  # deploy meter/ (sudo): the root sampler and its unit
 make meter-status   # deployed sampler == repo?
 make selfcost       # ~2 min, against the installed binary

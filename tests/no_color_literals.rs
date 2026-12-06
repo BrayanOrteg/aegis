@@ -4,9 +4,8 @@
 use std::fs;
 use std::path::Path;
 
-/// Paths that may hold color literals. `src/scope/` carries the original
-/// piece's palette until the scope is removed (plan task 4.1).
-const ALLOWED: [&str; 2] = ["src/theme/", "src/scope/"];
+/// Paths that may hold color literals.
+const ALLOWED: [&str; 1] = ["src/theme/"];
 
 const LITERALS: [&str; 6] = [
     "Color::Rgb(",

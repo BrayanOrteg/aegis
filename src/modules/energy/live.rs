@@ -20,7 +20,7 @@ use ratatui::layout::{Position, Rect};
 use std::cell::RefCell;
 
 /// CUJ 4 wording. `power-meter` is the only writer of the file.
-pub const NO_SOURCE: &str = "no data source — is power-meter running?";
+pub const NO_SOURCE: &str = "sin fuente de datos: ¿está corriendo power-meter?";
 
 pub use super::panel::{AGE_WARN_S, Kind, MIN_H, MIN_W, STALE_S, kind};
 

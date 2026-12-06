@@ -9,9 +9,9 @@
 //!
 //! ```text
 //! cop_per_kwh = 500
-//! label = Sample utility A, subsistencia (nov-2026)
+//! label = Example utility, subsidized rate
 //! cop_per_kwh_above = 900
-//! label_above = Sample utility A, tarifa plena (nov-2026)
+//! label_above = Example utility, full rate
 //! ```
 //!
 //! A rate must parse as a positive number below 100 000 on a line that ends in
@@ -20,7 +20,7 @@
 //! Which rate is the truth depends on a question aegis cannot answer. The
 //! subsidized rate is what the household *pays on average* for the energy it
 //! uses; the full rate is what this PC *adds at the margin* once the home has
-//! already burned its 173 kWh/month subsistence allowance (a fridge does that
+//! already burned its subsistence allowance (a fridge does that
 //! before the computer wakes up). `p` shows both instead of picking a fight.
 
 use std::path::Path;
@@ -31,7 +31,7 @@ pub enum Price {
     /// What the subsidized tranche costs: the average-cost reading.
     Subsistence,
     /// What a kWh costs once the household is past subsistence. This is the
-    /// default: a fridge spends the 173 kWh allowance before the computer
+    /// default: a fridge spends the allowance before the computer
     /// wakes, so the unsusbsidized rate is what this PC actually adds.
     #[default]
     Full,
@@ -54,7 +54,7 @@ impl Tariff {
         };
         let mut t = Tariff::default();
         // Same rule as the CSV (test 5): an unterminated last line is a write
-        // caught in progress, and `500` is not the price the user meant.
+        // caught in progress, and `50` is not the price the user meant.
         let mut lines = text.lines().collect::<Vec<_>>();
         if !text.ends_with('\n') {
             lines.pop();

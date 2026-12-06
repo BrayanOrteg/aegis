@@ -28,9 +28,8 @@ use std::time::{Duration, Instant, SystemTime};
 /// How often the theme file is checked.
 pub const TICK: Duration = Duration::from_millis(500);
 
-/// `$AEGIS_FPS` (1–60) fixes the live beam's frame rate; unset, the rate
-/// adapts (see `Pacer`). The beam oscillates only while the live screen is
-/// shown and the terminal has focus.
+/// `$AEGIS_FPS` (1–60) fixes the panel's frame rate; unset, the rate adapts
+/// (see `Pacer`).
 pub fn fps_env() -> Option<u32> {
     std::env::var("AEGIS_FPS")
         .ok()
@@ -38,7 +37,7 @@ pub fn fps_env() -> Option<u32> {
         .map(|f| f.clamp(1, 60))
 }
 
-/// Paces the live beam so drawing it costs at most `BUDGET` of one core.
+/// Paces the panel's wave so drawing it costs at most `BUDGET` of one core.
 ///
 /// A frame's cost grows with the terminal's area (ratatui diffs and writes
 /// every cell), so a fixed rate that is cheap at 100×30 costs several times
@@ -83,26 +82,6 @@ impl Pacer {
         self.cost
             .map_or(fastest, |c| c.div_f64(Self::BUDGET))
             .clamp(fastest, slowest)
-    }
-}
-
-/// Cell height / width in pixels, so the tube stays round. The terminal
-/// reports its pixel size on most emulators; `$AEGIS_CELL_ASPECT` overrides,
-/// and 2.0 (the usual monospace cell) is the fallback.
-pub fn cell_aspect() -> f64 {
-    if let Some(a) = std::env::var("AEGIS_CELL_ASPECT")
-        .ok()
-        .and_then(|v| v.trim().parse::<f64>().ok())
-    {
-        return a.clamp(1.0, 3.5);
-    }
-    match ratatui::crossterm::terminal::window_size() {
-        Ok(ws) if ws.width > 0 && ws.height > 0 && ws.columns > 0 && ws.rows > 0 => {
-            let cw = f64::from(ws.width) / f64::from(ws.columns);
-            let ch = f64::from(ws.height) / f64::from(ws.rows);
-            (ch / cw).clamp(1.0, 3.5)
-        }
-        _ => 2.0,
     }
 }
 

@@ -17,21 +17,21 @@ fn load(text: &str) -> Tariff {
 
 #[test]
 fn a_real_tariff_prices_energy_in_whole_pesos() {
-    let t = load("cop_per_kwh = 535.71\nlabel = Sample utility A, subsistencia (nov-2026)\n");
+    let t = load("cop_per_kwh = 500\nlabel = Example utility, subsidized rate\n");
     assert_eq!(
         t.money(0.45, Price::Subsistence),
-        Some("$241".into()),
-        "0.45 × 535.71 = 241.07"
+        Some("$225".into()),
+        "0.45 × 500 = 225"
     );
-    assert_eq!(t.money(2.1, Price::Subsistence), Some("$1.125".into()));
+    assert_eq!(t.money(2.1, Price::Subsistence), Some("$1.050".into()));
     assert_eq!(t.money(0.0, Price::Subsistence), Some("$0".into()));
     assert_eq!(
         t.rate_text(Price::Subsistence),
-        Some("@ $536/kWh media".into())
+        Some("@ $500/kWh media".into())
     );
     assert_eq!(
         t.label(Price::Subsistence),
-        Some("Sample utility A, subsistencia (nov-2026)")
+        Some("Example utility, subsidized rate")
     );
     assert!(!t.two_rates(), "one rate is not a choice");
 }
@@ -62,11 +62,11 @@ fn a_rate_that_is_not_a_price_leaves_the_price_unknown() {
         "",
         "cop_per_kwh =\n",
         "cop_per_kwh = once\n",
-        "cop_per_kwh = -535\n",
+        "cop_per_kwh = -500\n",
         "cop_per_kwh = 0\n",
         "cop_per_kwh = 1e9\n",
         "totally not a config\n",
-        "cop_per_kwh = 535.7", // torn mid-number, no newline
+        "cop_per_kwh = 50", // torn mid-number, no newline
     ] {
         let t = load(body);
         assert_eq!(
@@ -80,10 +80,10 @@ fn a_rate_that_is_not_a_price_leaves_the_price_unknown() {
 
 #[test]
 fn a_torn_file_keeps_the_complete_lines_and_drops_the_last_one() {
-    let t = load("cop_per_kwh = 535.71\nlabel = Samp");
+    let t = load("cop_per_kwh = 500\nlabel = Exam");
     assert_eq!(
         t.money(1.0, Price::Subsistence),
-        Some("$536".into()),
+        Some("$500".into()),
         "the rate line was whole"
     );
     assert_eq!(
@@ -93,41 +93,37 @@ fn a_torn_file_keeps_the_complete_lines_and_drops_the_last_one() {
     );
     // the same cut one byte later is a complete file
     assert_eq!(
-        load("cop_per_kwh = 535.71\nlabel = Samp\n").label(Price::Subsistence),
-        Some("Samp")
+        load("cop_per_kwh = 500\nlabel = Exam\n").label(Price::Subsistence),
+        Some("Exam")
     );
 }
 
 #[test]
 fn control_characters_never_reach_the_screen() {
-    let t = load("cop_per_kwh = 535.71\nlabel = esc[\u{1b}[31mred\u{0}\n");
+    let t = load("cop_per_kwh = 500\nlabel = esc[\u{1b}[31mred\u{0}\n");
     let label = t.label(Price::Subsistence).unwrap();
     assert!(!label.chars().any(char::is_control), "{label:?}");
     assert!(label.len() <= 48);
 }
 
 #[test]
-fn the_two_readings_of_a_real_sample_bill() {
-    // the published november-2026 utility-A pair for town, tension 1
+fn the_two_readings_of_a_two_rate_bill() {
     let t = load(
-        "cop_per_kwh = 535.71\nlabel = Sample utility A, subsistencia (nov-2026)\n\
-         cop_per_kwh_above = 960.38\nlabel_above = Sample utility A, tarifa plena (nov-2026)\n",
+        "cop_per_kwh = 500\nlabel = Example utility, subsidized rate\n\
+         cop_per_kwh_above = 900\nlabel_above = Example utility, full rate\n",
     );
     assert!(t.two_rates());
-    assert_eq!(t.money(0.45, Price::Subsistence), Some("$241".into()));
-    assert_eq!(t.money(0.45, Price::Full), Some("$432".into()));
-    assert_eq!(t.rate_text(Price::Full), Some("@ $960/kWh marginal".into()));
-    assert_eq!(
-        t.label(Price::Full),
-        Some("Sample utility A, tarifa plena (nov-2026)")
-    );
+    assert_eq!(t.money(0.45, Price::Subsistence), Some("$225".into()));
+    assert_eq!(t.money(0.45, Price::Full), Some("$405".into()));
+    assert_eq!(t.rate_text(Price::Full), Some("@ $900/kWh marginal".into()));
+    assert_eq!(t.label(Price::Full), Some("Example utility, full rate"));
 }
 
 #[test]
 fn a_broken_above_rate_falls_back_to_the_only_rate_that_works() {
-    let t = load("cop_per_kwh = 535.71\ncop_per_kwh_above = hola\nlabel = subsistencia\n");
+    let t = load("cop_per_kwh = 500\ncop_per_kwh_above = hola\nlabel = subsistencia\n");
     assert!(!t.two_rates(), "so `p` does nothing");
-    assert_eq!(t.rate(Price::Full), Some(535.71), "money must not vanish");
+    assert_eq!(t.rate(Price::Full), Some(500.0), "money must not vanish");
     assert_eq!(
         t.label(Price::Full),
         Some("subsistencia"),
@@ -137,7 +133,7 @@ fn a_broken_above_rate_falls_back_to_the_only_rate_that_works() {
 
 #[test]
 fn an_above_rate_without_a_subsidized_one_is_not_a_tariff() {
-    let t = load("cop_per_kwh_above = 960.38\n");
+    let t = load("cop_per_kwh_above = 900\n");
     assert_eq!(t.rate(Price::Subsistence), None);
     assert!(!t.two_rates());
     assert_eq!(

@@ -135,7 +135,7 @@ fn tariff_from(content: &str) -> Tariff {
 
 fn tariff_at(rate: f64) -> Tariff {
     tariff_from(&format!(
-        "cop_per_kwh = {rate}\nlabel = Sample utility A, subsistencia (nov-2026)\n"
+        "cop_per_kwh = {rate}\nlabel = Example utility, subsidized rate\n"
     ))
 }
 
@@ -284,7 +284,7 @@ fn calendar_day_120x36() {
 fn calendar_week_money_120x36() {
     let mut c = calendar(Span::Week);
     assert_eq!(c.on_key(KeyCode::Char('x'), today()), Go::Redraw);
-    let text = to_text(&draw_at(&c, 120, 36, &tariff_at(960.0)));
+    let text = to_text(&draw_at(&c, 120, 36, &tariff_at(900.0)));
     insta::assert_snapshot!("calendar_week_money_120x36", text);
 }
 

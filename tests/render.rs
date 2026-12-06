@@ -178,7 +178,7 @@ fn panel_no_source_120x40() {
     let (text, buf) = draw(&live_failed(live::NO_SOURCE), 120, 40, T0);
     insta::assert_snapshot!("panel_no_source_120x40", text);
     assert!(
-        text.contains("no data source — is power-meter running?"),
+        text.contains("sin fuente de datos: ¿está corriendo power-meter?"),
         "{text}"
     );
     assert_eq!(fg_of(&buf, "● sin fuente"), FIXED.get(Role::Critical));
@@ -188,10 +188,7 @@ fn panel_no_source_120x40() {
 fn panel_refuse_39x9() {
     let (text, _) = draw(&healthy(), 39, 9, T0 + 3);
     insta::assert_snapshot!("panel_refuse_39x9", text);
-    assert!(
-        text.contains("aegis needs at least 40×10 (now 39×9)"),
-        "{text}"
-    );
+    assert!(text.contains("aegis necesita al menos 40×10"), "{text}");
     assert!(!text.contains("187 W"), "no half-drawn panel when refusing");
 }
 
@@ -312,7 +309,7 @@ fn tariff_from(content: &str) -> Tariff {
 
 fn tariff_at(rate: f64) -> Tariff {
     tariff_from(&format!(
-        "cop_per_kwh = {rate}\nlabel = Sample utility A, subsistencia (nov-2026)\n"
+        "cop_per_kwh = {rate}\nlabel = Example utility, subsidized rate\n"
     ))
 }
 
@@ -328,18 +325,18 @@ fn folded() -> Live {
 
 #[test]
 fn today_running_total_and_money() {
-    let d = data(&folded(), T0 + 3, &tariff_at(535.71), Price::Subsistence);
-    // 3 h x (100 + 50) W = 0.45 kWh; x 535.71 = $241.07
+    let d = data(&folded(), T0 + 3, &tariff_at(500.0), Price::Subsistence);
+    // 3 h x (100 + 50) W = 0.45 kWh; x 500 = $225
     let today = d.totals.today.unwrap();
     assert!((today - 0.45).abs() < 1e-9, "{today}");
-    assert_eq!(d.money[0].as_deref(), Some("$241"));
-    let (text, _) = draw_at(&folded(), 100, 30, T0 + 3, &tariff_at(535.71));
+    assert_eq!(d.money[0].as_deref(), Some("$225"));
+    let (text, _) = draw_at(&folded(), 100, 30, T0 + 3, &tariff_at(500.0));
     assert!(text.contains("0.45 kWh"), "{text}");
 }
 
 #[test]
 fn today_is_a_dash_until_an_hour_is_folded() {
-    let d = data(&healthy(), T0 + 3, &tariff_at(535.71), Price::default());
+    let d = data(&healthy(), T0 + 3, &tariff_at(500.0), Price::default());
     assert_eq!(d.totals.today, None, "no folded hour is not zero");
     assert_eq!(d.money[0], None);
 }
@@ -347,16 +344,16 @@ fn today_is_a_dash_until_an_hour_is_folded() {
 #[test]
 fn two_price_readings() {
     let tariff = tariff_from(
-        "cop_per_kwh = 535.71\nlabel = Sample utility A, subsistencia (nov-2026)\n\
-         cop_per_kwh_above = 960.38\nlabel_above = Sample utility A, tarifa plena (nov-2026)\n",
+        "cop_per_kwh = 500\nlabel = Example utility, subsidized rate\n\
+         cop_per_kwh_above = 900\nlabel_above = Example utility, full rate\n",
     );
     assert!(tariff.two_rates());
     let avg = data(&folded(), T0 + 3, &tariff, Price::Subsistence);
     let marg = data(&folded(), T0 + 3, &tariff, Price::Full);
-    assert_eq!(avg.money[0].as_deref(), Some("$241"));
-    assert_eq!(marg.money[0].as_deref(), Some("$432"));
-    assert_eq!(avg.rate.as_deref(), Some("@ $536/kWh media"));
-    assert_eq!(marg.rate.as_deref(), Some("@ $960/kWh marginal"));
+    assert_eq!(avg.money[0].as_deref(), Some("$225"));
+    assert_eq!(marg.money[0].as_deref(), Some("$405"));
+    assert_eq!(avg.rate.as_deref(), Some("@ $500/kWh media"));
+    assert_eq!(marg.rate.as_deref(), Some("@ $900/kWh marginal"));
     assert!(marg.two_rates);
 }
 

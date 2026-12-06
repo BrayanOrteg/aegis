@@ -138,6 +138,12 @@ impl Theme {
         }
     }
 
+    /// Start in the fixed palette even when a dms file parsed: the scope
+    /// opens in the original piece's colors, and `c` brings the theme in.
+    pub fn start_fixed(&mut self) {
+        self.mode = Mode::Fixed;
+    }
+
     /// Re-read only when the mtime changed; the next tick is the retry.
     /// Returns true when the visible role table changed.
     pub fn refresh(&mut self) -> bool {

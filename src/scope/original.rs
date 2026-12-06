@@ -36,7 +36,7 @@ fn render(t: f64) -> Grid {
     let mut dots = Dots::new(W, H);
     let (si, k, [a, b]) = ratio(t % PERIOD);
 
-    tube::cabinet(&mut g);
+    tube::cabinet(&mut g, key::CABINET);
     tb.bezel(&mut g);
     tb.graticule(&mut g);
 

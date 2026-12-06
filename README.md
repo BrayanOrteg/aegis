@@ -4,21 +4,22 @@ Live power consumption and energy history TUI for this PC. Rust + ratatui.
 Design: `docs/designs/aegis.md` (project root, rev. 3).
 
 Status: v1 complete. All five phases' exit criteria are met on the real
-machine: live panel, hourly/daily/monthly history, the fold timer, the pruner
-and the `Mod+P` launch.
+machine: the phosphor-oscilloscope live screen, hourly/daily/monthly history,
+the fold timer, the pruner and the `Mod+P` launch.
 
 ## Keys
 
 `q` / `Esc` quit · `t` `w` `m` `a` history range (Today / Week / Month / All)
-· `l` back to live · `←` `→` or click to select a bar · `r` re-read now ·
-`c` toggle dynamic ↔ fixed theme · `p` toggle the price reading.
+· `l` back to live · `x` toggle DUAL ↔ X-Y scope · `←` `→` or click to select
+a bar · `r` re-read now · `c` toggle dynamic ↔ fixed theme · `p` toggle the
+price reading.
 
 ## Today's running total and money (COP)
 
-The live panel ends with `today 0.4056 kWh ≈ $217` and `recorded 11 h`: the
-fold's running total for the current local day and how many of its hours hold
-data. It comes from `hourly.tsv`, so it is as fresh as the timer (10 min),
-while the watts above it are the latest 5 s sample. Before the fold has
+The panel shows `TODAY 0.4056 kWh` with `≈ $217` and `REC 11 h`: the fold's
+running total for the current local day, its cost, and how many of its hours
+hold data. It comes from `hourly.tsv`, so it is as fresh as the timer (10 min),
+while the watts on the scope are the latest 5 s sample. Before the fold has
 produced an hour of today it reads `—`, never `0.0000`.
 
 Money is not a measurement — it is your contract, so it comes from a file and
@@ -61,13 +62,52 @@ The mouse is click-only: clicking a bar in the history view selects it. No
 hover, no scroll, no motion tracking (that last part is deliberate: motion
 events would turn every pointer move into a redraw).
 
-## Screen bands
+## Screen layouts
 
-The design promises "correct at 80×24", a 70×20 degrade band and a refusal
-under 60×16 but never spelled out the steps; `live::band` is that ladder:
-`≥90×28` full (adds the kWh bridge line) · `≥70×20` standard · `≥60×16`
-compact (drops the profile chip) · anything smaller refuses with a message.
-The refusal is checked once in `app`, so no screen can skip it.
+A ladder by terminal size, for the live screen:
+**Side** `≥90×24` (tube with the panel at its right) · **Below** `≥50×22`
+(tube with a 3-line panel under it) · **Compact** `≥40×10` (no tube: the
+numbers plus a 2-row Braille trace of total W) · anything smaller refuses with
+a message. The tube stays round using the cell aspect read from the terminal's
+pixel size (fallback 2.0; override `AEGIS_CELL_ASPECT`). History keeps its own
+`60×16` minimum, checked in `app` so it cannot skip it.
+
+## Oscilloscope
+
+The live screen is a phosphor oscilloscope: a Rust port of "Round Tube XY
+Scope" (phosphor-scope-xy) from ascii-magic-art (MIT, © 2026 ASCII Magic).
+Attribution: `vendor/phosphor-scope/LICENSE` and `NOTICE`; code in `src/scope/`.
+
+**DUAL** (default, Y-T): CH1 = CPU W (solid trace, tag "1"), CH2 = GPU W
+(dashed, tag "2"), last 18 min in 6 divisions of 3 min. W/div comes from the
+1-2-2.5-5 ladder so the six divisions hold the window's peak with 5 % headroom.
+Afterglow follows age: the last minute draws in the beam color, then three
+fading levels (to 4 min, 9 min, older). A gap over 15 s (R1) blanks the beam —
+no invented zero. `x` switches to **X-Y** (X = CPU W, Y = GPU W, the window
+drawn as a figure, `●` marks the present).
+
+The beam does not move on its own: data arrives every 5 s, and when a sample
+lands the newest segment is drawn in over 0.6 s, then the screen is still.
+
+The panel shows TOTAL in big digits, CH1 CPU / CH2 GPU watts, AVG and PEAK
+over the window, W/div and min/div, the profile, TODAY kWh and `≈` money
+(`p` picks media/marginal), REC hours, the rate line and its tariff label
+(wrapped, never cut), the POWER lamp (ok/warn/critical color) with the sample
+age, the X-Y/DUAL switches and key hints. The knobs point proportionally to
+CPU and GPU watts.
+
+Palettes: `c` toggles as before, and aegis now always opens in **fixed** even
+when a DMS file parses. **fixed** = the piece's original 16 colors (plus
+status colors; history keeps its purple-neon); **dynamic** = DMS mapped by role: beam = primary (accent
+role), afterglow = beam fading into the face, graticule = `on_surface_variant`
+faded, frame = `primary_container`, text = `on_background`, accent =
+`secondary`, face = `background`.
+
+Verification: rust-anything bridged the original's `frame(t)` and passed its
+gate (37/37 recorded cases exact, no tolerance). `tests/scope_golden.rs`
+compares 8 frames recorded from the JS cell for cell (text and color) against
+`scope::original`, which draws through the same grid/tube engine as the live
+screen; regenerate with `node tools/scope-golden.mjs`.
 
 ## History
 
@@ -101,9 +141,24 @@ arithmetic.
 reading?". RAPL already includes aegis's own draw; the only question is how
 much it adds, and comparing CSV watts with aegis open vs closed cannot see it
 under this desktop's background drift. So it measures the cause: aegis's own
-CPU time in each view, drawing into a pty. Measured 2026-12-05: **0.03 % of
-one core** in live, today, week and all (RSS 5.5 MB, 0.1–8.5 KB/s to the
-terminal) — PASS against a 1 % limit, i.e. hundredths of a watt.
+CPU time in each view, drawing into a pty, 60 s per view, as % of one core.
+Measured 2026-12-05:
+
+| view | before (old live panel) | after (oscilloscope) |
+|---|---|---|
+| live | 0.03 | 0.08 |
+| live x-y | — | 0.07 |
+| unfocused | — | 0.00 |
+| today | 0.07 | 0.07 |
+| week | 0.05 | 0.05 |
+| all | 0.05 | 0.03 |
+
+PASS against the 1 % limit (RSS 5.5–5.9 MB, 0.1–8.5 KB/s to the terminal). It
+stays cheap because it redraws only on change — key, resize, focus, new data,
+theme, the age's second, history's 500 ms tick, the 0.6 s sweep — and the
+sweep is capped by `AEGIS_FPS` (default 15, 1–60). An unfocused terminal
+(focus reports, DECSET 1004) gets no animation and no per-second redraws,
+only new data.
 
 ## Rules that bind every contributor
 

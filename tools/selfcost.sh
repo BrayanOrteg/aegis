@@ -8,7 +8,7 @@
 # (12.5 W between chunks) is thousands of times larger than the effect, so that
 # comparison cannot resolve it. This measures the cause directly: the CPU time
 # aegis spends (utime+stime from /proc) while it draws into a pty that consumes
-# every frame, in each view. Deterministic, ~1.5 min, no quiet box needed.
+# every frame, in each view. Deterministic, ~3.5 min, no quiet box needed.
 #
 # Criterion: < 1 % of one core in every view. A fully busy core on this CPU is
 # ~10-15 W, so 1 % bounds the effect near 0.15 W, an order below the plan's 2 W.
@@ -51,7 +51,8 @@ def arm(key):
 
 worst = 0.0
 print(f"{'view':<10}{'core %':>8}{'term B/s':>10}{'RSS MB':>8}")
-for name, key in (('live', b''), ('today', b't'), ('week', b'w'), ('all', b'a')):
+# `x` = the scope's X-Y mode; ESC [ O = the terminal reporting lost focus.
+for name, key in (('live', b''), ('live x-y', b'x'), ('unfocused', b'\x1b[O'), ('today', b't'), ('week', b'w'), ('all', b'a')):
     pct, bps, rss = arm(key)
     worst = max(worst, pct)
     print(f"{name:<10}{pct:>8.2f}{bps:>10.0f}{rss:>8.1f}")

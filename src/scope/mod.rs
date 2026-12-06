@@ -4,6 +4,9 @@
 //! Copyright (c) 2026 ASCII Magic (ascii-magic.com), MIT License — see
 //! `vendor/phosphor-scope/LICENSE` and `NOTICE`.
 
+pub mod blit;
 pub mod grid;
 pub mod original;
+pub mod palette;
 pub mod tube;
+pub mod view;

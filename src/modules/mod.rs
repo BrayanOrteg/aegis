@@ -22,14 +22,14 @@ pub fn screen(theme: &Theme) -> Style {
 
 /// The one refusal screen. It lives here (not in a module) because the minimum
 /// size is a property of the terminal, not of whichever screen is showing.
-pub fn refuse(f: &mut Frame, area: Rect, theme: &Theme) {
+pub fn refuse(f: &mut Frame, area: Rect, theme: &Theme, (min_w, min_h): (u16, u16)) {
     let roles = theme.roles();
     let style = |r: Role| Style::default().fg(roles.get(r));
     f.render_widget(Block::default().style(screen(theme)), area);
     let text = Text::from(vec![
         Line::from(Span::styled(
             format!(
-                "aegis needs at least 60×16 (now {}×{})",
+                "aegis needs at least {min_w}×{min_h} (now {}×{})",
                 area.width, area.height
             ),
             style(Role::Critical),

@@ -16,6 +16,11 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph, Widget};
 
+/// Smallest terminal the history view draws in (the bars and their labels
+/// need it; the live scope goes down to 40×10).
+pub const MIN_W: u16 = 60;
+pub const MIN_H: u16 = 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resolution {
     Hour,

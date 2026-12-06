@@ -1,0 +1,16 @@
+---
+source: tests/render.rs
+expression: text
+---
+┏━ aegis · fixed ━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ TOTAL 187 W  ● 3 s ago                   ┃
+┃ CPU 132 W   GPU 55 W                     ┃
+┃                                       ⠐⠁ ┃
+┃                                          ┃
+┃ avg 180 W · peak 187 W                   ┃
+┃ today —                                  ┃
+┃                                          ┃
+┃                                          ┃
+┃                                          ┃
+┃                                          ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛

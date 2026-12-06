@@ -46,6 +46,8 @@ pub struct Tube {
 /// past the face (its 34 rows hold `RY = 14.5`, its 68 columns `RX = 29`).
 const ROW_MARGIN: f64 = 2.5;
 const COL_MARGIN: f64 = 5.0;
+/// The bezel's outer edge, in radii.
+const BEZEL_OUT: f64 = 1.14;
 
 impl Tube {
     pub const ORIGINAL: Tube = Tube {
@@ -63,7 +65,13 @@ impl Tube {
     /// cell width in pixels (2.0 for most fonts). `None` when nothing
     /// readable fits.
     pub fn fit(x0: i64, y0: i64, w: i64, h: i64, aspect: f64) -> Option<Tube> {
-        let ry = (h as f64 / 2.0 - ROW_MARGIN).min((w as f64 / 2.0 - COL_MARGIN) / aspect);
+        // The original's margins, but never so thin that the bezel's outer
+        // ring (1.14 radii) leaves the region: that bound only bites on tall
+        // or wide regions, and gives the original's own numbers back at 68×34.
+        let (hw, hh) = (w as f64 / 2.0, h as f64 / 2.0);
+        let ry = (hh - ROW_MARGIN)
+            .min(hh / BEZEL_OUT)
+            .min((hw - COL_MARGIN).min(hw / BEZEL_OUT) / aspect);
         (ry >= 3.0).then(|| Tube {
             cx: x0 as f64 + w as f64 / 2.0,
             cy: y0 as f64 + h as f64 / 2.0 - 0.5,
@@ -138,8 +146,9 @@ impl Tube {
 }
 
 /// The instrument's body over the whole grid: texture, a lit top edge and a
-/// shadowed bottom edge.
-pub fn cabinet(g: &mut Grid) {
+/// shadowed bottom edge. `body` is the original's `8`, or the live screen's
+/// own body key.
+pub fn cabinet(g: &mut Grid, body: Key) {
     for y in 0..g.h as i64 {
         for x in 0..g.w as i64 {
             let c = if (x * 7 + y * 3) % 23 == 0 {
@@ -147,7 +156,7 @@ pub fn cabinet(g: &mut Grid) {
             } else {
                 '█'
             };
-            g.set(x, y, c, Some(key::CABINET));
+            g.set(x, y, c, Some(body));
         }
     }
     let bottom = g.h as i64 - 1;

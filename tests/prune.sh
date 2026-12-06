@@ -2,7 +2,7 @@
 # Integration test for the R4 pruner (file #17). Sources prune() from the
 # real power-meter script — no daemon, no root, no network.
 set -u
-pm=${1:-$HOME/.local/bin/power-meter}
+pm=${1:-$(dirname "$0")/../meter/power-meter}
 bash -n "$pm" || { echo "FAIL: power-meter no parsea"; exit 1; }
 # shellcheck disable=SC1090
 source "$pm"

@@ -1,9 +1,9 @@
-.PHONY: build check install uninstall
+.PHONY: build check install uninstall install-meter meter-status privacy selfcost
 
 build:
 	cargo build --release
 
-check: test-prune test-prune-days3
+check: privacy test-prune test-prune-days3 test-oracle
 	cargo fmt --check
 	cargo clippy -- -D warnings
 	cargo test
@@ -35,3 +35,27 @@ test-prune:
 
 test-prune-days3:
 	bash tests/prune_days3.sh
+
+test-oracle:
+	cargo build -q
+	bash tests/oracle.sh
+
+# No personal paths in tests or code (README "Privacy gate").
+privacy:
+	@! grep -rn '/home/brayan' tests/ src/ || { echo "FAIL: personal path in tests/ or src/"; exit 1; }
+
+# Self-cost of the TUI (installed binary), ~2 min.
+selfcost:
+	bash tools/selfcost.sh
+
+# meter/power-meter is the source of truth for the root sampler. It runs as
+# root from /usr/local/bin, so deploying it needs sudo.
+install-meter:
+	sudo install -m 755 meter/power-meter /usr/local/bin/power-meter
+	sudo install -m 644 meter/power-meter.service /etc/systemd/system/power-meter.service
+	sudo systemctl daemon-reload
+	sudo systemctl restart power-meter
+
+# Does the deployed sampler match the repo?
+meter-status:
+	@cmp -s meter/power-meter /usr/local/bin/power-meter && echo "power-meter: deployed == repo" || echo "power-meter: DRIFT, run make install-meter"

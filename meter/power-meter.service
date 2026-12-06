@@ -1,0 +1,10 @@
+[Unit]
+Description=Registro de consumo energetico CPU/GPU (power-meter)
+
+[Service]
+ExecStart=/usr/local/bin/power-meter log
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -6,7 +6,7 @@
 # NOW_OVERRIDE, so a 3-day-old CSV plus a 3-day-stale watermark is exactly the
 # state the machine would be in. The real CSV is never touched (mktemp copy).
 set -u
-pm=${1:-$HOME/.local/bin/power-meter}
+pm=${1:-$(dirname "$0")/../meter/power-meter}
 bash -n "$pm" || { echo "FAIL: power-meter does not parse"; exit 1; }
 # shellcheck disable=SC1090
 source "$pm"

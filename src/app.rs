@@ -12,8 +12,9 @@ use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
 use crate::screen::{Clicks, Nav, Range, Screen};
 use crate::tariff::{Price, Tariff};
-use crate::theme::{Theme, dms};
+use crate::theme::{Mode, Theme, dms};
 use crate::ui::wave::Bands;
+use crate::view::{self, View};
 use crate::visibility::Seen;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -21,12 +22,16 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::widgets::Block;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How often the theme file is checked.
 pub const TICK: Duration = Duration::from_millis(500);
+
+/// The first frame waits this long for the worker's first read (normally a
+/// few milliseconds), so the window opens with its numbers.
+const FIRST_FRAME: Duration = Duration::from_millis(300);
 
 /// `$AEGIS_FPS` (1–60) fixes the panel's frame rate; unset, the rate adapts
 /// (see `Pacer`).
@@ -122,7 +127,15 @@ pub enum ModuleEvent {
     HistoryUnavailable,
 }
 
-pub fn run(csv_path: PathBuf, data_dir: PathBuf, tariff: Tariff, bands: Bands) -> io::Result<()> {
+/// `resume`: the file that keeps the view of the floating window while it is
+/// hidden (see `view`).
+pub fn run(
+    csv_path: PathBuf,
+    data_dir: PathBuf,
+    tariff: Tariff,
+    bands: Bands,
+    resume: Option<PathBuf>,
+) -> io::Result<()> {
     let (tx, rx) = channel::<ModuleEvent>();
     let (kick_tx, kick_rx) = channel::<()>();
     let store = Store { dir: data_dir };
@@ -132,9 +145,20 @@ pub fn run(csv_path: PathBuf, data_dir: PathBuf, tariff: Tariff, bands: Bands) -
     theme.start_fixed();
     let mut terminal = ratatui::init();
     let mouse = MouseGuard::on()?;
-    let res = event_loop(&mut terminal, &mut theme, &tariff, bands, rx, kick_tx);
+    let res = event_loop(
+        &mut terminal,
+        &mut theme,
+        &tariff,
+        bands,
+        resume.as_deref(),
+        rx,
+        kick_tx,
+    );
     drop(mouse); // before restore, so the disable lands on the alt screen
     ratatui::restore();
+    if let (Ok(()), Some(file)) = (&res, &resume) {
+        let _ = std::fs::remove_file(file); // quit, not hidden: start over
+    }
     res
 }
 
@@ -173,6 +197,7 @@ fn event_loop(
     theme: &mut Theme,
     tariff: &Tariff,
     bands: Bands,
+    resume: Option<&Path>,
     rx: Receiver<ModuleEvent>,
     kick: Sender<()>,
 ) -> io::Result<()> {
@@ -186,6 +211,34 @@ fn event_loop(
     let mut nav = Nav::new(Screen::Live);
     let mut price = Price::default();
     let mut pacer = Pacer::new(fps_env());
+
+    let mut since = unix_now();
+    let mut saved = resume.and_then(view::load);
+    if let Some(v) = saved.clone() {
+        nav = v.nav;
+        calendar.open(v.span, v.day);
+        calendar.money = v.money;
+        chart.resume(v.scope, v.chart_day, v.cursor);
+        chart.money = v.money;
+        price = v.price;
+        if v.dynamic {
+            theme.toggle();
+        }
+        since = v.since.min(since);
+    }
+    let before = (unix_now() - since).max(0.0);
+    live.animate(before);
+    calendar.animate(before);
+
+    let deadline = Instant::now() + FIRST_FRAME;
+    while let Ok(ev) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        // The history is the last thing the worker's first round sends.
+        let last = is_history(&ev);
+        feed(ev, &mut live, &mut calendar, &mut chart, nav.current());
+        if last {
+            break;
+        }
+    }
 
     let cat_frame = Duration::from_secs(1) / crate::ui::cat::FPS;
     let chart_frame = Duration::from_secs(1) / chart::FPS;
@@ -216,6 +269,7 @@ fn event_loop(
         let shown = focused || visible.get() == Seen::Visible;
         let frame = frame_gap!(screen, shown);
         let timeout = match frame {
+            _ if dirty => Duration::ZERO, // a draw is due: the first one, or after Esc
             Some(f) => f.saturating_sub(last_frame.elapsed()),
             None => Duration::from_secs(1), // only to drain the worker
         };
@@ -332,22 +386,13 @@ fn event_loop(
             dirty |= theme.refresh();
         }
         while let Ok(ev) = rx.try_recv() {
-            // The fold's output feeds every screen: calendar and chart draw it, and the
-            // live screen needs today's running total.
-            if matches!(
-                ev,
-                ModuleEvent::Buckets(_) | ModuleEvent::HistoryUnavailable
-            ) {
-                dirty |= chart.apply(ev.clone()) && screen == Screen::Chart;
-                dirty |= calendar.apply(ev.clone()) && screen == Screen::Calendar;
-            }
-            dirty |= live.apply(ev);
+            dirty |= feed(ev, &mut live, &mut calendar, &mut chart, screen);
         }
         // Only what someone can see moves.
         let frame = frame_gap!(screen, shown);
         if frame.is_some_and(|f| last_frame.elapsed() >= f) {
             last_frame = Instant::now();
-            let t = clock.elapsed().as_secs_f64();
+            let t = before + clock.elapsed().as_secs_f64();
             match screen {
                 Screen::Live => live.animate(t),
                 Screen::Calendar => calendar.animate(t),
@@ -396,7 +441,60 @@ fn event_loop(
         if screen == Screen::Live {
             pacer.record(started.elapsed());
         }
+
+        if let Some(file) = resume {
+            let today = now.with_timezone(&tz).date_naive();
+            let view = View {
+                nav: nav.clone(),
+                span: calendar.span(),
+                day: calendar.anchor(today),
+                scope: chart.scope(),
+                chart_day: chart.anchor(today),
+                cursor: chart.cursor(),
+                money: if screen == Screen::Chart {
+                    chart.money
+                } else {
+                    calendar.money
+                },
+                price,
+                dynamic: theme.mode() == Mode::Dynamic,
+                since,
+            };
+            if saved.as_ref() != Some(&view) {
+                view::save(file, &view);
+                saved = Some(view);
+            }
+        }
     }
+}
+
+fn unix_now() -> f64 {
+    SystemClock.now().timestamp_millis() as f64 / 1000.0
+}
+
+fn is_history(ev: &ModuleEvent) -> bool {
+    matches!(
+        ev,
+        ModuleEvent::Buckets(_) | ModuleEvent::HistoryUnavailable
+    )
+}
+
+/// Hand an event to the screens that use it; true when `screen` changed. The
+/// fold's output feeds every screen: calendar and chart draw it, and the live
+/// screen needs today's running total.
+fn feed(
+    ev: ModuleEvent,
+    live: &mut Live,
+    calendar: &mut Calendar,
+    chart: &mut Chart,
+    screen: Screen,
+) -> bool {
+    let mut dirty = false;
+    if is_history(&ev) {
+        dirty |= chart.apply(ev.clone()) && screen == Screen::Chart;
+        dirty |= calendar.apply(ev.clone()) && screen == Screen::Calendar;
+    }
+    dirty | live.apply(ev)
 }
 
 /// One thread, one job: keep the UI's snapshots fresh.
@@ -408,7 +506,9 @@ fn worker(csv_path: PathBuf, store: Store, tx: Sender<ModuleEvent>, kick: Receiv
     let mut backfill = true;
     let mut hourly_mtime: Option<SystemTime> = None;
     loop {
-        let _ = kick.recv_timeout(Duration::from_secs(1));
+        if !first {
+            let _ = kick.recv_timeout(Duration::from_secs(1));
+        }
         let mut ev = read_once(&csv_path);
         if first {
             if matches!(&ev, ModuleEvent::Samples(s) if s.is_empty()) {

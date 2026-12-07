@@ -91,11 +91,16 @@ fn main() {
             print!("{}", Theme::load(dms::default_path()).dump());
         }
         _ => {
+            // The floating window's own aegis: back to where it was hidden.
+            let resume = (arg.as_deref() == Some("--resume"))
+                .then(aegis::view::path)
+                .flatten();
             if let Err(e) = app::run(
                 csv_path(),
                 data_dir(),
                 Tariff::load(&tariff_path()),
                 Bands::load(&panel_path()),
+                resume,
             ) {
                 eprintln!("aegis: {e}"); // the terminal is already restored
                 std::process::exit(1);

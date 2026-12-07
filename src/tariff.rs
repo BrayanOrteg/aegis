@@ -26,7 +26,7 @@
 use std::path::Path;
 
 /// Which of the two contract rates is on screen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Price {
     /// What the subsidized tranche costs: the average-cost reading.
     Subsistence,

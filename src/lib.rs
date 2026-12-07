@@ -6,4 +6,5 @@ pub mod tariff;
 pub mod theme;
 pub mod toggle;
 pub mod ui;
+pub mod view;
 pub mod visibility;

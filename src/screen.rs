@@ -2,6 +2,7 @@
 //! `app`, one R7 struct, one key (README).
 
 use ratatui::crossterm::event::KeyCode;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Range {
@@ -24,7 +25,7 @@ impl Range {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Screen {
     Live,
     /// The month grid (`t w m`, or a click on the panel's Hoy/Semana/Mes).
@@ -36,7 +37,7 @@ pub enum Screen {
 
 /// Where the user is, as a path from the root: panel → calendar → chart.
 /// `Esc`/`Backspace` climb one level; only `q` quits. Never empty.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nav {
     stack: Vec<Screen>,
 }
@@ -44,6 +45,11 @@ pub struct Nav {
 impl Nav {
     pub fn new(root: Screen) -> Nav {
         Nav { stack: vec![root] }
+    }
+
+    /// A path read from a file can be anything; ours starts at the panel.
+    pub fn is_valid(&self) -> bool {
+        self.stack.first() == Some(&Screen::Live)
     }
 
     pub fn current(&self) -> Screen {

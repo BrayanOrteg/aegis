@@ -111,8 +111,9 @@ draws only for new data.
 
 `aegis --toggle` shows and hides aegis under niri: it closes the window when it
 is on the focused workspace, brings it over when it is on another one, and
-opens it when there is none. niri cannot minimize, so hiding is closing; it
-comes back on the panel.
+opens it when there is none. niri cannot minimize, so hiding is closing, but it
+comes back where it was: same screen, range, colours and animation
+(`src/view.rs`). `q` quits for real, and the next time it starts on the panel.
 
 It opens in foot, which draws its own title bar and borders: drag the bar to
 move it, any side or corner to resize it. `make install` copies
@@ -126,8 +127,9 @@ In `~/.config/niri/config.kdl`:
 window-rule {
     match app-id="^aegis$"
     open-floating true
-    default-column-width { proportion 0.7; }
-    default-window-height { proportion 0.75; }
+    // Empty: aegis opens at its own size instead of being resized.
+    default-column-width {}
+    default-window-height {}
 }
 binds {
     Mod+P repeat=false { spawn "/path/to/aegis" "--toggle"; }

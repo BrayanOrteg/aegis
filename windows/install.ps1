@@ -1,4 +1,5 @@
-# Builds and installs aegis for the current user. No administrator rights.
+# Installs aegis for the current user. No administrator rights. In the release
+# download it uses the programs next to it; in the repository it builds them.
 #   powershell -ExecutionPolicy Bypass -File windows\install.ps1
 #   powershell -ExecutionPolicy Bypass -File windows\install.ps1 -Uninstall
 param([switch]$Uninstall)
@@ -29,21 +30,32 @@ if ($Uninstall) {
     exit 0
 }
 
-$repo = Split-Path $PSScriptRoot
-Push-Location $repo
-try { cargo build --release } finally { Pop-Location }
-if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+if (Test-Path (Join-Path $PSScriptRoot 'aegis.exe')) {
+    $from = $PSScriptRoot
+    $example = Join-Path $PSScriptRoot 'tariff.example'
+} else {
+    $repo = Split-Path $PSScriptRoot
+    Push-Location $repo
+    try { cargo build --release } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+    $from = Join-Path $repo 'target\release'
+    $example = Join-Path $repo 'config\tariff.example'
+}
 
 Stop-Meter
 New-Item -ItemType Directory -Force $bin, $config | Out-Null
-Copy-Item "$repo\target\release\aegis.exe", "$repo\target\release\power-meter.exe" $bin
+foreach ($f in 'aegis.exe', 'power-meter.exe') {
+    Copy-Item (Join-Path $from $f) $bin
+    # Downloaded files are marked, and Windows would ask at every logon.
+    Unblock-File (Join-Path $bin $f)
+}
 
 # Never overwrite a real tariff: it is the user's contract, not a default.
 $tariff = Join-Path $config 'tariff'
 if (Test-Path $tariff) {
     "tariff kept: $tariff"
 } else {
-    Copy-Item "$repo\config\tariff.example" $tariff
+    Copy-Item $example $tariff
     "tariff installed (example rate - edit it): $tariff"
 }
 

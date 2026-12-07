@@ -162,12 +162,18 @@ neither administrator rights nor extra drivers (`src/sensors/`):
 `aegis --sensors` prints what it found and how it reads it. If yours is not in
 the last column, or something is missing, open an issue with that output.
 
+### Install
+
+Download the `.zip` from Releases, extract it, and in its folder run:
+
 ```
-powershell -ExecutionPolicy Bypass -File windows\install.ps1
-powershell -ExecutionPolicy Bypass -File windows\install.ps1 -Uninstall
+powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-It builds, copies both programs to `%LOCALAPPDATA%\Programs\aegis`, starts the
+From the repository, the same script builds it first: `windows\install.ps1`.
+Run it again to update; `-Uninstall` removes it and keeps the history.
+
+It copies both programs to `%LOCALAPPDATA%\Programs\aegis`, starts the
 sampler now and at every logon (`HKCU\...\Run`), and adds aegis to the Start
 menu. The tariff and `panel` go in `%APPDATA%\aegis`; the CSV and the history,
 in `%LOCALAPPDATA%\aegis`.
@@ -182,7 +188,12 @@ rustup default stable-x86_64-pc-windows-gnullvm
 - It needs Windows 10 2004 or later.
 - It samples only while you are logged on.
 - `--toggle` is niri-only, and aegis animates only with focus.
+- `windows\package.ps1` makes the release `.zip`.
 - `cargo test` runs here; `make` and the bash tests are for Linux.
+
+## License
+
+MIT (`LICENSE`).
 
 ## Credits
 

@@ -8,9 +8,10 @@
 
 #[cfg(windows)]
 fn main() -> std::io::Result<()> {
-    use aegis::data::clock::{Clock, SystemClock};
+    use aegis::data::clock::{Clock, SystemClock, local_tz};
     use aegis::data::{ingest, store::Store};
     use aegis::{meter, paths, sensors::Sensors};
+    use chrono::Offset;
     use std::os::windows::fs::OpenOptionsExt;
     use std::time::{Duration, Instant};
 
@@ -34,6 +35,16 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     };
     meter::prepare(&csv)?;
+    // Sharing the PC with Linux puts Windows' clock ahead by the UTC offset,
+    // and only west of Greenwich. No other jump is taken for that one.
+    let start = SystemClock.now();
+    let offset = start.with_timezone(&local_tz()).offset().fix();
+    let dual_boot = -i64::from(offset.local_minus_utc());
+    if dual_boot > 0 {
+        // left by an earlier run
+        let _ = meter::rewind(&csv, &store, start.timestamp(), dual_boot);
+    }
+    let mut clock = (start.timestamp(), Instant::now());
 
     let mut sensors = Sensors::default();
     sensors.read(); // the CPU's watts need an earlier reading
@@ -47,6 +58,13 @@ fn main() -> std::io::Result<()> {
         next = (next + EVERY).max(Instant::now() + EVERY / 2);
 
         let now = SystemClock.now().timestamp();
+        // Windows corrected its clock.
+        let ahead = clock.0 + clock.1.elapsed().as_secs() as i64 - now;
+        if dual_boot > 0 && (ahead - dual_boot).abs() < 600 {
+            let _ = meter::rewind(&csv, &store, now, ahead);
+            (folded, pruned) = (now, now);
+        }
+        clock = (now, Instant::now());
         // A failed write costs one sample; the next one tries again.
         let _ = meter::append(&csv, now, &sensors.read());
         if (now - folded).abs() >= FOLD_S {

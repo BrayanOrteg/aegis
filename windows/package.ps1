@@ -17,11 +17,12 @@ if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 
 if (Test-Path $out) { Remove-Item $out -Recurse }
 New-Item -ItemType Directory $out | Out-Null
-Copy-Item target\package\release\aegis.exe, target\package\release\power-meter.exe, `
+Copy-Item target\package\release\aegis.exe, target\package\release\aegis-app.exe, target\package\release\power-meter.exe, `
     windows\install.ps1, config\tariff.example, LICENSE $out
 
 # The licenses of everything compiled in.
 $text = @('ascii-magic-art', (Get-Content vendor\ascii-magic\LICENSE -Raw), (Get-Content vendor\ascii-magic\NOTICE -Raw))
+$text += "`n==== JetBrains Mono (OFL-1.1)", (Get-Content assets\font\OFL.txt -Raw -Encoding UTF8)
 $crates = cargo tree --locked -e normal --prefix none -f '{p}|{l}' |
     ForEach-Object { $_ -replace ' \(.*\)\|', '|' -replace ' \(\*\)$', '' } |
     Where-Object { $_ -notmatch '^aegis ' } | Sort-Object -Unique

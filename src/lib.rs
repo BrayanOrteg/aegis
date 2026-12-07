@@ -12,3 +12,5 @@ pub mod theme;
 pub mod toggle;
 pub mod ui;
 pub mod visibility;
+#[cfg(windows)]
+pub mod win;

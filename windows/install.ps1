@@ -12,8 +12,11 @@ $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\aegis.lnk'
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $meter = Join-Path $bin 'power-meter.exe'
 
-function Stop-Meter {
-    $old = @(Get-Process power-meter -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $meter })
+$app = Join-Path $bin 'aegis-app.exe'
+
+function Stop-Aegis {
+    $old = @(Get-Process power-meter, aegis-app -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -in $meter, $app })
     if ($old) {
         $old | Stop-Process -Force
         $old | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
@@ -21,9 +24,9 @@ function Stop-Meter {
 }
 
 if ($Uninstall) {
-    Stop-Meter
-    Remove-ItemProperty $run -Name 'aegis power-meter' -ErrorAction SilentlyContinue
-    foreach ($f in $link, $meter, (Join-Path $bin 'aegis.exe')) {
+    Stop-Aegis
+    Remove-ItemProperty $run -Name 'aegis power-meter', 'aegis' -ErrorAction SilentlyContinue
+    foreach ($f in $link, $meter, $app, (Join-Path $bin 'aegis.exe')) {
         if (Test-Path $f) { Remove-Item $f }
     }
     "Uninstalled. Kept: $config (tariff) and $data (deleting it removes all history)."
@@ -42,9 +45,9 @@ if (Test-Path (Join-Path $PSScriptRoot 'aegis.exe')) {
     $example = Join-Path $repo 'config\tariff.example'
 }
 
-Stop-Meter
+Stop-Aegis
 New-Item -ItemType Directory -Force $bin, $config | Out-Null
-foreach ($f in 'aegis.exe', 'power-meter.exe') {
+foreach ($f in 'aegis.exe', 'aegis-app.exe', 'power-meter.exe') {
     Copy-Item (Join-Path $from $f) $bin
     # Downloaded files are marked, and Windows would ask at every logon.
     Unblock-File (Join-Path $bin $f)
@@ -59,19 +62,14 @@ if (Test-Path $tariff) {
     "tariff installed (example rate - edit it): $tariff"
 }
 
-# The sampler starts with the session.
+# The sampler and the icon by the clock start with the session.
 Set-ItemProperty $run -Name 'aegis power-meter' -Value "`"$meter`""
+Set-ItemProperty $run -Name 'aegis' -Value "`"$app`" --tray"
 Start-Process $meter
+Start-Process $app -ArgumentList '--tray'
 
-# In Windows Terminal when it is there: the old console lacks some glyphs.
-$exe = Join-Path $bin 'aegis.exe'
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-$wt = Get-Command wt.exe -ErrorAction SilentlyContinue
-if ($wt) {
-    $s.TargetPath = $wt.Source
-    $s.Arguments = "-w new --size 110,34 --title aegis `"$exe`""
-} else {
-    $s.TargetPath = $exe
-}
+$s.TargetPath = $app
+$s.Arguments = '' # older versions opened Windows Terminal here
 $s.Save()
-"Installed. Open 'aegis' from the Start menu."
+"Installed. Open 'aegis' from the Start menu, with Ctrl+Alt+P, or from its icon by the clock."

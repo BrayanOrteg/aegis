@@ -119,6 +119,27 @@ pub fn draw(buf: &mut Buffer, area: Rect, d: &PanelData, roles: Roles) -> Hits {
     hits
 }
 
+/// The total, its parts, and the wave: no box, for a small window.
+pub fn draw_mini(buf: &mut Buffer, area: Rect, d: &PanelData, roles: Roles) {
+    let mut p = Painter {
+        c: Canvas::new(buf, area),
+        roles,
+        origin: (area.x, area.y),
+    };
+    let (w, h) = (p.c.width(), p.c.height());
+    let live = matches!(d.feed, Feed::Live(a) if a < STALE_S);
+    let total = d.total.filter(|_| live);
+    let role = total.map_or(Role::Dim, |t| d.bands.band(t).role());
+    p.text(0, 0, "●", role);
+    p.text_b(2, 0, &watts(total), role);
+    let part = |w: Option<f64>| w.map_or("—".into(), |w| format!("{w:.0}"));
+    let parts = format!("cpu {} · gpu {}", part(d.cpu), part(d.gpu));
+    if live {
+        p.text(w - parts.chars().count() as i32, 0, &parts, Role::Dim);
+    }
+    p.wave(0, 1, w, h - 1, d);
+}
+
 struct Painter<'a> {
     c: Canvas<'a>,
     roles: Roles,

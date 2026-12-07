@@ -136,6 +136,95 @@ binds {
 }
 ```
 
+## Windows
+
+Same screens, same files, same fold; only the sampler changes. `power-meter.exe`
+(`src/bin/power-meter.rs`) runs in the background without a window, and does
+the work of `meter/power-meter`, its service and the fold's timer. It needs
+neither administrator rights nor extra drivers (`src/sensors/`):
+
+| | read through | tried on real hardware |
+|---|---|---|
+| CPU, AMD or Intel | RAPL package energy, from Windows' `Energy Meter` counter | Ryzen 7 5700X |
+| AMD GPU | ADL, from its driver | RX 9060 XT |
+| NVIDIA GPU | NVML, from its driver | not yet |
+| Intel Arc GPU | Level Zero, from its driver | not yet |
+
+- aegis asks Windows which GPUs there are and reads the discrete ones, added
+  up. If one cannot be read, the GPU and the total read `—`.
+- An integrated GPU is already inside the CPU's figure, so without a discrete
+  one the GPU reads 0 W.
+- A CPU whose energy Windows does not publish reads `—`: some old ones, ARM,
+  and most virtual machines.
+- On a laptop, reading a discrete GPU every 5 s may keep it from powering off,
+  which costs battery.
+- The profile is Windows' power mode, or the power plan when the mode is
+  neutral.
+
+`aegis --sensors` prints what it found and how it reads it. If yours is not in
+the last column, or something is missing, open an issue with that output.
+
+### The window
+
+`aegis-app.exe` (`src/win/`) shows the same screens in a window of its own,
+blurred on Windows 11 22H2 or later and solid before. `aegis.exe` still runs in
+a terminal.
+
+- `Ctrl+Alt+P` shows and hides it from anywhere.
+- The icon by the clock has the watts, in the panel's colors. Click it to show
+  or hide the window; right-click for the menu. Closing the window (or `q`)
+  leaves the icon; "Salir" ends it.
+- The first of the title bar's buttons is the mini mode: the watts and the
+  wave, always on top. Drag it anywhere; double-click to go back. It shows over
+  borderless games, not over exclusive full screen.
+- It remembers its size and place.
+
+To change the key or the background, create `%APPDATA%\aegis\window` and
+restart it:
+
+```
+hotkey = ctrl+alt+p
+opacity = 80
+```
+
+`hotkey = none` turns it off. The font is JetBrains Mono, bundled
+(`assets/font/OFL.txt`).
+
+### Install
+
+Download the `.zip` from Releases, extract it, and in its folder run:
+
+```
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+From the repository, the same script builds it first: `windows\install.ps1`.
+Run it again to update; `-Uninstall` removes it and keeps the history.
+
+It copies the programs to `%LOCALAPPDATA%\Programs\aegis`, starts the sampler
+and the icon by the clock now and at every logon (`HKCU\...\Run`), and adds aegis to the Start
+menu. The tariff and `panel` go in `%APPDATA%\aegis`; the CSV and the history,
+in `%LOCALAPPDATA%\aegis`.
+
+Building needs Rust and a linker. Without Visual Studio:
+
+```
+winget install MartinStorsjo.LLVM-MinGW.UCRT
+rustup default stable-x86_64-pc-windows-gnullvm
+```
+
+- It needs Windows 10 2004 or later.
+- It samples only while you are logged on.
+- If the PC also boots Linux, Windows may start hours ahead until it syncs. The
+  sampler moves what it recorded meanwhile to its real time.
+- `--toggle` is niri-only, and in a terminal aegis animates only with focus.
+- `windows\package.ps1` makes the release `.zip`.
+- `cargo test` runs here; `make` and the bash tests are for Linux.
+
+## License
+
+MIT (`LICENSE`).
+
 ## Credits
 
 The three screens are adapted from ascii-magic-art (MIT, © 2026 ASCII Magic):

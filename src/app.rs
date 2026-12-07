@@ -13,16 +13,17 @@ use crate::modules::energy::live::{self, Live};
 use crate::screen::{Clicks, Nav, Range, Screen};
 use crate::tariff::{Price, Tariff};
 use crate::theme::{Mode, Theme, dms};
-use crate::ui::wave::Bands;
+use crate::ui::wave::{Band, Bands};
 use crate::view::{self, View};
-use crate::visibility::Seen;
+use crate::visibility::{Seen, Visibility};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use ratatui::DefaultTerminal;
+use ratatui::Terminal;
+use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::widgets::Block;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -127,14 +128,84 @@ pub enum ModuleEvent {
     HistoryUnavailable,
 }
 
-/// `resume`: the file that keeps the view of the floating window while it is
-/// hidden (see `view`).
+/// What the event loop runs in: a terminal, or the window of `win`.
+pub trait Host {
+    /// Waits up to `timeout` for the next event.
+    fn poll(&mut self, timeout: Duration) -> io::Result<Option<Event>>;
+    /// Whether it is on a screen, focus or not.
+    fn seen(&self) -> Seen;
+    /// Showing only the mini panel.
+    fn mini(&self) -> bool {
+        false
+    }
+    /// The file that keeps the view while it is hidden (see `view`).
+    fn view_file(&self) -> Option<PathBuf> {
+        None
+    }
+    /// The current draw; `None` when there is no fresh sample.
+    fn now(&mut self, _now: Option<Now>) {}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Now {
+    pub watts: f64,
+    pub band: Band,
+}
+
+struct Tty {
+    visible: Visibility,
+    view_file: Option<PathBuf>,
+}
+
+impl Host for Tty {
+    fn poll(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
+        Ok(if event::poll(timeout)? {
+            Some(event::read()?)
+        } else {
+            None
+        })
+    }
+
+    fn seen(&self) -> Seen {
+        self.visible.get()
+    }
+
+    fn view_file(&self) -> Option<PathBuf> {
+        self.view_file.clone()
+    }
+}
+
+/// aegis in the terminal it was started from. `resume`: the file that keeps
+/// the view of the floating window while it is hidden (see `view`).
 pub fn run(
     csv_path: PathBuf,
     data_dir: PathBuf,
     tariff: Tariff,
     bands: Bands,
     resume: Option<PathBuf>,
+) -> io::Result<()> {
+    let mut terminal = ratatui::init();
+    let mouse = MouseGuard::on()?;
+    let mut host = Tty {
+        visible: crate::visibility::watch(),
+        view_file: resume,
+    };
+    let res = run_in(&mut terminal, &mut host, csv_path, data_dir, tariff, bands);
+    drop(mouse); // before restore, so the disable lands on the alt screen
+    ratatui::restore();
+    if let (Ok(()), Some(file)) = (&res, &host.view_file) {
+        let _ = std::fs::remove_file(file); // quit, not hidden: start over
+    }
+    res
+}
+
+pub fn run_in<B: Backend<Error = io::Error>>(
+    terminal: &mut Terminal<B>,
+    host: &mut impl Host,
+    csv_path: PathBuf,
+    data_dir: PathBuf,
+    tariff: Tariff,
+    bands: Bands,
 ) -> io::Result<()> {
     let (tx, rx) = channel::<ModuleEvent>();
     let (kick_tx, kick_rx) = channel::<()>();
@@ -143,23 +214,7 @@ pub fn run(
 
     let mut theme = Theme::load(dms::default_path());
     theme.start_fixed();
-    let mut terminal = ratatui::init();
-    let mouse = MouseGuard::on()?;
-    let res = event_loop(
-        &mut terminal,
-        &mut theme,
-        &tariff,
-        bands,
-        resume.as_deref(),
-        rx,
-        kick_tx,
-    );
-    drop(mouse); // before restore, so the disable lands on the alt screen
-    ratatui::restore();
-    if let (Ok(()), Some(file)) = (&res, &resume) {
-        let _ = std::fs::remove_file(file); // quit, not hidden: start over
-    }
-    res
+    event_loop(terminal, host, &mut theme, &tariff, bands, rx, kick_tx)
 }
 
 /// Click-only mouse capture plus focus reports. `crossterm`'s
@@ -167,11 +222,18 @@ pub fn run(
 /// every pointer move a redraw. Focus reports (1004) let the app stop drawing
 /// while its window is in the background; a terminal without them simply
 /// never reports a loss of focus.
+///
+/// Windows delivers both as console events, not escape codes: focus always,
+/// the mouse through crossterm. Motion comes along, and the event loop ignores
+/// it without drawing.
 struct MouseGuard;
 
 impl MouseGuard {
     fn on() -> io::Result<MouseGuard> {
         let mut out = io::stdout();
+        #[cfg(windows)]
+        ratatui::crossterm::execute!(out, event::EnableMouseCapture)?;
+        #[cfg(not(windows))]
         out.write_all(b"\x1b[?1000h\x1b[?1006h\x1b[?1004h")?;
         out.flush()?;
         Ok(MouseGuard)
@@ -181,6 +243,9 @@ impl MouseGuard {
 impl Drop for MouseGuard {
     fn drop(&mut self) {
         let mut out = io::stdout();
+        #[cfg(windows)]
+        let _ = ratatui::crossterm::execute!(out, event::DisableMouseCapture);
+        #[cfg(not(windows))]
         let _ = out.write_all(b"\x1b[?1004l\x1b[?1000l\x1b[?1006l");
         let _ = out.flush();
     }
@@ -192,12 +257,12 @@ impl Drop for MouseGuard {
 /// focused, or (under niri) on a workspace some monitor shows, focus or not
 /// (`visibility`). Out of sight nothing animates and it draws only for new
 /// data.
-fn event_loop(
-    terminal: &mut DefaultTerminal,
+fn event_loop<B: Backend<Error = io::Error>>(
+    terminal: &mut Terminal<B>,
+    host: &mut impl Host,
     theme: &mut Theme,
     tariff: &Tariff,
     bands: Bands,
-    resume: Option<&Path>,
     rx: Receiver<ModuleEvent>,
     kick: Sender<()>,
 ) -> io::Result<()> {
@@ -213,7 +278,8 @@ fn event_loop(
     let mut pacer = Pacer::new(fps_env());
 
     let mut since = unix_now();
-    let mut saved = resume.and_then(view::load);
+    let resume = host.view_file();
+    let mut saved = resume.as_deref().and_then(view::load);
     if let Some(v) = saved.clone() {
         nav = v.nav;
         calendar.open(v.span, v.day);
@@ -245,17 +311,17 @@ fn event_loop(
 
     let mut dirty = true;
     let mut focused = true;
-    let visible = crate::visibility::watch();
     let clock = Instant::now();
     let mut last_frame = Instant::now() - Duration::from_secs(1);
     let mut last_theme = Instant::now();
     let mut drawn_second = 0i64;
 
     // Time between frames of whatever moves on a screen, if anything does.
+    // The mini panel stays up during games, so it only draws new data.
     macro_rules! frame_gap {
         ($screen:expr, $shown:expr) => {
             match $screen {
-                _ if !$shown => None,
+                _ if !$shown || host.mini() => None,
                 Screen::Live => Some(pacer.interval()),
                 Screen::Calendar => calendar.animated().then_some(cat_frame),
                 Screen::Chart => chart.animated().then_some(chart_frame),
@@ -266,19 +332,19 @@ fn event_loop(
     loop {
         let screen = nav.current();
         // Animate while someone can see it: focused, or on a shown workspace.
-        let shown = focused || visible.get() == Seen::Visible;
+        let shown = focused || host.seen() == Seen::Visible;
         let frame = frame_gap!(screen, shown);
         let timeout = match frame {
             _ if dirty => Duration::ZERO, // a draw is due: the first one, or after Esc
             Some(f) => f.saturating_sub(last_frame.elapsed()),
             None => Duration::from_secs(1), // only to drain the worker
         };
-        if event::poll(timeout)? {
+        if let Some(event) = host.poll(timeout)? {
             // Any handled event redraws; an ignored one (a key release) must
             // not cancel a redraw that was already due.
             let mut handled = true;
             let today = SystemClock.now().with_timezone(&tz).date_naive();
-            match event::read()? {
+            match event {
                 Event::Key(k) if k.kind == KeyEventKind::Press => {
                     if k.code == KeyCode::Char('q') {
                         return Ok(());
@@ -364,7 +430,8 @@ fn event_loop(
                         }
                     }
                 }
-                Event::Resize(_, _) => {}
+                // Back to a size it had before, ratatui would keep what it drew.
+                Event::Resize(_, _) => terminal.clear()?,
                 Event::FocusLost => focused = false,
                 Event::FocusGained => focused = true,
                 _ => handled = false,
@@ -379,7 +446,7 @@ fn event_loop(
             }
         }
         let screen = nav.current(); // a key may have moved it
-        let shown = focused || visible.get() == Seen::Visible;
+        let shown = focused || host.seen() == Seen::Visible;
 
         if last_theme.elapsed() >= TICK {
             last_theme = Instant::now();
@@ -388,6 +455,7 @@ fn event_loop(
         while let Ok(ev) = rx.try_recv() {
             dirty |= feed(ev, &mut live, &mut calendar, &mut chart, screen);
         }
+        host.now(live.now(SystemClock.now().timestamp()));
         // Only what someone can see moves.
         let frame = frame_gap!(screen, shown);
         if frame.is_some_and(|f| last_frame.elapsed() >= f) {
@@ -401,7 +469,7 @@ fn event_loop(
             dirty = true;
         }
         let now = SystemClock.now();
-        if shown && screen == Screen::Live && now.timestamp() != drawn_second {
+        if shown && !host.mini() && screen == Screen::Live && now.timestamp() != drawn_second {
             dirty = true;
         }
         if !dirty {
@@ -411,11 +479,13 @@ fn event_loop(
         drawn_second = now.timestamp();
 
         let started = Instant::now();
+        let mini = host.mini();
         terminal.draw(|f| {
             let area = f.area();
             // A terminal-level refusal, so no screen can skip it (the panel
             // has its own smaller layouts).
             let min = match screen {
+                _ if mini => (0, 0),
                 Screen::Live => (live::MIN_W, live::MIN_H),
                 Screen::Calendar => (calendar::MIN_W, calendar::MIN_H),
                 Screen::Chart => (chart::MIN_W, chart::MIN_H),
@@ -433,6 +503,7 @@ fn event_loop(
                 price,
             };
             match screen {
+                _ if mini => live.render_mini(f, area, &ctx),
                 Screen::Live => live.render(f, area, &ctx),
                 Screen::Calendar => calendar.render(f, area, &ctx),
                 Screen::Chart => chart.render(f, area, &ctx),
@@ -442,7 +513,7 @@ fn event_loop(
             pacer.record(started.elapsed());
         }
 
-        if let Some(file) = resume {
+        if let Some(file) = &resume {
             let today = now.with_timezone(&tz).date_naive();
             let view = View {
                 nav: nav.clone(),

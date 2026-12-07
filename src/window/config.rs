@@ -1,5 +1,6 @@
-//! The window's settings (`%APPDATA%\aegis\window`) and where it was left
-//! (`window-app.json`, next to the history).
+//! The window's settings (`window`, next to the tariff) and where it was left
+//! (`window-app.json`, next to the history). On Linux the key is the
+//! compositor's business, so `hotkey` only exists on Windows.
 //!
 //! ```text
 //! hotkey = ctrl+alt+p
@@ -8,6 +9,7 @@
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_F1,
 };
@@ -15,6 +17,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     /// Modifiers, key, and how to write it. `None`: `hotkey = none`.
+    #[cfg(windows)]
     pub hotkey: Option<(u32, u32, String)>,
     /// Of the background, 0–1.
     pub opacity: f32,
@@ -28,13 +31,16 @@ impl Config {
     /// A line that makes no sense keeps the default.
     pub fn parse(text: &str) -> Config {
         let mut c = Config {
+            #[cfg(windows)]
             hotkey: hotkey("ctrl+alt+p"),
             opacity: 0.8,
         };
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
             let v = v.trim().to_lowercase();
             match k.trim() {
+                #[cfg(windows)]
                 "hotkey" if v == "none" => c.hotkey = None,
+                #[cfg(windows)]
                 "hotkey" => c.hotkey = hotkey(&v).or(c.hotkey),
                 "opacity" => {
                     if let Ok(p) = v.trim_end_matches('%').trim().parse::<f32>() {
@@ -49,6 +55,7 @@ impl Config {
 }
 
 /// `ctrl+alt+p`, `win+shift+f9`. At least one modifier.
+#[cfg(windows)]
 fn hotkey(s: &str) -> Option<(u32, u32, String)> {
     let (mut mods, mut key, mut name) = (0, None, Vec::new());
     for part in s.split('+').map(str::trim) {
@@ -135,7 +142,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_and_their_defaults() {
+    fn opacity_in_percent() {
+        assert_eq!(Config::parse("").opacity, 0.8);
+        assert_eq!(Config::parse("opacity = 55%\n").opacity, 0.55);
+        assert_eq!(Config::parse("opacity = 0").opacity, 0.2);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_hotkey_and_its_default() {
         let d = Config::parse("");
         let p = (MOD_CONTROL | MOD_ALT, u32::from(b'P'), "Ctrl+Alt+P".into());
         assert_eq!(d.hotkey, Some(p));
@@ -145,12 +160,10 @@ mod tests {
             c.hotkey,
             Some((MOD_WIN | MOD_SHIFT, f9, "Win+Shift+F9".into()))
         );
-        assert_eq!(c.opacity, 0.55);
         assert_eq!(Config::parse("hotkey = none").hotkey, None);
         for bad in ["p", "ctrl", "ctrl+a+b", "ctrl+ñ", "ctrl+f99", ""] {
             assert_eq!(Config::parse(&format!("hotkey = {bad}")), d, "{bad}");
         }
-        assert_eq!(Config::parse("opacity = 0").opacity, 0.2);
     }
 
     #[test]

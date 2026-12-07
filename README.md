@@ -107,34 +107,56 @@ shows (`src/visibility.rs` listens to niri's event stream). Elsewhere (tmux,
 ssh, other compositors) only with focus. Out of sight nothing moves and it
 draws only for new data.
 
-## Floating window
+## The window
 
-`aegis --toggle` shows and hides aegis under niri: it closes the window when it
-is on the focused workspace, brings it over when it is on another one, and
-opens it when there is none. niri cannot minimize, so hiding is closing, but it
-comes back where it was: same screen, range, colours and animation
-(`src/view.rs`). `q` quits for real, and the next time it starts on the panel.
+`aegis-app` shows the same screens in a window of its own, on Linux (Wayland,
+`src/wayland/`) and on Windows (`src/win/`). `aegis` still runs in a terminal.
 
-It opens in foot, which draws its own title bar and borders: drag the bar to
-move it, any side or corner to resize it. `make install` copies
-`config/foot.ini` to `~/.config/aegis/` when there is none. Its size and
-position are remembered per monitor (`window.json`, next to the history) when
-it is hidden with the key or closed with `q`.
+- The icon by the clock has the watts, in the panel's colors. Click it to show
+  or hide the window; its menu has the mini mode and "Salir", which ends it.
+- Closing the window (or `q`) only hides it: it comes back as it was.
+- The first of the title bar's buttons is the mini mode: the watts and the
+  wave, always on top. Drag it anywhere; double-click to go back.
+- Drag the title bar to move it, any side or corner to resize it. It remembers
+  its size and place.
+- The CPU paints it, only where it changes: aegis must not raise the power it
+  measures.
 
-In `~/.config/niri/config.kdl`:
+`opacity = 80` in a file called `window`, next to the tariff, sets the
+background (20 to 100); restart it to apply. The font is JetBrains Mono,
+bundled (`assets/font/OFL.txt`).
+
+### On Linux
+
+`make install` starts it with the session (`aegis-app.service`). A key of the
+compositor shows and hides it: `aegis-app --toggle`. The blur needs
+`ext-background-effect` (niri 26.04 has it), and without it the background is
+solid. The mini mode needs `wlr-layer-shell`.
+
+Under niri, pressing the key when the window is on another workspace brings it
+over, and its place is remembered per monitor. In `~/.config/niri/config.kdl`:
 
 ```
 window-rule {
     match app-id="^aegis$"
+    draw-border-with-background false
     open-floating true
     // Empty: aegis opens at its own size instead of being resized.
     default-column-width {}
     default-window-height {}
+    // Blur what is right behind it; niri's default shows the wallpaper.
+    background-effect { xray false; }
+}
+layer-rule {
+    match namespace="^aegis-mini$"
+    background-effect { xray false; }
 }
 binds {
-    Mod+P repeat=false { spawn "/path/to/aegis" "--toggle"; }
+    Mod+P repeat=false { spawn "/path/to/aegis-app" "--toggle"; }
 }
 ```
+
+Building needs `libxkbcommon` (`libxkbcommon-dev` on Debian and Ubuntu).
 
 ## Windows
 
@@ -164,31 +186,16 @@ neither administrator rights nor extra drivers (`src/sensors/`):
 `aegis --sensors` prints what it found and how it reads it. If yours is not in
 the last column, or something is missing, open an issue with that output.
 
-### The window
+### The window on Windows
 
-`aegis-app.exe` (`src/win/`) shows the same screens in a window of its own,
-blurred on Windows 11 22H2 or later and solid before. `aegis.exe` still runs in
-a terminal.
-
-- `Ctrl+Alt+P` shows and hides it from anywhere.
-- The icon by the clock has the watts, in the panel's colors. Click it to show
-  or hide the window; right-click for the menu. Closing the window (or `q`)
-  leaves the icon; "Salir" ends it.
-- The first of the title bar's buttons is the mini mode: the watts and the
-  wave, always on top. Drag it anywhere; double-click to go back. It shows over
-  borderless games, not over exclusive full screen.
-- It remembers its size and place.
-
-To change the key or the background, create `%APPDATA%\aegis\window` and
-restart it:
+`Ctrl+Alt+P` shows and hides it from anywhere. It is blurred on Windows 11 22H2
+or later and solid before. The mini mode shows over borderless games, not over
+exclusive full screen. To change the key, in `%APPDATA%\aegis\window`
+(`hotkey = none` turns it off):
 
 ```
 hotkey = ctrl+alt+p
-opacity = 80
 ```
-
-`hotkey = none` turns it off. The font is JetBrains Mono, bundled
-(`assets/font/OFL.txt`).
 
 ### Install
 
@@ -217,7 +224,7 @@ rustup default stable-x86_64-pc-windows-gnullvm
 - It samples only while you are logged on.
 - If the PC also boots Linux, Windows may start hours ahead until it syncs. The
   sampler moves what it recorded meanwhile to its real time.
-- `--toggle` is niri-only, and in a terminal aegis animates only with focus.
+- In a terminal, aegis animates only with focus.
 - `windows\package.ps1` makes the release `.zip`.
 - `cargo test` runs here; `make` and the bash tests are for Linux.
 

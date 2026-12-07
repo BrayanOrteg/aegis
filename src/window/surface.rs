@@ -44,12 +44,16 @@ pub enum Button {
 
 impl Button {
     /// Left to right.
-    const ALL: [Button; 4] = [
+    #[cfg(windows)]
+    const ALL: &[Button] = &[
         Button::Mini,
         Button::Minimize,
         Button::Maximize,
         Button::Close,
     ];
+    /// Closing hides it by the clock, and niri cannot minimize.
+    #[cfg(not(windows))]
+    const ALL: &[Button] = &[Button::Mini, Button::Maximize, Button::Close];
 }
 
 type Rgb = (u8, u8, u8);
@@ -132,7 +136,7 @@ impl Surface {
         s
     }
 
-    /// For a Windows without the blur.
+    /// For a system without the blur.
     pub fn make_solid(&mut self) {
         self.back = premultiplied(role(Role::Bg), 1.0);
     }
@@ -200,14 +204,15 @@ impl Surface {
         if y < 0 || y >= self.title_height() {
             return None;
         }
-        Button::ALL.into_iter().find(|&b| {
+        Button::ALL.iter().copied().find(|&b| {
             let l = self.button_left(b) as i32;
             (l..l + px(BUTTON, self.scale) as i32).contains(&x)
         })
     }
 
     fn button_left(&self, b: Button) -> usize {
-        let from_right = Button::ALL.len() - b as usize;
+        let at = Button::ALL.iter().position(|&x| x == b).unwrap_or(0);
+        let from_right = Button::ALL.len() - at;
         self.w.saturating_sub(from_right * px(BUTTON, self.scale))
     }
 
@@ -445,7 +450,7 @@ impl Surface {
                 self.glyph((x, top, x + self.cw, top + self.ch), ink);
             }
         }
-        for b in Button::ALL {
+        for &b in Button::ALL {
             self.paint_button(b);
         }
     }

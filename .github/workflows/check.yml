@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - run: sudo apt-get update -q && sudo apt-get install -qy libxkbcommon-dev
       - run: make check
   windows:
     runs-on: windows-latest

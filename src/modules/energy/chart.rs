@@ -200,18 +200,6 @@ impl Chart {
         self.replay();
     }
 
-    /// Like `open`, with the line already drawn and the same point asked
-    /// about: the window was hidden, not opened anew.
-    pub fn resume(&mut self, scope: Scope, day: NaiveDate, cursor: Option<i64>) {
-        self.open(scope, day);
-        self.t0 = Some(f64::NEG_INFINITY);
-        self.cursor = cursor;
-    }
-
-    pub fn cursor(&self) -> Option<i64> {
-        self.cursor
-    }
-
     fn replay(&mut self) {
         self.t0 = None;
         self.cursor = None;

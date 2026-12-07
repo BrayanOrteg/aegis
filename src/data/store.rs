@@ -3,7 +3,7 @@
 
 use crate::data::bucket::Bucket;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -55,6 +55,8 @@ impl Store {
         let text = match fs::read_to_string(self.hourly_path()) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            // read, but not text: damaged, and trying again will not help
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(LoadError::Corrupt),
             Err(e) => return Err(LoadError::Io(e)),
         };
         let mut out = Vec::new();
@@ -89,7 +91,9 @@ impl Store {
         Ok(out)
     }
 
-    /// Canonical sorted write: tmp → rotate previous file to `.bak` → rename.
+    /// Canonical sorted write: tmp → copy the previous file to `.bak` → rename
+    /// over it. `hourly.tsv` is whole at every step, so a power cut never
+    /// leaves the next fold without a history.
     pub fn save_hourly(&self, buckets: &[Bucket]) -> io::Result<()> {
         fs::create_dir_all(&self.dir)?;
         let mut sorted: Vec<&Bucket> = buckets.iter().collect();
@@ -102,15 +106,14 @@ impl Store {
                 b.hour_utc, b.cpu_uj, b.gpu_uj, b.cpu_covered_s, b.gpu_covered_s, b.dropped_gaps
             ));
         }
-        fs::write(&tmp, body)?;
-        let rotated =
-            self.hourly_path().exists() && replace(&self.hourly_path(), &self.bak_path()).is_ok();
-        replace(&tmp, &self.hourly_path()).inspect_err(|_| {
-            // Without this the next fold would find no history and start over.
-            if rotated {
-                let _ = replace(&self.bak_path(), &self.hourly_path());
-            }
-        })
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(body.as_bytes())?;
+        f.sync_all()?; // on disk before it takes the old one's place
+        drop(f);
+        if self.hourly_path().exists() {
+            let _ = fs::copy(self.hourly_path(), self.bak_path());
+        }
+        replace(&tmp, &self.hourly_path())
     }
 
     pub fn load_state(&self) -> Option<i64> {
@@ -134,14 +137,15 @@ impl Store {
 
 /// Non-blocking best-effort lock (no external deps): create-new pid file;
 /// an existing fresh lock (< 15 min) means another ingest is running. An older
-/// one was left by a fold that died, and is removed.
+/// one was left by a fold that died, and is removed; so is one from the future
+/// (the clock was ahead, then corrected).
 pub fn acquire_lock(path: &Path, now_epoch: i64) -> io::Result<bool> {
     if let Ok(meta) = fs::metadata(path) {
         let fresh = meta
             .modified()
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| now_epoch - (d.as_secs() as i64) < 900)
+            .map(|d| (now_epoch - d.as_secs() as i64).abs() < 900)
             .unwrap_or(false);
         if fresh {
             return Ok(false);
@@ -154,7 +158,6 @@ pub fn acquire_lock(path: &Path, now_epoch: i64) -> io::Result<bool> {
         .open(path)
     {
         Ok(mut f) => {
-            use std::io::Write;
             let _ = writeln!(&mut f, "{}", std::process::id());
             Ok(true)
         }

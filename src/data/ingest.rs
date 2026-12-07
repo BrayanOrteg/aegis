@@ -1,11 +1,13 @@
 //! The fold. `--ingest` entry point and ONLY writer of derived data.
 //!
 //! Semantics (design doc TP §1 / R4):
-//! - fold scope = hours containing at least one row with `epoch > W`
-//! - each touched hour is recomputed WHOLE from every raw row inside its
-//!   `[hour_start, hour_end)` and REPLACED by key — never summed, no guard:
-//!   whole-recompute + replace is idempotent by construction, and the
-//!   fold-aware pruner guarantees raw covers every hour it can touch
+//! - fold scope = every hour the raw rows cover, not only those after W: rows
+//!   can arrive behind W when the clock was ahead and then got corrected (dual
+//!   boot), and a quarantined history is rebuilt from all there is
+//! - each hour is recomputed WHOLE from its raw rows and REPLACED by key, never
+//!   summed, so folding twice changes nothing. The one exception: an hour the
+//!   pruner already cut into covers less than what is stored, and stays
+//! - W (the newest row folded) only tells the pruner what it may drop
 //! - commit order under lock: `hourly.tsv` (canonical, `.bak` rotated) →
 //!   `ingest.state`; a crash before the state update re-folds the same hours
 //!   to the same values next run
@@ -73,21 +75,12 @@ fn fold(csv_path: &Path, store: &Store, now: i64) -> Result<Report, IngestError>
     let fresh = rollup_hourly(&rows);
     let last_row_t = rows.iter().map(|r| r.t_utc).max().unwrap_or(w_old);
 
-    // hours touched = distinct hours containing a row newer than W, PLUS the
-    // preceding hour: a straddling interval [prev_t, t) charges its first
-    // seconds to the earlier hour, so that hour must be recomputed whole too.
-    let mut touched: std::collections::BTreeSet<i64> = Default::default();
-    for r in &rows {
-        if r.t_utc > w_old {
-            let key = r.t_utc.div_euclid(3600) * 3600;
-            touched.insert(key);
-            touched.insert(key - 3600);
-        }
-    }
+    let covered = |b: &Bucket| b.cpu_covered_s + b.gpu_covered_s;
     let mut replaced = 0usize;
-    for b in &fresh {
-        if touched.contains(&b.hour_utc) {
-            existing.insert(b.hour_utc, b.clone());
+    for b in fresh {
+        let old = existing.get(&b.hour_utc);
+        if old.is_none_or(|old| *old != b && covered(&b) >= covered(old)) {
+            existing.insert(b.hour_utc, b);
             replaced += 1;
         }
     }

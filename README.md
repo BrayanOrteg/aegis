@@ -144,6 +144,12 @@ window-rule {
     // Empty: aegis opens at its own size instead of being resized.
     default-column-width {}
     default-window-height {}
+    // Blur what is right behind it; niri's default shows the wallpaper.
+    background-effect { xray false; }
+}
+layer-rule {
+    match namespace="^aegis-mini$"
+    background-effect { xray false; }
 }
 binds {
     Mod+P repeat=false { spawn "/path/to/aegis-app" "--toggle"; }

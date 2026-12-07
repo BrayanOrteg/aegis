@@ -13,3 +13,13 @@ serde_json = "1.0.154"
 [dev-dependencies]
 insta = "1.49.0"
 tempfile = "3.27.0"
+
+[target.'cfg(windows)'.dependencies]
+iana-time-zone = "0.1.65"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+] }

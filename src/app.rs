@@ -143,11 +143,18 @@ pub fn run(csv_path: PathBuf, data_dir: PathBuf, tariff: Tariff, bands: Bands) -
 /// every pointer move a redraw. Focus reports (1004) let the app stop drawing
 /// while its window is in the background; a terminal without them simply
 /// never reports a loss of focus.
+///
+/// Windows delivers both as console events, not escape codes: focus always,
+/// the mouse through crossterm. Motion comes along, and the event loop ignores
+/// it without drawing.
 struct MouseGuard;
 
 impl MouseGuard {
     fn on() -> io::Result<MouseGuard> {
         let mut out = io::stdout();
+        #[cfg(windows)]
+        ratatui::crossterm::execute!(out, event::EnableMouseCapture)?;
+        #[cfg(not(windows))]
         out.write_all(b"\x1b[?1000h\x1b[?1006h\x1b[?1004h")?;
         out.flush()?;
         Ok(MouseGuard)
@@ -157,6 +164,9 @@ impl MouseGuard {
 impl Drop for MouseGuard {
     fn drop(&mut self) {
         let mut out = io::stdout();
+        #[cfg(windows)]
+        let _ = ratatui::crossterm::execute!(out, event::DisableMouseCapture);
+        #[cfg(not(windows))]
         let _ = out.write_all(b"\x1b[?1004l\x1b[?1000l\x1b[?1006l");
         let _ = out.flush();
     }

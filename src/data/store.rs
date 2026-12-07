@@ -13,6 +13,21 @@ pub enum LoadError {
     Io(io::Error),
 }
 
+/// Renames `from` over `to`. On Windows an antivirus or indexer can hold a
+/// fresh file for a moment, so a refusal is retried.
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = if cfg!(windows) { 10 } else { 0 };
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if tries > 0 && e.kind() != io::ErrorKind::NotFound => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
 pub struct Store {
     pub dir: PathBuf,
 }
@@ -89,11 +104,11 @@ impl Store {
         }
         fs::write(&tmp, body)?;
         let rotated =
-            self.hourly_path().exists() && fs::rename(self.hourly_path(), self.bak_path()).is_ok();
-        fs::rename(&tmp, self.hourly_path()).inspect_err(|_| {
+            self.hourly_path().exists() && replace(&self.hourly_path(), &self.bak_path()).is_ok();
+        replace(&tmp, &self.hourly_path()).inspect_err(|_| {
             // Without this the next fold would find no history and start over.
             if rotated {
-                let _ = fs::rename(self.bak_path(), self.hourly_path());
+                let _ = replace(&self.bak_path(), &self.hourly_path());
             }
         })
     }
@@ -107,12 +122,12 @@ impl Store {
         fs::create_dir_all(&self.dir)?;
         let tmp = self.dir.join("ingest.state.tmp");
         fs::write(&tmp, format!("{watermark}\n"))?;
-        fs::rename(&tmp, self.state_path())
+        replace(&tmp, &self.state_path())
     }
 
     pub fn quarantine_hourly(&self, now_epoch: i64) -> io::Result<PathBuf> {
         let dst = self.corrupt_path(now_epoch);
-        fs::rename(self.hourly_path(), &dst)?;
+        replace(&self.hourly_path(), &dst)?;
         Ok(dst)
     }
 }

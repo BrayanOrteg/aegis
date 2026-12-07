@@ -14,7 +14,6 @@
 
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
@@ -200,7 +199,7 @@ fn save(data_dir: &Path, places: &Places) {
 
 /// One request, one reply.
 fn ask(path: &str, request: &Value) -> io::Result<Value> {
-    let mut sock = UnixStream::connect(path)?;
+    let mut sock = crate::niri::connect(path)?;
     writeln!(sock, "{request}")?;
     let mut line = String::new();
     BufReader::new(sock).read_line(&mut line)?;

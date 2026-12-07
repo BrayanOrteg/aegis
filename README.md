@@ -134,6 +134,40 @@ binds {
 }
 ```
 
+## Windows
+
+Same screens, same files, same fold; only the sampler changes. `power-meter.exe`
+(`src/bin/power-meter.rs`) runs in the background without a window, and does
+the work of `meter/power-meter`, its service and the fold's timer. It needs
+neither administrator rights nor extra drivers (`src/sensors.rs`):
+
+- CPU: the package's RAPL energy, from Windows' `Energy Meter` counter.
+- GPU: board power, from the AMD driver's own library. Other brands read `—`,
+  and so does the total.
+- Profile: Windows' power mode, or the power plan when the mode is neutral.
+
+```
+powershell -ExecutionPolicy Bypass -File windows\install.ps1
+powershell -ExecutionPolicy Bypass -File windows\install.ps1 -Uninstall
+```
+
+It builds, copies both programs to `%LOCALAPPDATA%\Programs\aegis`, starts the
+sampler now and at every logon (`HKCU\...\Run`), and adds aegis to the Start
+menu. The tariff and `panel` go in `%APPDATA%\aegis`; the CSV and the history,
+in `%LOCALAPPDATA%\aegis`.
+
+Building needs Rust and a linker. Without Visual Studio:
+
+```
+winget install MartinStorsjo.LLVM-MinGW.UCRT
+rustup default stable-x86_64-pc-windows-gnullvm
+```
+
+- `aegis --sensors` prints what this PC lets it read.
+- It samples only while you are logged on.
+- `--toggle` is niri-only, and aegis animates only with focus.
+- `cargo test` runs here; `make` and the bash tests are for Linux.
+
 ## Credits
 
 The three screens are adapted from ascii-magic-art (MIT, © 2026 ASCII Magic):

@@ -1,26 +1,25 @@
 //! `aegis --toggle`: one key that shows and hides aegis as a floating window.
 //!
 //! niri cannot minimize a window, and parking it on a spare workspace would
-//! leave that workspace in the bar and the overview. aegis starts at once and
-//! keeps nothing in memory worth saving, so hiding is closing:
+//! leave that workspace in the bar and the overview. So hiding is closing, and
+//! showing starts aegis again where it was (`--resume`, see `view`):
 //!
 //! - on the focused workspace: close it
 //! - on another workspace: bring it here
 //! - nowhere: open it
 //!
-//! The window rule in niri's config makes it float and gives it its first
-//! size. Where the user leaves it is remembered per monitor in `window.json`
-//! and put back, since hiding closes it.
+//! The window rule in niri's config makes it float and lets it choose its
+//! size, so it opens at the right one. Where the user leaves it is remembered
+//! per monitor in `window.json` and put back, since hiding closes it.
 
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
 pub const APP_ID: &str = "aegis";
 /// Share of the screen it takes when brought to another monitor, in percent.
-/// The same as the window rule's.
+/// Also its size the first time it opens.
 const SIZE: (f64, f64) = (70.0, 75.0);
 const FILE: &str = "window.json";
 
@@ -68,8 +67,6 @@ pub fn run(data_dir: &Path, foot_ini: &Path) -> io::Result<()> {
     if foot_ini.exists() {
         open.push(format!("--config={}", foot_ini.display()));
     }
-    open.push(exe);
-
     let (windows, workspaces) = state(&path)?;
     let mut places = load(data_dir);
     if note(&mut places, &windows, &workspaces) {
@@ -80,6 +77,13 @@ pub fn run(data_dir: &Path, foot_ini: &Path) -> io::Result<()> {
         .find(|w| w["is_focused"] == true)
         .and_then(|w| w["output"].as_str());
     let place = here.and_then(|o| places.get(o));
+    if let Some((w, h)) = match place.and_then(size_of) {
+        Some(size) => Some(size),
+        None => first_size(&ask(&path, &json!("FocusedOutput"))?["FocusedOutput"]),
+    } {
+        open.push(format!("--window-size-pixels={w}x{h}"));
+    }
+    open.extend([exe, "--resume".into()]);
     let before = find(&windows).and_then(|w| output_of(w, &workspaces));
     for action in plan(&windows, &workspaces, &open, place.is_some()) {
         ask(&path, &json!({ "Action": action }))?;
@@ -153,6 +157,21 @@ fn place_of(window: &Value) -> Option<[f64; 4]> {
     ])
 }
 
+/// Width and height of a remembered place.
+fn size_of(place: &Value) -> Option<(u32, u32)> {
+    let [_, _, w, h] = serde_json::from_value::<[f64; 4]>(place.clone()).ok()?;
+    (w >= 1.0 && h >= 1.0).then_some((w as u32, h as u32))
+}
+
+/// `SIZE` of a monitor, in its logical pixels.
+fn first_size(output: &Value) -> Option<(u32, u32)> {
+    let side = |key: &str, share: f64| {
+        let v = output["logical"][key].as_f64()? * share / 100.0;
+        (v >= 1.0).then_some(v as u32)
+    };
+    Some((side("width", SIZE.0)?, side("height", SIZE.1)?))
+}
+
 /// Monitor → `[x, y, width, height]`.
 type Places = serde_json::Map<String, Value>;
 
@@ -177,13 +196,17 @@ fn put_back(window: &Value, place: &Value) -> Vec<Value> {
         return Vec::new();
     };
     let id = &window["id"];
-    vec![
-        json!({"MoveFloatingWindow": {
-            "id": id, "x": {"AdjustFixed": x - now[0]}, "y": {"AdjustFixed": y - now[1]}
-        }}),
-        json!({"SetWindowWidth": {"id": id, "change": {"SetFixed": w as i32}}}),
-        json!({"SetWindowHeight": {"id": id, "change": {"SetFixed": h as i32}}}),
-    ]
+    let mut out = vec![json!({"MoveFloatingWindow": {
+        "id": id, "x": {"AdjustFixed": x - now[0]}, "y": {"AdjustFixed": y - now[1]}
+    }})];
+    // Opened at its size already, unless the window rule sets another.
+    if w != now[2] {
+        out.push(json!({"SetWindowWidth": {"id": id, "change": {"SetFixed": w as i32}}}));
+    }
+    if h != now[3] {
+        out.push(json!({"SetWindowHeight": {"id": id, "change": {"SetFixed": h as i32}}}));
+    }
+    out
 }
 
 fn load(data_dir: &Path) -> Places {
@@ -200,7 +223,7 @@ fn save(data_dir: &Path, places: &Places) {
 
 /// One request, one reply.
 fn ask(path: &str, request: &Value) -> io::Result<Value> {
-    let mut sock = UnixStream::connect(path)?;
+    let mut sock = crate::niri::connect(path)?;
     writeln!(sock, "{request}")?;
     let mut line = String::new();
     BufReader::new(sock).read_line(&mut line)?;
@@ -287,5 +310,14 @@ mod tests {
         assert_eq!(got[1]["SetWindowWidth"]["change"]["SetFixed"], 900);
         assert_eq!(got[2]["SetWindowHeight"]["change"]["SetFixed"], 600);
         assert!(put_back(&at(true, 0.0, 0.0, 9, 9), &json!("junk")).is_empty());
+        // it opens at its size: only the move is left
+        assert_eq!(size_of(&places["DP-1"]), Some((900, 600)));
+        assert_eq!(
+            put_back(&at(true, 0.0, 0.0, 900, 600), &places["DP-1"]).len(),
+            1
+        );
+        let screen = json!({"logical": {"width": 2560, "height": 1440}});
+        assert_eq!(first_size(&screen), Some((1792, 1080)));
+        assert_eq!(first_size(&Value::Null), None);
     }
 }

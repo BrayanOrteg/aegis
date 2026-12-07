@@ -24,6 +24,17 @@ pub const FIXED: Roles = Roles::new([
     rgb(0x54, 0x47, 0x6e), // off
 ]);
 
+/// A color's red, green and blue. One of the terminal's own has none: white.
+pub fn channels(c: Color) -> (u8, u8, u8) {
+    match c {
+        Color::Rgb(r, g, b) => (r, g, b),
+        _ => (0xff, 0xff, 0xff),
+    }
+}
+
+/// The window's edge on Windows: the accent, dimmed.
+pub const EDGE: Color = rgb(0x5a, 0x1c, 0x7a);
+
 /// The calendar's cat: neon orange, the same in both modes. Not a role,
 /// because it says nothing about the data.
 pub const CAT_FUR: Color = rgb(0xff, 0xa0, 0x3a);

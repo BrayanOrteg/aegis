@@ -38,7 +38,7 @@ const SIDE_W: i32 = 84;
 const UJ_PER_KWH: f64 = 3.6e12;
 
 /// What is selected around the anchor day.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Span {
     #[default]
     Day,

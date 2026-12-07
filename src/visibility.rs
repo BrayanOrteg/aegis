@@ -15,7 +15,6 @@
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -66,7 +65,7 @@ pub fn watch() -> Visibility {
 }
 
 fn stream(path: &str, ancestors: &[u32], out: &Visibility) -> std::io::Result<()> {
-    let mut sock = UnixStream::connect(path)?;
+    let mut sock = crate::niri::connect(path)?;
     sock.write_all(b"\"EventStream\"\n")?;
     let mut state = Niri::default();
     for line in BufReader::new(sock).lines() {
@@ -238,6 +237,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")] // reads /proc
     fn ancestors_end_at_init() {
         let a = ancestors(std::process::id());
         assert_eq!(a[0], std::process::id());

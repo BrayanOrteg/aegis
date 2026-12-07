@@ -7,7 +7,7 @@
 
 use super::panel::{self, Feed, Hits, PanelData};
 use super::stats::{self, DayTrack};
-use crate::app::{Action, FrameCtx, ModuleEvent};
+use crate::app::{Action, FrameCtx, ModuleEvent, Now};
 use crate::data::bucket::Bucket;
 use crate::data::csv::Sample;
 use crate::screen::Range;
@@ -129,6 +129,21 @@ impl Live {
         }
         let hits = panel::draw(f.buffer_mut(), area, &self.data(ctx), ctx.theme.roles());
         *self.hits.borrow_mut() = hits;
+    }
+
+    /// The total being drawn, while its sample is fresh.
+    pub fn now(&self, now: i64) -> Option<Now> {
+        self.age_s(now).filter(|&a| a < STALE_S)?;
+        let watts = total(self.latest()?)?;
+        Some(Now {
+            watts,
+            band: self.bands.band(watts),
+        })
+    }
+
+    /// The always-on-top window: the watts and the wave.
+    pub fn render_mini(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx) {
+        panel::draw_mini(f.buffer_mut(), area, &self.data(ctx), ctx.theme.roles());
     }
 
     /// Everything the panel shows, computed from module state only.

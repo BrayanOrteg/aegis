@@ -1,0 +1,168 @@
+//! AMD GPUs through ADL (`atiadlxx.dll`, installed by the driver). Layouts and
+//! numbers from GPUOpen's display-library headers.
+
+use super::{Dll, Lost, Source};
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ptr::null_mut;
+
+type Ctx = *mut c_void;
+type Alloc = unsafe extern "system" fn(c_int) -> *mut c_void;
+type Create = unsafe extern "C" fn(Alloc, c_int, *mut Ctx) -> c_int;
+type Destroy = unsafe extern "C" fn(Ctx) -> c_int;
+type Count = unsafe extern "C" fn(Ctx, *mut c_int) -> c_int;
+type Infos = unsafe extern "C" fn(Ctx, *mut AdapterInfo, c_int) -> c_int;
+type PmLogGet = unsafe extern "C" fn(Ctx, c_int, *mut PmLog) -> c_int;
+type Od6Power = unsafe extern "C" fn(Ctx, c_int, c_int, *mut c_int) -> c_int;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AdapterInfo {
+    size: c_int,
+    index: c_int,
+    udid: [c_char; 256],
+    bus: c_int,
+    device: c_int,
+    function: c_int,
+    vendor: c_int,
+    name: [c_char; 256],
+    display: [c_char; 256],
+    present: c_int,
+    exist: c_int,
+    driver_path: [c_char; 256],
+    driver_path_ext: [c_char; 256],
+    pnp: [c_char; 256],
+    os_display: c_int,
+}
+
+/// `ADLPMLogDataOutput`: per sensor, `[supported, value]`.
+#[repr(C)]
+struct PmLog {
+    size: c_int,
+    sensors: [[c_int; 2]; 256],
+}
+
+/// `ADL_PMLOG_BOARD_POWER`, else `ADL_PMLOG_ASIC_POWER` (the chip alone), in
+/// watts.
+const POWER_SENSORS: [usize; 2] = [73, 23];
+
+pub struct Amd {
+    ctx: Ctx,
+    destroy: Destroy,
+    pmlog: Option<PmLogGet>,
+    od6: Option<Od6Power>,
+    /// ADL's index of each discrete GPU.
+    gpus: Vec<c_int>,
+    _dll: Dll, // unloaded after `drop` used it
+}
+
+/// ADL asks for memory only for the lists it allocates itself, and none of the
+/// calls here returns one.
+unsafe extern "system" fn no_alloc(_: c_int) -> *mut c_void {
+    null_mut()
+}
+
+impl Amd {
+    /// `ids`: the PCI device ids to read.
+    pub fn open(ids: &[u32]) -> Option<Amd> {
+        Amd::with(Dll::system("atiadlxx.dll")?, ids)
+    }
+
+    pub fn with(dll: Dll, ids: &[u32]) -> Option<Amd> {
+        unsafe {
+            let create: Create = dll.get(c"ADL2_Main_Control_Create")?;
+            let count: Count = dll.get(c"ADL2_Adapter_NumberOfAdapters_Get")?;
+            let infos: Infos = dll.get(c"ADL2_Adapter_AdapterInfo_Get")?;
+            let mut amd = Amd {
+                ctx: null_mut(),
+                destroy: dll.get(c"ADL2_Main_Control_Destroy")?,
+                pmlog: dll.get(c"ADL2_New_QueryPMLogData_Get"),
+                od6: dll.get(c"ADL2_Overdrive6_CurrentPower_Get"),
+                gpus: Vec::new(),
+                _dll: dll,
+            };
+            if create(no_alloc, 1, &mut amd.ctx) != 0 {
+                return None;
+            }
+            let mut n = 0;
+            if count(amd.ctx, &mut n) != 0 || n <= 0 {
+                return None;
+            }
+            let mut list = vec![std::mem::zeroed::<AdapterInfo>(); n as usize];
+            let bytes = size_of_val(&list[..]) as c_int;
+            if infos(amd.ctx, list.as_mut_ptr(), bytes) != 0 {
+                return None;
+            }
+            // One card shows up once per display output.
+            let mut seen = Vec::new();
+            for a in &list {
+                let at = (a.bus, a.device, a.function);
+                let id = device_id(&CStr::from_ptr(a.pnp.as_ptr()).to_string_lossy());
+                if id.is_some_and(|id| ids.contains(&id)) && !seen.contains(&at) {
+                    seen.push(at);
+                    amd.gpus.push(a.index);
+                }
+            }
+            (!amd.gpus.is_empty() && amd.total().is_some()).then_some(amd)
+        }
+    }
+
+    fn total(&self) -> Option<f64> {
+        self.gpus.iter().map(|&g| self.one(g)).sum()
+    }
+
+    fn one(&self, gpu: c_int) -> Option<f64> {
+        self.sensor_watts(gpu).or_else(|| {
+            // Cards from before the sensor log (Polaris and older): 1/256 W.
+            let mut v = 0;
+            (unsafe { self.od6?(self.ctx, gpu, 0, &mut v) } == 0).then(|| f64::from(v) / 256.0)
+        })
+    }
+
+    fn sensor_watts(&self, gpu: c_int) -> Option<f64> {
+        let mut log = PmLog {
+            size: size_of::<PmLog>() as c_int,
+            sensors: [[0; 2]; 256],
+        };
+        if unsafe { self.pmlog?(self.ctx, gpu, &mut log) } != 0 {
+            return None;
+        }
+        POWER_SENSORS
+            .iter()
+            .map(|&i| log.sensors[i])
+            .find(|s| s[0] != 0)
+            .map(|s| f64::from(s[1]))
+    }
+}
+
+impl Source for Amd {
+    fn watts(&mut self) -> Result<Option<f64>, Lost> {
+        self.total().map(Some).ok_or(Lost)
+    }
+}
+
+impl Drop for Amd {
+    fn drop(&mut self) {
+        if !self.ctx.is_null() {
+            unsafe { (self.destroy)(self.ctx) };
+        }
+    }
+}
+
+/// `PCI\VEN_1002&DEV_7590&SUBSYS_...` → `0x7590`
+fn device_id(pnp: &str) -> Option<u32> {
+    let (_, rest) = pnp.split_once("DEV_")?;
+    u32::from_str_radix(rest.get(..4)?, 16).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_id_from_windows_name() {
+        let pnp = r"PCI\VEN_1002&DEV_7590&SUBSYS_A4931DA2&REV_C0\6&2C06CC76&0&00000019";
+        assert_eq!(device_id(pnp), Some(0x7590));
+        assert_eq!(device_id(""), None);
+        assert_eq!(device_id("DEV_7"), None);
+    }
+}

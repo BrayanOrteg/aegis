@@ -1,0 +1,3 @@
+# A single .exe, with no runtime DLL to carry next to it.
+[target.'cfg(windows)']
+rustflags = ["-C", "target-feature=+crt-static"]

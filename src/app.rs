@@ -6,7 +6,7 @@
 use crate::data::bucket::Bucket;
 use crate::data::clock::{Clock, SystemClock, local_tz};
 use crate::data::csv::{self, Sample};
-use crate::data::store::Store;
+use crate::data::store::{LoadError, Store};
 use crate::modules::energy::calendar::{self, Calendar, Go, Span};
 use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
@@ -436,8 +436,12 @@ fn worker(csv_path: PathBuf, store: Store, tx: Sender<ModuleEvent>, kick: Receiv
             .and_then(|m| m.modified())
             .ok();
         if mt.is_some() && mt != hourly_mtime {
+            let loaded = store.load_hourly();
+            if matches!(loaded, Err(LoadError::Io(_))) {
+                continue; // busy: what is on screen stays, and we try again
+            }
             hourly_mtime = mt;
-            let ev = match store.load_hourly() {
+            let ev = match loaded {
                 Ok(b) => ModuleEvent::Buckets(b),
                 Err(_) => ModuleEvent::HistoryUnavailable,
             };

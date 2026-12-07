@@ -153,3 +153,79 @@ fn t_first_run_creates_its_own_data_dir() {
     );
     assert!(store.hourly_path().exists(), "hourly.tsv must be written");
 }
+
+/// A fold killed midway (a shutdown) leaves its lock behind.
+#[test]
+fn t_a_stale_lock_does_not_stop_the_fold() {
+    let f = Fixture::new();
+    f.write_csv(&rows_text(h0(), 10));
+    fs::write(f.store().lock_path(), "1").unwrap();
+    // A clock far past the lock file's real mtime.
+    let r = ingest::run(&f.csv, &f.store(), &clock_at(4_000_000_000)).unwrap();
+    assert!(!r.skipped_locked);
+    assert!(!f.store().lock_path().exists());
+}
+
+/// A history that cannot be read is not an empty one: the fold must not
+/// replace it.
+#[test]
+fn t_unreadable_history_is_left_alone() {
+    let f = Fixture::new();
+    f.write_csv(&rows_text(h0(), 10));
+    fs::create_dir(f.store().hourly_path()).unwrap(); // any read of it fails
+    assert!(ingest::run(&f.csv, &f.store(), &clock_at(h0() + 60)).is_err());
+    assert!(f.store().hourly_path().is_dir());
+    assert_eq!(f.store().load_state(), None);
+}
+
+/// Bytes that are not text are damage, not a busy file: set it aside and
+/// rebuild every hour the raw rows still have.
+#[test]
+fn t_a_garbled_history_is_rebuilt_from_all_the_raw_rows() {
+    let f = Fixture::new();
+    f.write_csv(&rows_text(h0(), 3 * 720));
+    let clock = clock_at(h0() + 3 * 3600);
+    ingest::run(&f.csv, &f.store(), &clock).unwrap();
+    let good = f.hourly_bytes();
+    fs::write(f.store().hourly_path(), b"180\xff\xfe\n").unwrap();
+    ingest::run(&f.csv, &f.store(), &clock).unwrap();
+    assert_eq!(f.hourly_bytes(), good);
+}
+
+/// Dual boot: the clock runs 5 h ahead, then is corrected. The rows that
+/// follow are older than the watermark and still count.
+#[test]
+fn t_rows_after_a_clock_correction_are_folded() {
+    let f = Fixture::new();
+    let ahead = h0() + 5 * 3600;
+    f.write_csv(&rows_text(ahead, 360));
+    ingest::run(&f.csv, &f.store(), &clock_at(ahead + 1800)).unwrap();
+    f.append_csv(&rows_text(h0(), 721));
+    ingest::run(&f.csv, &f.store(), &clock_at(h0() + 3600)).unwrap();
+    let hours = f.store().load_hourly().unwrap();
+    assert_eq!((hours[0].hour_utc, hours[0].cpu_covered_s), (h0(), 3600));
+}
+
+/// The pruner cuts the oldest hour in the middle; what was folded stays.
+#[test]
+fn t_a_half_pruned_hour_keeps_its_stored_value() {
+    let f = Fixture::new();
+    f.write_csv(&rows_text(h0(), 721));
+    ingest::run(&f.csv, &f.store(), &clock_at(h0() + 3600)).unwrap();
+    f.write_csv(&rows_text(h0() + 1800, 720));
+    ingest::run(&f.csv, &f.store(), &clock_at(h0() + 5400)).unwrap();
+    let hours = f.store().load_hourly().unwrap();
+    assert_eq!(hours[0].cpu_covered_s, 3600);
+    assert!(hours[1].cpu_covered_s > 1700);
+}
+
+/// A lock written while the clock was ahead is not "fresh" for hours.
+#[test]
+fn t_a_lock_from_the_future_does_not_stop_the_fold() {
+    let f = Fixture::new();
+    f.write_csv(&rows_text(h0(), 10));
+    fs::write(f.store().lock_path(), "1").unwrap();
+    // A clock far behind the lock file's real mtime.
+    let r = ingest::run(&f.csv, &f.store(), &clock_at(1_000_000_000)).unwrap();
+    assert!(!r.skipped_locked);
+}

@@ -139,12 +139,28 @@ binds {
 Same screens, same files, same fold; only the sampler changes. `power-meter.exe`
 (`src/bin/power-meter.rs`) runs in the background without a window, and does
 the work of `meter/power-meter`, its service and the fold's timer. It needs
-neither administrator rights nor extra drivers (`src/sensors.rs`):
+neither administrator rights nor extra drivers (`src/sensors/`):
 
-- CPU: the package's RAPL energy, from Windows' `Energy Meter` counter.
-- GPU: board power, from the AMD driver's own library. Other brands read `—`,
-  and so does the total.
-- Profile: Windows' power mode, or the power plan when the mode is neutral.
+| | read through | tried on real hardware |
+|---|---|---|
+| CPU, AMD or Intel | RAPL package energy, from Windows' `Energy Meter` counter | Ryzen 7 5700X |
+| AMD GPU | ADL, from its driver | RX 9060 XT |
+| NVIDIA GPU | NVML, from its driver | not yet |
+| Intel Arc GPU | Level Zero, from its driver | not yet |
+
+- aegis asks Windows which GPUs there are and reads the discrete ones, added
+  up. If one cannot be read, the GPU and the total read `—`.
+- An integrated GPU is already inside the CPU's figure, so without a discrete
+  one the GPU reads 0 W.
+- A CPU whose energy Windows does not publish reads `—`: some old ones, ARM,
+  and most virtual machines.
+- On a laptop, reading a discrete GPU every 5 s may keep it from powering off,
+  which costs battery.
+- The profile is Windows' power mode, or the power plan when the mode is
+  neutral.
+
+`aegis --sensors` prints what it found and how it reads it. If yours is not in
+the last column, or something is missing, open an issue with that output.
 
 ```
 powershell -ExecutionPolicy Bypass -File windows\install.ps1
@@ -163,7 +179,7 @@ winget install MartinStorsjo.LLVM-MinGW.UCRT
 rustup default stable-x86_64-pc-windows-gnullvm
 ```
 
-- `aegis --sensors` prints what this PC lets it read.
+- It needs Windows 10 2004 or later.
 - It samples only while you are logged on.
 - `--toggle` is niri-only, and aegis animates only with focus.
 - `cargo test` runs here; `make` and the bash tests are for Linux.

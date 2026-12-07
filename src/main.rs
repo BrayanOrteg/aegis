@@ -42,16 +42,7 @@ fn main() {
         }
         // What the sampler can read on this PC, for when a value is missing.
         #[cfg(windows)]
-        Some("--sensors") => {
-            let mut s = aegis::sensors::Sensors::default();
-            s.read();
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let r = s.read();
-            let watts = |w: Option<f64>| w.map_or("no sensor".into(), |w| format!("{w:.1} W"));
-            println!("cpu      {}", watts(r.cpu_w));
-            println!("gpu      {}", watts(r.gpu_w));
-            println!("profile  {}", r.profile.unwrap_or("unknown"));
-        }
+        Some("--sensors") => print!("{}", aegis::sensors::Sensors::report()),
         _ => {
             if let Err(e) = app::run(
                 paths::csv(),

@@ -12,9 +12,8 @@ use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
 use crate::screen::{Clicks, Nav, Range, Screen};
 use crate::tariff::{Price, Tariff};
-use crate::theme::{Mode, Theme, dms};
+use crate::theme::{Theme, dms};
 use crate::ui::wave::{Band, Bands};
-use crate::view::{self, View};
 use crate::visibility::{Seen, Visibility};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -128,7 +127,7 @@ pub enum ModuleEvent {
     HistoryUnavailable,
 }
 
-/// What the event loop runs in: a terminal, or the window of `win`.
+/// What the event loop runs in: a terminal, or a window (`win`, `wayland`).
 pub trait Host {
     /// Waits up to `timeout` for the next event.
     fn poll(&mut self, timeout: Duration) -> io::Result<Option<Event>>;
@@ -137,10 +136,6 @@ pub trait Host {
     /// Showing only the mini panel.
     fn mini(&self) -> bool {
         false
-    }
-    /// The file that keeps the view while it is hidden (see `view`).
-    fn view_file(&self) -> Option<PathBuf> {
-        None
     }
     /// The current draw; `None` when there is no fresh sample.
     fn now(&mut self, _now: Option<Now>) {}
@@ -152,10 +147,7 @@ pub struct Now {
     pub band: Band,
 }
 
-struct Tty {
-    visible: Visibility,
-    view_file: Option<PathBuf>,
-}
+struct Tty(Visibility);
 
 impl Host for Tty {
     fn poll(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
@@ -167,35 +159,18 @@ impl Host for Tty {
     }
 
     fn seen(&self) -> Seen {
-        self.visible.get()
-    }
-
-    fn view_file(&self) -> Option<PathBuf> {
-        self.view_file.clone()
+        self.0.get()
     }
 }
 
-/// aegis in the terminal it was started from. `resume`: the file that keeps
-/// the view of the floating window while it is hidden (see `view`).
-pub fn run(
-    csv_path: PathBuf,
-    data_dir: PathBuf,
-    tariff: Tariff,
-    bands: Bands,
-    resume: Option<PathBuf>,
-) -> io::Result<()> {
+/// aegis in the terminal it was started from.
+pub fn run(csv_path: PathBuf, data_dir: PathBuf, tariff: Tariff, bands: Bands) -> io::Result<()> {
     let mut terminal = ratatui::init();
     let mouse = MouseGuard::on()?;
-    let mut host = Tty {
-        visible: crate::visibility::watch(),
-        view_file: resume,
-    };
+    let mut host = Tty(crate::visibility::watch());
     let res = run_in(&mut terminal, &mut host, csv_path, data_dir, tariff, bands);
     drop(mouse); // before restore, so the disable lands on the alt screen
     ratatui::restore();
-    if let (Ok(()), Some(file)) = (&res, &host.view_file) {
-        let _ = std::fs::remove_file(file); // quit, not hidden: start over
-    }
     res
 }
 
@@ -276,25 +251,6 @@ fn event_loop<B: Backend<Error = io::Error>>(
     let mut nav = Nav::new(Screen::Live);
     let mut price = Price::default();
     let mut pacer = Pacer::new(fps_env());
-
-    let mut since = unix_now();
-    let resume = host.view_file();
-    let mut saved = resume.as_deref().and_then(view::load);
-    if let Some(v) = saved.clone() {
-        nav = v.nav;
-        calendar.open(v.span, v.day);
-        calendar.money = v.money;
-        chart.resume(v.scope, v.chart_day, v.cursor);
-        chart.money = v.money;
-        price = v.price;
-        if v.dynamic {
-            theme.toggle();
-        }
-        since = v.since.min(since);
-    }
-    let before = (unix_now() - since).max(0.0);
-    live.animate(before);
-    calendar.animate(before);
 
     let deadline = Instant::now() + FIRST_FRAME;
     while let Ok(ev) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -460,7 +416,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
         let frame = frame_gap!(screen, shown);
         if frame.is_some_and(|f| last_frame.elapsed() >= f) {
             last_frame = Instant::now();
-            let t = before + clock.elapsed().as_secs_f64();
+            let t = clock.elapsed().as_secs_f64();
             match screen {
                 Screen::Live => live.animate(t),
                 Screen::Calendar => calendar.animate(t),
@@ -512,35 +468,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
         if screen == Screen::Live {
             pacer.record(started.elapsed());
         }
-
-        if let Some(file) = &resume {
-            let today = now.with_timezone(&tz).date_naive();
-            let view = View {
-                nav: nav.clone(),
-                span: calendar.span(),
-                day: calendar.anchor(today),
-                scope: chart.scope(),
-                chart_day: chart.anchor(today),
-                cursor: chart.cursor(),
-                money: if screen == Screen::Chart {
-                    chart.money
-                } else {
-                    calendar.money
-                },
-                price,
-                dynamic: theme.mode() == Mode::Dynamic,
-                since,
-            };
-            if saved.as_ref() != Some(&view) {
-                view::save(file, &view);
-                saved = Some(view);
-            }
-        }
     }
-}
-
-fn unix_now() -> f64 {
-    SystemClock.now().timestamp_millis() as f64 / 1000.0
 }
 
 fn is_history(ev: &ModuleEvent) -> bool {

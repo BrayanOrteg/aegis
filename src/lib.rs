@@ -9,9 +9,10 @@ pub mod screen;
 pub mod sensors;
 pub mod tariff;
 pub mod theme;
-pub mod toggle;
 pub mod ui;
-pub mod view;
 pub mod visibility;
+#[cfg(target_os = "linux")]
+pub mod wayland;
 #[cfg(windows)]
 pub mod win;
+pub mod window;

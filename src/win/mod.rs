@@ -7,16 +7,15 @@
 //! or resizes, Windows keeps it busy. The app thread runs the usual event loop
 //! (`app::run_in`), draws into `Surface` and asks for a repaint.
 
-mod config;
-mod surface;
-
 use crate::app::{self, Host, Now};
 use crate::paths;
 use crate::tariff::Tariff;
 use crate::theme::palette;
 use crate::ui::wave::Bands;
 use crate::visibility::Seen;
-use config::{Config, Place};
+use crate::window::config::{self, Config, Place};
+use crate::window::status;
+use crate::window::surface::{self, Button, Cells, Surface};
 use ratatui::Terminal;
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -29,7 +28,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
-use surface::{Button, Cells, Surface};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -192,7 +190,9 @@ pub fn run(hidden: bool) -> io::Result<()> {
             // Without its screens the window is of no use.
             PostMessageW(window as HWND, WM_DESTROY, 0, 0);
         });
-        if !hidden {
+        if hidden {
+            send(Event::FocusLost); // or it would animate by the clock
+        } else {
             show(hwnd);
         }
 
@@ -526,17 +526,9 @@ fn copy_text(to: &mut [u16], s: &str) {
 unsafe fn update_tray(hwnd: HWND, action: u32) {
     unsafe {
         let now = *shared().status.lock().unwrap_or_else(|e| e.into_inner());
-        let (text, tip) = match now {
-            Some(n) if n.watts < 999.5 => (
-                format!("{:.0}", n.watts),
-                format!("aegis · {:.0} W · {}", n.watts, n.band.label()),
-            ),
-            Some(n) => ("999".into(), format!("aegis · {:.0} W", n.watts)),
-            None => ("—".into(), "aegis · sin datos".into()),
-        };
-        let role = now.map_or(crate::theme::Role::Dim, |n| n.band.role());
+        let (text, color, tip) = status(now);
         let size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()).max(16);
-        let px = surface::tray_icon(&text, palette::FIXED.get(role), size as usize);
+        let px = surface::tray_icon(&text, color, size as usize);
         let mask = vec![0u8; (size * size) as usize]; // alpha decides
         let info = ICONINFO {
             fIcon: 1,

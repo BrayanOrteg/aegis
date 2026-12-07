@@ -11,12 +11,12 @@
 //!   to the same values next run
 //! - corrupt `hourly.tsv` → quarantine + rebuild from raw; history older
 //!   than raw is flagged lost (never silent)
-//! - any write failure → Err, W unmoved
+//! - unreadable `hourly.tsv`, or any write failure → Err, W unmoved
 
 use super::bucket::{Bucket, rollup_hourly};
 use super::clock::Clock;
 use super::csv;
-use super::store::{self, Store};
+use super::store::{self, LoadError, Store};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -31,6 +31,8 @@ pub struct Report {
 
 #[derive(Debug)]
 pub enum IngestError {
+    /// The history exists but cannot be read: folding now would replace it.
+    Read(io::Error),
     Write(io::Error),
 }
 
@@ -59,7 +61,8 @@ fn fold(csv_path: &Path, store: &Store, now: i64) -> Result<Report, IngestError>
 
     let mut existing: BTreeMap<i64, Bucket> = match store.load_hourly() {
         Ok(b) => b.into_iter().map(|b| (b.hour_utc, b)).collect(),
-        Err(_) => {
+        Err(LoadError::Io(e)) => return Err(IngestError::Read(e)),
+        Err(LoadError::Corrupt) => {
             // quarantine + rebuild from raw; anything older than raw is lost
             let _ = store.quarantine_hourly(now);
             BTreeMap::new()

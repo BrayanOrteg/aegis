@@ -153,3 +153,27 @@ fn t_first_run_creates_its_own_data_dir() {
     );
     assert!(store.hourly_path().exists(), "hourly.tsv must be written");
 }
+
+/// A fold killed midway (a shutdown) leaves its lock behind.
+#[test]
+fn t_a_stale_lock_does_not_stop_the_fold() {
+    let f = Fixture::new();
+    f.write_csv(&rows_text(h0(), 10));
+    fs::write(f.store().lock_path(), "1").unwrap();
+    // A clock far past the lock file's real mtime.
+    let r = ingest::run(&f.csv, &f.store(), &clock_at(4_000_000_000)).unwrap();
+    assert!(!r.skipped_locked);
+    assert!(!f.store().lock_path().exists());
+}
+
+/// A history that cannot be read is not an empty one: the fold must not
+/// replace it.
+#[test]
+fn t_unreadable_history_is_left_alone() {
+    let f = Fixture::new();
+    f.write_csv(&rows_text(h0(), 10));
+    fs::create_dir(f.store().hourly_path()).unwrap(); // any read of it fails
+    assert!(ingest::run(&f.csv, &f.store(), &clock_at(h0() + 60)).is_err());
+    assert!(f.store().hourly_path().is_dir());
+    assert_eq!(f.store().load_state(), None);
+}

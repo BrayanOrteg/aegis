@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug)]
 pub enum LoadError {
     Corrupt,
+    /// There may be a history, but it cannot be read right now.
+    Io(io::Error),
 }
 
 pub struct Store {
@@ -38,7 +40,7 @@ impl Store {
         let text = match fs::read_to_string(self.hourly_path()) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(_) => return Ok(Vec::new()),
+            Err(e) => return Err(LoadError::Io(e)),
         };
         let mut out = Vec::new();
         for line in text.lines() {
@@ -86,10 +88,14 @@ impl Store {
             ));
         }
         fs::write(&tmp, body)?;
-        if self.hourly_path().exists() {
-            let _ = fs::rename(self.hourly_path(), self.bak_path());
-        }
-        fs::rename(&tmp, self.hourly_path())
+        let rotated =
+            self.hourly_path().exists() && fs::rename(self.hourly_path(), self.bak_path()).is_ok();
+        fs::rename(&tmp, self.hourly_path()).inspect_err(|_| {
+            // Without this the next fold would find no history and start over.
+            if rotated {
+                let _ = fs::rename(self.bak_path(), self.hourly_path());
+            }
+        })
     }
 
     pub fn load_state(&self) -> Option<i64> {
@@ -112,7 +118,8 @@ impl Store {
 }
 
 /// Non-blocking best-effort lock (no external deps): create-new pid file;
-/// an existing fresh lock (< 15 min) means another ingest is running.
+/// an existing fresh lock (< 15 min) means another ingest is running. An older
+/// one was left by a fold that died, and is removed.
 pub fn acquire_lock(path: &Path, now_epoch: i64) -> io::Result<bool> {
     if let Ok(meta) = fs::metadata(path) {
         let fresh = meta
@@ -124,6 +131,7 @@ pub fn acquire_lock(path: &Path, now_epoch: i64) -> io::Result<bool> {
         if fresh {
             return Ok(false);
         }
+        fs::remove_file(path)?;
     }
     match fs::OpenOptions::new()
         .write(true)

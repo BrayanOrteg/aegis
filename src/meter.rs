@@ -118,6 +118,7 @@ pub fn rewind(csv: &Path, store: &Store, now: i64, ahead: i64) -> io::Result<boo
     let mut hours = store
         .load_hourly()
         .map_err(|e| io::Error::other(format!("{e:?}")))?;
+    let mut profiles = store.load_profiles()?;
 
     let newest = rows
         .iter()
@@ -157,6 +158,7 @@ pub fn rewind(csv: &Path, store: &Store, now: i64, ahead: i64) -> io::Result<boo
     }
 
     hours.retain(|b| b.hour_utc <= now);
+    profiles.retain(|p| p.hour_utc <= now);
     // Where to fold again from. An hour is recomputed whole, so never one that
     // the pruner may have cut into.
     let oldest = rows.first().map_or(now, |r| r.0);
@@ -169,6 +171,7 @@ pub fn rewind(csv: &Path, store: &Store, now: i64, ahead: i64) -> io::Result<boo
     let last_hour = hours.last().map_or(whole, |b| b.hour_utc - 1);
     let from = first.map_or(last_hour, |f| last_hour.min(f - 1)).max(whole);
     store.save_hourly(&hours)?;
+    store.save_profiles(&profiles)?;
     store.save_state(from)?;
     Ok(true)
 }

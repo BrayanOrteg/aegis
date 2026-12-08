@@ -13,6 +13,14 @@ CSV=${CSV:-/var/lib/power-meter/power.csv}
 N=$(id -un)
 INTER=${INTER:-5}
 
+# busctl: 5 ms; powerprofilesctl arranca Python y tarda 110 ms, que cada 5 s
+# eran el 2 % de un nucleo. Queda de respaldo para versiones con otro nombre D-Bus.
+profile() {
+  local p=org.freedesktop.UPower.PowerProfiles v
+  v=$(busctl get-property $p /org/freedesktop/UPower/PowerProfiles $p ActiveProfile 2>/dev/null)
+  if [[ $v == 's "'*'"' ]]; then v=${v#s \"}; echo "${v%\"}"; else powerprofilesctl get 2>/dev/null; fi
+}
+
 prune() { # R4: conserva filas mas nuevas que min(now-2d, W); W = watermark del fold
   local now=${NOW_OVERRIDE:-$(date +%s)} cutoff w
   cutoff=$(( now - 172800 ))
@@ -33,7 +41,7 @@ cmd_log() {
     local e=${prev} g= t cpu= prof=
     e=$(cat "$CPU_DIR/energy_uj" 2>/dev/null) || e=
     g=$(cat "$GPU_FILE" 2>/dev/null) || g=
-    prof=$(powerprofilesctl get 2>/dev/null || true)
+    prof=$(profile || true)
     t=$(date +%s)
     if [[ -n $e && -n $prev && $prev != $e ]]; then
       local d=$(( e - prev )) dt=$(( t - prevt ))

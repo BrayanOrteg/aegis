@@ -9,7 +9,7 @@
 #[cfg(windows)]
 fn main() -> std::io::Result<()> {
     use aegis::data::clock::{Clock, SystemClock, local_tz};
-    use aegis::data::{ingest, store::Store};
+    use aegis::data::{ingest, space, store::Store};
     use aegis::{meter, paths, sensors::Sensors};
     use chrono::Offset;
     use std::os::windows::fs::OpenOptionsExt;
@@ -69,6 +69,7 @@ fn main() -> std::io::Result<()> {
         let _ = meter::append(&csv, now, &sensors.read());
         if (now - folded).abs() >= FOLD_S {
             folded = now;
+            let _ = space::record(&store.dir, now);
             let _ = ingest::run(&csv, &store, &SystemClock);
         }
         if (now - pruned).abs() >= PRUNE_S {

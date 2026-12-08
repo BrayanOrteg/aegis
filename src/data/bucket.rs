@@ -46,12 +46,7 @@ pub fn rollup_hourly(samples: &[Sample]) -> Vec<Bucket> {
             }
             continue;
         }
-        let mut t0 = a.t_utc;
-        while t0 < b.t_utc {
-            let hour_end = (t0.div_euclid(HOUR_S as i64) + 1) * HOUR_S as i64;
-            let seg_end = hour_end.min(b.t_utc);
-            let len = (seg_end - t0) as u32;
-            let key = t0.div_euclid(HOUR_S as i64) * HOUR_S as i64;
+        for (key, len) in split_hours(a.t_utc, b.t_utc) {
             let bk = map.entry(key).or_insert(Bucket {
                 hour_utc: key,
                 ..Default::default()
@@ -64,7 +59,60 @@ pub fn rollup_hourly(samples: &[Sample]) -> Vec<Bucket> {
                 bk.gpu_uj += (w * len as f64 * 1e6) as u64;
                 bk.gpu_covered_s += len;
             }
-            t0 = seg_end;
+        }
+    }
+    map.into_values().collect()
+}
+
+/// `[t0, t1]` cut at the hours: each hour it touches, and its seconds there.
+fn split_hours(mut t0: i64, t1: i64) -> impl Iterator<Item = (i64, u32)> {
+    std::iter::from_fn(move || {
+        let hour = t0.div_euclid(HOUR_S as i64) * HOUR_S as i64;
+        let end = (hour + HOUR_S as i64).min(t1);
+        let len = (end - t0) as u32;
+        (t0 < t1).then(|| {
+            t0 = end;
+            (hour, len)
+        })
+    })
+}
+
+/// What one hour spent in one power profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileHour {
+    pub hour_utc: i64,
+    pub profile: String,
+    pub covered_s: u32,
+    pub cpu_uj: u64,
+    pub gpu_uj: u64,
+}
+
+/// The same intervals as [`rollup_hourly`], split by profile and sorted by
+/// hour and name. Time with no known profile is left out.
+pub fn rollup_profiles(samples: &[Sample]) -> Vec<ProfileHour> {
+    let mut sorted: Vec<&Sample> = samples.iter().collect();
+    sorted.sort_by_key(|s| s.t_utc);
+    let mut map: BTreeMap<(i64, &str), ProfileHour> = BTreeMap::new();
+    for pair in sorted.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let Some(profile) = b.profile.as_deref() else {
+            continue;
+        };
+        if !(1..=MAX_DT).contains(&(b.t_utc - a.t_utc)) {
+            continue;
+        }
+        let uj = |w: Option<f64>, len: u32| (w.unwrap_or(0.0) * len as f64 * 1e6) as u64;
+        for (hour, len) in split_hours(a.t_utc, b.t_utc) {
+            let p = map.entry((hour, profile)).or_insert_with(|| ProfileHour {
+                hour_utc: hour,
+                profile: profile.into(),
+                covered_s: 0,
+                cpu_uj: 0,
+                gpu_uj: 0,
+            });
+            p.covered_s += len;
+            p.cpu_uj += uj(b.cpu_w, len);
+            p.gpu_uj += uj(b.gpu_w, len);
         }
     }
     map.into_values().collect()

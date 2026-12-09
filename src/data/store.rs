@@ -1,7 +1,7 @@
 //! Persistence of derived data. Single-writer invariant: only `--ingest`
 //! calls the write functions; the TUI uses the read functions only.
 
-use crate::data::bucket::Bucket;
+use crate::data::bucket::{Bucket, ProfileHour};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -38,6 +38,11 @@ impl Store {
     }
     pub fn bak_path(&self) -> PathBuf {
         self.dir.join("hourly.tsv.bak")
+    }
+    /// Next to `hourly.tsv` and not in it: older versions take a line
+    /// with more columns for a corrupt history.
+    pub fn profiles_path(&self) -> PathBuf {
+        self.dir.join("profiles.tsv")
     }
     pub fn state_path(&self) -> PathBuf {
         self.dir.join("ingest.state")
@@ -98,7 +103,6 @@ impl Store {
         fs::create_dir_all(&self.dir)?;
         let mut sorted: Vec<&Bucket> = buckets.iter().collect();
         sorted.sort_by_key(|b| b.hour_utc);
-        let tmp = self.dir.join("hourly.tsv.tmp");
         let mut body = String::with_capacity(sorted.len() * 48);
         for b in sorted {
             body.push_str(&format!(
@@ -106,14 +110,60 @@ impl Store {
                 b.hour_utc, b.cpu_uj, b.gpu_uj, b.cpu_covered_s, b.gpu_covered_s, b.dropped_gaps
             ));
         }
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(body.as_bytes())?;
-        f.sync_all()?; // on disk before it takes the old one's place
-        drop(f);
+        let tmp = self.write_tmp("hourly.tsv.tmp", &body)?;
         if self.hourly_path().exists() {
             let _ = fs::copy(self.hourly_path(), self.bak_path());
         }
         replace(&tmp, &self.hourly_path())
+    }
+
+    fn write_tmp(&self, name: &str, body: &str) -> io::Result<PathBuf> {
+        let tmp = self.dir.join(name);
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(body.as_bytes())?;
+        f.sync_all()?; // on disk before it takes the old one's place
+        Ok(tmp)
+    }
+
+    /// A damaged line is skipped: it costs that line, not the history.
+    pub fn load_profiles(&self) -> io::Result<Vec<ProfileHour>> {
+        let bytes = match fs::read(self.profiles_path()) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let parse = |line: &str| {
+            let f: Vec<&str> = line.split('\t').collect();
+            let [hour, profile, covered, cpu, gpu] = f[..] else {
+                return None;
+            };
+            Some(ProfileHour {
+                hour_utc: hour.parse().ok()?,
+                profile: profile.into(),
+                covered_s: covered.parse().ok()?,
+                cpu_uj: cpu.parse().ok()?,
+                gpu_uj: gpu.parse().ok()?,
+            })
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        Ok(text.lines().filter_map(parse).collect())
+    }
+
+    /// Writes them in the order given: by hour, then by name.
+    pub fn save_profiles(&self, profiles: &[ProfileHour]) -> io::Result<()> {
+        let body: String = profiles
+            .iter()
+            .map(|p| {
+                format!(
+                    "{}\t{}\t{}\t{}\t{}\n",
+                    p.hour_utc, p.profile, p.covered_s, p.cpu_uj, p.gpu_uj
+                )
+            })
+            .collect();
+        replace(
+            &self.write_tmp("profiles.tsv.tmp", &body)?,
+            &self.profiles_path(),
+        )
     }
 
     pub fn load_state(&self) -> Option<i64> {

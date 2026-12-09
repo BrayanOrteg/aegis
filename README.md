@@ -290,6 +290,12 @@ panel frame and slows the wave to stay near 0.8 % of a core, between 20 and
   (~15–40 W) are not software-measurable.
 - Single-user, per-machine history. Raw CSV is machine-wide; derived data is
   in `$XDG_DATA_HOME/aegis/`.
+- The fold writes three histories: `hourly.tsv` (energy), `profiles.tsv` (the
+  same hours split by power profile) and `space.tsv` (free space of the system
+  volume, a row every 10 min, ~2.5 MB a year). No screen reads the last two
+  yet; they are recorded now because they cannot be rebuilt later.
+- `hourly.tsv` keeps its six columns: an older aegis would take any other
+  number for a corrupt history.
 - v1 prunes nothing from derived data. Raw is pruned by `power-meter` per R4.
   Raw grows ~1.1 MB/day while the fold is stalled; ~2.2 MB steady otherwise.
 - Privacy gate: `make privacy` (part of `make check`) fails if `/home/brayan`

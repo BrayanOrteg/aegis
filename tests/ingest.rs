@@ -1,6 +1,6 @@
 use aegis::data::clock::FixedClock;
-use aegis::data::ingest;
 use aegis::data::store::Store;
+use aegis::data::{ingest, space};
 use chrono::{TimeZone, Utc};
 use std::fs;
 use std::path::PathBuf;
@@ -228,4 +228,72 @@ fn t_a_lock_from_the_future_does_not_stop_the_fold() {
     // A clock far behind the lock file's real mtime.
     let r = ingest::run(&f.csv, &f.store(), &clock_at(1_000_000_000)).unwrap();
     assert!(!r.skipped_locked);
+}
+
+/// Each power profile gets its own share of the hour, kept after the raw rows
+/// are gone. An unknown profile has no share.
+#[test]
+fn t_profiles_split_the_hour_and_outlive_the_raw_rows() {
+    let f = Fixture::new();
+    let row = |k: i64, profile: &str| format!("{},100.0,50.0,{profile}\n", h0() + k * 5);
+    let body: String = (0..=720)
+        .map(|k| match k {
+            0..=240 => row(k, "power-saver"),
+            241..=600 => row(k, "balanced"),
+            _ => row(k, ""),
+        })
+        .collect();
+    f.write_csv(&body);
+    ingest::run(&f.csv, &f.store(), &clock_at(h0() + 3600)).unwrap();
+    let profiles = f.store().load_profiles().unwrap();
+    let got: Vec<_> = profiles
+        .iter()
+        .map(|p| (p.hour_utc, p.profile.as_str(), p.covered_s, p.cpu_uj))
+        .collect();
+    let uj = |s: u64| s * 100 * 1_000_000;
+    assert_eq!(
+        got,
+        [
+            (h0(), "balanced", 1800, uj(1800)),
+            (h0(), "power-saver", 1200, uj(1200)),
+        ]
+    );
+
+    // the pruner leaves only the end of that hour
+    f.write_csv(&(500..=720).map(|k| row(k, "balanced")).collect::<String>());
+    ingest::run(&f.csv, &f.store(), &clock_at(h0() + 3700)).unwrap();
+    assert_eq!(f.store().load_profiles().unwrap(), profiles);
+}
+
+/// Older versions call `hourly.tsv` corrupt, and set it aside, when a line
+/// does not have exactly six fields.
+#[test]
+fn t_hourly_keeps_its_six_columns() {
+    let f = Fixture::new();
+    f.write_csv(&rows_text(h0(), 10));
+    ingest::run(&f.csv, &f.store(), &clock_at(h0() + 60)).unwrap();
+    let hourly = String::from_utf8(f.hourly_bytes()).unwrap();
+    assert!(hourly.lines().all(|l| l.split('\t').count() == 6));
+}
+
+/// A power cut leaves half a row: the next one starts on its own line.
+#[test]
+fn t_free_space_is_appended_after_a_torn_row() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("new");
+    space::record(&dir, h0()).unwrap();
+    let file = dir.join("space.tsv");
+    let mut text = fs::read_to_string(&file).unwrap();
+    text.push_str("180000");
+    fs::write(&file, &text).unwrap();
+    space::record(&dir, h0() + 600).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(lines.len(), 3);
+    for (line, t) in [(&lines[0], h0()), (&lines[2], h0() + 600)] {
+        assert_eq!(line[0], t.to_string());
+        let n: Vec<u64> = line[2..].iter().map(|v| v.parse().unwrap()).collect();
+        assert_eq!(n.len(), 3);
+        assert!(n[0] >= n[1] && n[1] >= n[2] && n[0] > 0, "{n:?}");
+    }
 }

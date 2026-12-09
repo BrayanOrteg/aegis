@@ -9,13 +9,13 @@
 //!   pruner already cut into covers less than what is stored, and stays
 //! - W (the newest row folded) only tells the pruner what it may drop
 //! - commit order under lock: `hourly.tsv` (canonical, `.bak` rotated) →
-//!   `ingest.state`; a crash before the state update re-folds the same hours
+//!   `profiles.tsv` (the same hours by power profile) → `ingest.state`; a crash before the state update re-folds the same hours
 //!   to the same values next run
 //! - corrupt `hourly.tsv` → quarantine + rebuild from raw; history older
 //!   than raw is flagged lost (never silent)
 //! - unreadable `hourly.tsv`, or any write failure → Err, W unmoved
 
-use super::bucket::{Bucket, rollup_hourly};
+use super::bucket::{Bucket, ProfileHour, rollup_hourly, rollup_profiles};
 use super::clock::Clock;
 use super::csv;
 use super::store::{self, LoadError, Store};
@@ -89,6 +89,7 @@ fn fold(csv_path: &Path, store: &Store, now: i64) -> Result<Report, IngestError>
     store
         .save_hourly(&existing.into_values().collect::<Vec<_>>())
         .map_err(IngestError::Write)?;
+    fold_profiles(&rows, store)?;
     store.save_state(w_new).map_err(IngestError::Write)?;
 
     Ok(Report {
@@ -97,4 +98,28 @@ fn fold(csv_path: &Path, store: &Store, now: i64) -> Result<Report, IngestError>
         history_lost_before: if rebuilt { Some(w_old) } else { None },
         skipped_locked: false,
     })
+}
+
+/// The rules of `hourly.tsv`: an hour is replaced whole, unless the raw rows
+/// left cover less of it than what is stored.
+fn fold_profiles(rows: &[csv::Sample], store: &Store) -> Result<(), IngestError> {
+    let by_hour = |all: Vec<ProfileHour>| {
+        let mut hours: BTreeMap<i64, Vec<ProfileHour>> = BTreeMap::new();
+        for p in all {
+            hours.entry(p.hour_utc).or_default().push(p);
+        }
+        hours
+    };
+    let covered = |hour: &[ProfileHour]| hour.iter().map(|p| p.covered_s).sum::<u32>();
+    let mut stored = by_hour(store.load_profiles().map_err(IngestError::Read)?);
+    for (hour, fresh) in by_hour(rollup_profiles(rows)) {
+        if stored
+            .get(&hour)
+            .is_none_or(|old| covered(&fresh) >= covered(old))
+        {
+            stored.insert(hour, fresh);
+        }
+    }
+    let all: Vec<ProfileHour> = stored.into_values().flatten().collect();
+    store.save_profiles(&all).map_err(IngestError::Write)
 }

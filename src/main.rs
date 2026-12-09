@@ -1,6 +1,6 @@
 use aegis::app;
-use aegis::data::clock::SystemClock;
-use aegis::data::{ingest, store::Store};
+use aegis::data::clock::{Clock, SystemClock};
+use aegis::data::{ingest, space, store::Store};
 use aegis::paths;
 use aegis::tariff::Tariff;
 use aegis::theme::{Theme, dms};
@@ -13,6 +13,9 @@ fn main() {
             let store = Store {
                 dir: paths::data_dir(),
             };
+            if let Err(e) = space::record(&store.dir, SystemClock.now().timestamp()) {
+                eprintln!("free space not recorded: {e}");
+            }
             match ingest::run(&paths::csv(), &store, &SystemClock) {
                 Ok(r) if r.skipped_locked => {
                     println!("ingest: another fold is running, skipped");

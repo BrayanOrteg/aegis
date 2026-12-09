@@ -58,6 +58,8 @@ struct Shared {
     /// Someone can see the window.
     seen: AtomicBool,
     mini: AtomicBool,
+    /// The screen wants the pointer's moves (Home's eye).
+    motion: AtomicBool,
     /// Counts drawn frames, so a resize can wait for its own.
     frames: AtomicU32,
     status: Mutex<Option<Now>>,
@@ -85,6 +87,10 @@ struct Ui {
     tray: Cell<HICON>,
     taskbar_created: Cell<u32>,
     pressed: Cell<Option<Button>>,
+    /// The cell the pointer was last reported on.
+    pointer_cell: Cell<Option<(u16, u16)>>,
+    /// Wheel turned but not yet a whole step (a touchpad's small deltas).
+    wheel: Cell<i32>,
 }
 
 thread_local! {
@@ -97,6 +103,8 @@ thread_local! {
         tray: Cell::new(null_mut()),
         taskbar_created: Cell::new(0),
         pressed: Cell::new(None),
+        pointer_cell: Cell::new(None),
+        wheel: Cell::new(0),
     } };
 }
 
@@ -131,6 +139,7 @@ pub fn run(hidden: bool) -> io::Result<()> {
             surface: Box::leak(Box::new(Mutex::new(Surface::new(config.opacity)))),
             seen: AtomicBool::new(false),
             mini: AtomicBool::new(false),
+            motion: AtomicBool::new(false),
             frames: AtomicU32::new(0),
             status: Mutex::new(None),
         });
@@ -272,6 +281,10 @@ impl Host for Window {
         // SAFETY: posting to our own window; it is ignored once it is gone.
         unsafe { PostMessageW(self.window as HWND, MSG_HIDE, 0, 0) };
         false
+    }
+
+    fn want_motion(&mut self, on: bool) {
+        shared().motion.store(on, Relaxed);
     }
 }
 
@@ -815,7 +828,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 };
                 TrackMouseEvent(&mut t);
             }
-            WM_NCMOUSELEAVE | WM_MOUSELEAVE => set_hover(hwnd, None),
+            WM_NCMOUSELEAVE | WM_MOUSELEAVE => {
+                UI.with(|u| u.pointer_cell.set(None));
+                set_hover(hwnd, None);
+            }
             WM_NCLBUTTONDOWN if button_of(wp).is_some() => {
                 UI.with(|u| u.pressed.set(button_of(wp)));
                 return 0;
@@ -855,6 +871,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 return 0;
             }
 
+            // Only from one cell to another, and only when the screen asks.
+            WM_MOUSEMOVE if !is_mini() => {
+                let p = point(lp);
+                let cell = surface().cell_at(p.x, p.y);
+                if UI.with(|u| u.pointer_cell.replace(cell)) != cell
+                    && shared().motion.load(Relaxed)
+                    && let Some((column, row)) = cell
+                {
+                    send(Event::Mouse(MouseEvent {
+                        kind: MouseEventKind::Moved,
+                        column,
+                        row,
+                        modifiers: KeyModifiers::NONE,
+                    }));
+                }
+                return 0;
+            }
+            // A notch is 120; a touchpad sends less, so the rest is kept.
+            WM_MOUSEWHEEL if !is_mini() => {
+                let mut p = point(lp); // on the screen, not the window
+                ScreenToClient(hwnd, &mut p);
+                let total = UI.with(|u| u.wheel.get()) + i32::from((wp >> 16) as i16);
+                let steps = total / 120;
+                UI.with(|u| u.wheel.set(total - steps * 120));
+                if let Some((column, row)) = surface().cell_at(p.x, p.y) {
+                    // forward, away from the user, is up
+                    let kind = if steps > 0 {
+                        MouseEventKind::ScrollUp
+                    } else {
+                        MouseEventKind::ScrollDown
+                    };
+                    for _ in 0..steps.unsigned_abs() {
+                        send(Event::Mouse(MouseEvent {
+                            kind,
+                            column,
+                            row,
+                            modifiers: KeyModifiers::NONE,
+                        }));
+                    }
+                }
+                return 0;
+            }
             WM_KEYDOWN => {
                 if let Some(k) = key(wp) {
                     send_key(k);

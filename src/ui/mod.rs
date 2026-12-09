@@ -3,6 +3,7 @@
 pub mod cat;
 pub mod dots;
 pub mod es;
+pub mod eye;
 pub mod halftone;
 pub mod kit;
 pub mod tabs;

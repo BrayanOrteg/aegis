@@ -699,7 +699,7 @@ fn draw(buf: &mut Buffer, area: Rect, cal: &Calendar, ctx: &FrameCtx) -> Vec<(Re
         p.text(2, h - 2, " historial no disponible ", Role::Critical);
     }
     let keys = if w >= 104 {
-        " ←→↑↓ mover · [ ] mes · t w m vista · x kWh/$ · ⏎ gráfica · a todo · esc volver "
+        " ←→↑↓ mover · [ ] mes · t w m vista · x kWh/$ · ⏎ gráfica · a todo · esc panel "
     } else {
         " ←→↑↓ [ ] · t w m · x · ⏎ · esc "
     };

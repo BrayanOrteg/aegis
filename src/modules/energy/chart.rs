@@ -183,6 +183,9 @@ pub struct Chart {
     /// The day the range is around; `None` = today.
     anchor: Option<NaiveDate>,
     pub money: bool,
+    /// Where Esc goes from here, for the bottom line: `panel` or
+    /// `calendario`.
+    pub back: &'static str,
     /// When the drawing started, and the clock now. `None` = not yet.
     t0: Option<f64>,
     t: f64,
@@ -573,13 +576,21 @@ impl Chart {
         if w - 2 - len(&clock) > 22 {
             p.text(w - 2 - len(&clock), 0, &clock, Role::Dim);
         }
-        let keys = if w >= 104 {
-            " ←→ anterior/siguiente · t w m a periodo · x kWh/$ · espacio repetir · clic detalle · esc volver "
+        let back = if self.back.is_empty() {
+            "volver"
         } else {
-            " ←→ · t w m a · x · espacio · esc "
+            self.back
         };
-        if len(keys) < w - 4 {
-            p.text(2, h - 1, keys, Role::Dim);
+        let long = format!(
+            " ←→ anterior/siguiente · t w m a periodo · x kWh/$ · espacio repetir · clic detalle · esc {back} "
+        );
+        let keys = if len(&long) < w - 4 {
+            long
+        } else {
+            format!(" ←→ · t w m a · x · espacio · esc {back} ")
+        };
+        if len(&keys) < w - 4 {
+            p.text(2, h - 1, &keys, Role::Dim);
         }
         p.set(0, 2, '├', Role::Border);
         p.c.hline(1, w - 2, 2, '─', border);

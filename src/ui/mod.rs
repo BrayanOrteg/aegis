@@ -5,4 +5,5 @@ pub mod dots;
 pub mod es;
 pub mod halftone;
 pub mod kit;
+pub mod tabs;
 pub mod wave;

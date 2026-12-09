@@ -134,3 +134,40 @@ fn unknown_visibility_draws_new_data() {
     a.feed(sample());
     assert!(a.dirty);
 }
+
+fn frame(a: &mut App, w: u16, h: u16) -> Vec<String> {
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+    term.draw(|f| a.draw(f, chrono::Utc::now(), false)).unwrap();
+    let buf = term.backend().buffer().clone();
+    (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect())
+        .collect()
+}
+
+/// The bar sits in the second row, under the screen's own top edge, and a
+/// click on it changes tabs.
+#[test]
+fn energy_has_the_tab_bar_in_its_second_row() {
+    let mut a = app();
+    let rows = frame(&mut a, 100, 31);
+    assert!(rows[0].starts_with("╭─ aegis"), "{}", rows[0]);
+    assert!(rows[1].contains(" 1 Energía "), "{}", rows[1]);
+    assert!(rows[30].starts_with("╰"), "{}", rows[30]);
+
+    let (r, _) = a
+        .tabs
+        .iter()
+        .find(|(_, t)| *t == Tab::Energy)
+        .copied()
+        .unwrap();
+    assert_eq!(r.y, 1);
+}
+
+/// The bar costs a row: the calendar needs 60×21.
+#[test]
+fn the_bar_adds_a_row_to_the_smallest_size() {
+    let mut a = app();
+    a.on_event(key(KeyCode::Char('t')), &mut Fake::new());
+    assert!(frame(&mut a, 60, 20)[9].contains("necesita al menos 60×21"));
+    assert!(frame(&mut a, 60, 21)[1].contains("Energía"));
+}

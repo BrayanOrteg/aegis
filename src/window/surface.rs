@@ -31,7 +31,7 @@ const MINI_PAD: f32 = 10.0;
 /// The mini window's grid.
 pub const MINI: (usize, usize) = (30, 4);
 /// The smallest grid every screen accepts.
-pub const MIN: (usize, usize) = (60, 20);
+pub const MIN: (usize, usize) = (60, 21);
 pub const DEFAULT: (usize, usize) = (112, 35);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -759,7 +759,8 @@ mod tests {
             assert_eq!((s.cols, s.rows), MIN);
             assert_eq!(s.cell_at(5, 5), None, "the title bar is not a cell");
             assert_eq!(s.cell_at(1, s.title_height()), Some((0, 1)));
-            assert_eq!(s.cell_at(w - 1, h - 1), Some((59, 19)));
+            let last = ((MIN.0 - 1) as u16, (MIN.1 - 1) as u16);
+            assert_eq!(s.cell_at(w - 1, h - 1), Some(last));
             assert_eq!(s.button_at(w - 2, 2), Some(Button::Close));
             assert_eq!(s.button_at(20, 2), None);
         }

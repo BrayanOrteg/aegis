@@ -17,12 +17,13 @@ use crate::ui::wave::{Band, Bands};
 use crate::visibility::{Seen, Visibility};
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
-use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEventKind,
 };
+use ratatui::layout::Rect;
 use ratatui::widgets::Block;
+use ratatui::{Frame, Terminal};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -259,6 +260,8 @@ pub struct App {
     /// Out of sight and without focus: new data waits for it to be seen.
     hidden: bool,
     clicks: Clicks,
+    /// Where the last frame drew the tab bar.
+    pub tabs: crate::ui::tabs::Hits,
     /// Tells the worker to read now (`r`).
     kick: Sender<()>,
 }
@@ -283,6 +286,7 @@ impl App {
             focused: true,
             hidden: false,
             clicks: Clicks::default(),
+            tabs: Vec::new(),
             kick,
         }
     }
@@ -363,6 +367,7 @@ impl App {
                 self.chart.money = self.calendar.money;
                 self.chart.open(None, today);
                 self.nav.open(Screen::Chart);
+                self.chart.back = self.back_from_chart();
                 return Action::Redraw;
             }
             (Screen::Live, Some(r)) => {
@@ -400,6 +405,15 @@ impl App {
         self.chart.money = self.calendar.money;
         self.chart.open(Some(self.calendar.span()), day);
         self.nav.open(Screen::Chart);
+        self.chart.back = self.back_from_chart();
+    }
+
+    /// The level under the chart, named for its bottom line.
+    fn back_from_chart(&self) -> &'static str {
+        match self.nav.path() {
+            [.., Screen::Calendar, Screen::Chart] => "calendario",
+            _ => "panel",
+        }
     }
 
     /// The keys every screen shares. False when the loop must end.
@@ -435,6 +449,12 @@ impl App {
     fn on_click(&mut self, col: u16, row: u16) {
         let today = self.today();
         let double = self.clicks.press(Instant::now(), col, row);
+        let at = ratatui::layout::Position::new(col, row);
+        if let Some(&(_, tab)) = self.tabs.iter().find(|(r, _)| r.contains(at)) {
+            self.dirty |= self.nav.go(tab);
+            self.stay_on_energy();
+            return;
+        }
         if self.nav.tab() != Tab::Energy {
             return;
         }
@@ -477,6 +497,52 @@ impl App {
             self.dirty = true;
         }
         self.hidden = hidden;
+    }
+
+    /// One frame of the current screen. `mini`: only the mini panel.
+    pub fn draw(&mut self, f: &mut Frame, now: DateTime<Utc>, mini: bool) {
+        let screen = self.nav.current();
+        let area = f.area();
+        // Every screen but Home and the mini panel has the tab bar, one row
+        // more than the screen itself needs.
+        let bar = u16::from(!mini);
+        // A terminal-level refusal, so no screen can skip it (the panel has
+        // its own smaller layouts).
+        let min = match screen {
+            _ if mini => (0, 0),
+            Screen::Live => (live::MIN_W, live::MIN_H + bar),
+            Screen::Calendar => (calendar::MIN_W, calendar::MIN_H + bar),
+            Screen::Chart => (chart::MIN_W, chart::MIN_H + bar),
+        };
+        self.tabs.clear();
+        let theme = &self.theme;
+        if area.width < min.0 || area.height < min.1 {
+            crate::modules::refuse(f, area, theme, min);
+            return;
+        }
+        f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
+        let ctx = FrameCtx {
+            theme,
+            tariff: &self.tariff,
+            now,
+            tz: self.tz,
+            price: self.price,
+        };
+        let inner = Rect {
+            y: area.y + bar,
+            height: area.height - bar,
+            ..area
+        };
+        match screen {
+            _ if mini => self.live.render_mini(f, area, &ctx),
+            Screen::Live => self.live.render(f, inner, &ctx),
+            Screen::Calendar => self.calendar.render(f, inner, &ctx),
+            Screen::Chart => self.chart.render(f, inner, &ctx),
+        }
+        if !mini {
+            crate::ui::tabs::raise(f.buffer_mut(), area);
+            self.tabs = crate::ui::tabs::draw(f.buffer_mut(), area, &self.nav, theme.roles());
+        }
     }
 
     /// Hand a worker event to the screens that use it.
@@ -599,36 +665,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
 
         let started = Instant::now();
         let mini = host.mini();
-        terminal.draw(|f| {
-            let area = f.area();
-            // A terminal-level refusal, so no screen can skip it (the panel
-            // has its own smaller layouts).
-            let min = match screen {
-                _ if mini => (0, 0),
-                Screen::Live => (live::MIN_W, live::MIN_H),
-                Screen::Calendar => (calendar::MIN_W, calendar::MIN_H),
-                Screen::Chart => (chart::MIN_W, chart::MIN_H),
-            };
-            let theme = &app.theme;
-            if area.width < min.0 || area.height < min.1 {
-                crate::modules::refuse(f, area, theme, min);
-                return;
-            }
-            f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
-            let ctx = FrameCtx {
-                theme,
-                tariff: &app.tariff,
-                now,
-                tz: app.tz,
-                price: app.price,
-            };
-            match screen {
-                _ if mini => app.live.render_mini(f, area, &ctx),
-                Screen::Live => app.live.render(f, area, &ctx),
-                Screen::Calendar => app.calendar.render(f, area, &ctx),
-                Screen::Chart => app.chart.render(f, area, &ctx),
-            }
-        })?;
+        terminal.draw(|f| app.draw(f, now, mini))?;
         if panel {
             pacer.record(started.elapsed());
         }

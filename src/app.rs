@@ -10,7 +10,7 @@ use crate::data::store::{LoadError, Store};
 use crate::modules::energy::calendar::{self, Calendar, Go, Span};
 use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
-use crate::screen::{Clicks, Nav, Range, Screen};
+use crate::screen::{Clicks, Nav, Range, Screen, Tab};
 use crate::tariff::{Price, Tariff};
 use crate::theme::{Theme, dms};
 use crate::ui::wave::{Band, Bands};
@@ -248,7 +248,8 @@ fn event_loop<B: Backend<Error = io::Error>>(
     let mut chart = Chart::default();
     let mut calendar = Calendar::default();
     let mut clicks = Clicks::default();
-    let mut nav = Nav::new(Screen::Live);
+    let mut nav = Nav::new();
+    nav.go(Tab::Energy);
     let mut price = Price::default();
     let mut pacer = Pacer::new(fps_env());
 
@@ -307,7 +308,9 @@ fn event_loop<B: Backend<Error = io::Error>>(
                     }
                     // One level up; at the root Esc does nothing (only q quits).
                     if matches!(k.code, KeyCode::Esc | KeyCode::Backspace) {
-                        nav.back();
+                        if nav.path().len() > 1 {
+                            nav.back();
+                        }
                         dirty = true;
                         continue;
                     }

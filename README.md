@@ -1,38 +1,73 @@
 # aegis
 
 Live power consumption and energy history TUI for this PC. Rust + ratatui.
-Design: `docs/designs/aegis.md` (project root, rev. 3).
+Design: `docs/designs/aegis.md` (project root, rev. 3), and for the tabs and
+the new screens `docs/designs/aegis-pantallas.md`.
 
-Three screens, each one level deeper than the last:
+aegis opens on **Home**: an eye with the Geass sigil, and the screens it
+leads to, each with one live figure. A tab bar on every other screen, and
+the keys `0` to `4`, move between them:
+
+| key | screen | |
+|---|---|---|
+| `0` | Inicio (Home) | the eye and the four destinations |
+| `1` | Energía | what the PC draws, and what it has used |
+| `2` | Sistema | not yet: dimmed |
+| `3` | Sensores | not yet: dimmed |
+| `4` | Disco | not yet: dimmed |
+
+Energy has three levels, each one deeper than the last:
 
 - **Panel**: what the PC draws now, and what today, this week and this month
   have used.
 - **Calendar**: the month by day, with the day, week or month selected.
 - **Chart**: the energy or money of a range, adding up hour by hour.
 
-The screens are in Spanish; the code and its documentation are in English.
+Each tab keeps where it was left: Energy comes back on the calendar it was
+showing. The screens are in Spanish; the code and its documentation are in
+English.
 
 ## Keys
 
-| key | panel | calendar | chart |
-|---|---|---|---|
-| `t` `w` `m` | open the calendar on today's day / week / month | select day / week / month; the current one again goes back to today | same, for the range |
-| `a` | chart of the whole record | chart of the whole record | the whole record |
-| arrows | | `←` `→` one selection, `↑` `↓` a week (a month in month view) | `←` `→` previous / next range |
-| `[` `]` | | previous / next month | previous / next range |
-| `Home` | | today | today |
-| `Enter` | | chart of the selection | |
-| `x` | | kWh ↔ money | kWh ↔ money |
-| space | | | draw it again |
+A key goes first to the screen, and only if the screen does not use it to
+the keys every screen shares: `0`–`4` change tabs, `Esc` / `Backspace` undo
+one thing (on Energy, go up one level; from its panel, to Home; at Home,
+nothing), `c` switches fixed ↔ dynamic colours, `r` re-reads the data now,
+`q` quits (in the window, hides it). The bottom line says where `Esc` goes.
 
-Everywhere: `Esc` / `Backspace` go up one level, `l` goes to the panel, `c`
-switches fixed ↔ dynamic colours, `p` switches the price reading, `r` re-reads
-the data now, `q` quits.
+| key | Home | panel | calendar | chart |
+|---|---|---|---|---|
+| arrows | move the selection | | `←` `→` one selection, `↑` `↓` a week (a month in month view) | `←` `→` previous / next range |
+| `Enter` | open the selection | | chart of the selection | |
+| `t` `w` `m` | | open the calendar on today's day / week / month | select day / week / month; the current one again goes back to today | same, for the range |
+| `a` | | chart of the whole record | chart of the whole record | the whole record |
+| `[` `]` | | | previous / next month | previous / next range |
+| `Home` | | | today | today |
+| `x` | | | kWh ↔ money | kWh ↔ money |
+| space | | | | draw it again |
+| `l` | | | the panel | the panel |
+| `p` | | the price reading | the price reading | the price reading |
 
-The mouse is click-only: Hoy / Semana / Mes on the panel, a day on the calendar
-(double click opens its chart), and the chart's tabs, arrows and curve (a click
-on the curve shows that hour). No hover, no scroll, no motion tracking: motion
-events would turn every pointer move into a redraw.
+`l` and `p` belong to Energy and mean nothing elsewhere.
+
+The mouse clicks: the tabs, a destination on Home, Hoy / Semana / Mes on
+the panel, a day on the calendar (double click opens its chart), and the
+chart's tabs, arrows and curve (a click on the curve shows that hour). The
+wheel moves Home's selection. No hover: the only motion followed is the
+pointer's, by Home's eye, in the window, from one cell to another, while
+Home is up. Elsewhere, and in a terminal, motion would turn every pointer
+move into a redraw, and the eye follows the selection.
+
+## Home
+
+The eye looks at what was used last, the pointer or the selection, and
+after 3 s without either it goes back to its resting look. It moves at most
+20 frames a second, paced like the panel's wave, and draws nothing while
+still. From 84×24 the eye sits between the destinations; smaller, they are
+a list under a small eye; smaller still, the list alone (from 30×8). The
+sigil needs about 18×5 cells to read: with less, the pupil is a red disc.
+The eye is a pure drawing (`src/ui/eye.rs`), and its reds (`GEASS`,
+`GEASS_GLOW`) are its own, like the cat's orange.
 
 ## Energy totals and money (COP)
 
@@ -63,8 +98,8 @@ aegis measures only this PC and cannot see the rest of the household.
 
 ## Panel
 
-Full from 92×26, compact from 60×18, minimal from 40×10; anything smaller
-refuses with a message.
+Full from 92×27, compact from 60×19, minimal from 40×11 (the tab bar takes
+a row); anything smaller refuses with a message.
 
 The wave at the bottom is the real total watts of the last 5 minutes on a log
 scale. The ripple on top shows how hard the machine is working: its size, speed
@@ -79,14 +114,14 @@ Time without samples has no wave.
 
 ## Calendar
 
-From 60×20; the side panel needs 84 columns. Each day shows its energy (or
+From 60×21 (with the tab bar); the side panel needs 84 columns. Each day shows its energy (or
 cost) and a dot sized against the month's heaviest day; taller cells add mean
 watts and a bar. Comparisons with the average leave today out, because it is
 not over. A cat sleeps under the side panel where there is room (`src/ui/cat.rs`).
 
 ## Chart
 
-From 60×18. The line is the running total; it draws itself in 2.5 s and then
+From 60×19 (with the tab bar). The line is the running total; it draws itself in 2.5 s and then
 stays still. Flags mark round numbers. Inside an hour the energy is spread
 evenly, so on the day view a flag's minute is an estimate (`~20:40`). The dots
 under the line are that hour's use. Time without records is a faint area in
@@ -104,8 +139,9 @@ cat is orange in both.
 
 While it can be seen: focused, or, under niri, on a workspace that some monitor
 shows (`src/visibility.rs` listens to niri's event stream). Elsewhere (tmux,
-ssh, other compositors) only with focus. Out of sight nothing moves and it
-draws only for new data.
+ssh, other compositors) only with focus. Out of sight nothing moves; a
+hidden window keeps new data without drawing it, and draws once when it is
+seen again. Where aegis cannot know (`Seen::Unknown`), it draws new data.
 
 ## The window
 
@@ -114,7 +150,8 @@ draws only for new data.
 
 - The icon by the clock has the watts, in the panel's colors. Click it to show
   or hide the window; its menu has the mini mode and "Salir", which ends it.
-- Closing the window (or `q`) only hides it: it comes back as it was.
+- Closing the window (or `q`) only hides it: it comes back as it was, on
+  the screen it was showing. It is at least 60×21 cells.
 - The first of the title bar's buttons is the mini mode: the watts and the
   wave, always on top. Drag it anywhere; double-click to go back.
 - Drag the title bar to move it, any side or corner to resize it. It remembers
@@ -263,20 +300,29 @@ reading?". RAPL already includes aegis's own draw; the only question is how
 much it adds, and comparing CSV watts with aegis open vs closed cannot see it
 under this desktop's background drift. So it measures the cause: aegis's own
 CPU time in each view, drawing into a pty, 30 s per view, as % of one core.
-Measured 2026-12-06:
+Each screen is reached with its key first. Measured 2026-12-09:
 
-| view | 100×30 | 281×64 |
-|---|---|---|
-| panel | 0.33 | 0.80 |
-| panel, out of sight | 0.03 | 0.03 |
-| calendar, day | 0.17 | 0.57 |
-| calendar, month | 0.00 | 0.57 |
-| chart | 0.03 | 0.10 |
+| view | 100×30 | 281×64 | limit |
+|---|---|---|---|
+| Home, eye still | 0.00 | 0.03 | 1 |
+| panel | 0.27 | 0.80 | 1 |
+| panel, out of sight | 0.03 | 0.00 | 0.1 |
+| calendar, day | 0.17 | 0.60 | 1 |
+| calendar, month | 0.03 | 0.60 | 1 |
+| chart | 0.03 | 0.07 | 1 |
 
-PASS against the 1 % limit (RSS 6–8 MB). The calendar's cost is the cat; at
-100×30 the month view has no room for it. `Pacer` (`src/app.rs`) measures each
-panel frame and slows the wave to stay near 0.8 % of a core, between 20 and
-12 fps; `AEGIS_FPS` (1–60) fixes the rate instead.
+PASS (RSS 6–8 MB). The calendar's cost is the cat; at 100×30 the month view
+has no room for it. `Pacer` (`src/app.rs`) measures each frame of the
+panel's wave and of Home's eye and slows them to stay near 0.8 % of a core,
+between 20 and 12 fps; `AEGIS_FPS` (1–60) fixes the rate instead. A
+terminal sends no pointer moves, so a moving eye is not in the table: drawn
+in-process, a frame takes 0.10 ms at 112×35 (0.2 % at 20 fps) and 0.55 ms
+at 281×64 (1.1 % at 20 fps, which the pacer brings to 0.8 %), and only
+while it moves.
+
+`bash tools/selfcost.sh --app hidden` (or `shown`) measures the `aegis-app`
+already running, for as long as `SECS`, without touching it. Hidden, it
+spent 0.02 % of a core (limit 0.1).
 
 ## Rules that bind every contributor
 

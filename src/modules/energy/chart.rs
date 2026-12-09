@@ -167,6 +167,14 @@ struct Cached {
     sum: Summary,
 }
 
+/// Whether `code` is one of the chart's keys (`on_key`).
+pub fn uses(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::Char('[' | ']' | 'x' | ' ')
+    ) || Range::from_key(code).is_some()
+}
+
 #[derive(Default)]
 pub struct Chart {
     buckets: Vec<Bucket>,

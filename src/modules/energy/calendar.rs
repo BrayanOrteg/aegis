@@ -326,6 +326,16 @@ struct Folded {
     totals: stats::Totals,
 }
 
+/// Whether `code` is one of the calendar's keys (`on_key`).
+pub fn uses(code: KeyCode) -> bool {
+    match code {
+        KeyCode::Char(c) => matches!(c, '[' | ']' | 'x') || Span::from_char(c).is_some(),
+        KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::Enter => true,
+        KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => true,
+        _ => false,
+    }
+}
+
 impl Calendar {
     pub fn span(&self) -> Span {
         self.span

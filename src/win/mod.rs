@@ -44,6 +44,8 @@ const MSG_TRAY: u32 = WM_APP + 1;
 const MSG_STATUS: u32 = WM_APP + 2;
 /// From a second `aegis-app.exe`: show yourself.
 const MSG_SHOW: u32 = WM_APP + 3;
+/// From the app thread: `q`, which was not text.
+const MSG_HIDE: u32 = WM_APP + 4;
 /// A window covered by others needs no animation; checked while unfocused.
 const TIMER_SEEN: usize = 1;
 
@@ -264,6 +266,12 @@ impl Host for Window {
             *s = now;
             unsafe { PostMessageW(self.window as HWND, MSG_STATUS, 0, 0) };
         }
+    }
+
+    fn quit(&mut self) -> bool {
+        // SAFETY: posting to our own window; it is ignored once it is gone.
+        unsafe { PostMessageW(self.window as HWND, MSG_HIDE, 0, 0) };
+        false
     }
 }
 
@@ -855,7 +863,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_CHAR => {
                 match char::from_u32(wp as u32) {
-                    Some('q') => press(hwnd, Button::Close),
                     Some(c) if !c.is_control() => send_key(KeyCode::Char(c)),
                     _ => {}
                 }
@@ -880,6 +887,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             MSG_SHOW => {
                 show(hwnd);
+                return 0;
+            }
+            MSG_HIDE => {
+                press(hwnd, Button::Close);
                 return 0;
             }
             MSG_STATUS => {

@@ -87,6 +87,8 @@ pub enum Msg {
     Show,
     /// Mini ↔ full.
     Mode,
+    /// `q`, after the app decided it is not text.
+    Hide,
     Quit,
 }
 
@@ -307,6 +309,11 @@ impl Host for Screen {
             let _ = self.to.send(Msg::Status(now));
         }
     }
+
+    fn quit(&mut self) -> bool {
+        let _ = self.to.send(Msg::Hide);
+        false
+    }
 }
 
 enum Shell {
@@ -423,6 +430,7 @@ impl App {
             Msg::Show if matches!(self.shell, Some(Shell::Full(_))) => niri::focus(),
             Msg::Show => self.show(),
             Msg::Mode => self.switch_mode(),
+            Msg::Hide => self.hide(),
             Msg::Quit => {
                 self.hide();
                 self.quit = true;
@@ -718,7 +726,6 @@ impl App {
             Keysym::BackSpace => KeyCode::Backspace,
             _ if self.mods.ctrl || self.mods.alt || self.mods.logo => return,
             _ => match e.utf8.as_ref().and_then(|s| s.chars().next()) {
-                Some('q') => return self.hide(),
                 Some(c) if !c.is_control() => KeyCode::Char(c),
                 _ => return,
             },

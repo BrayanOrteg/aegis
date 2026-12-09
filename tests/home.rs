@@ -1,0 +1,143 @@
+//! Home: its three sizes, the look following the mouse, the selection and
+//! the rest, and a still eye that asks for no frames.
+
+use aegis::app::{FrameCtx, Now};
+use aegis::modules::home::{self, Go, Home, Kind};
+use aegis::screen::Tab;
+use aegis::tariff::{Price, Tariff};
+use aegis::theme::Theme;
+use aegis::ui::wave::Band;
+use chrono::{TimeZone, Utc};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::KeyCode;
+
+fn theme() -> Theme {
+    Theme::load("/nonexistent/aegis-test/dms-colors.json")
+}
+
+/// Draws Home at `w`×`h` with 263 W on Energy; returns the text.
+fn draw(home: &Home, w: u16, h: u16) -> String {
+    let theme = theme();
+    let tariff = Tariff::default();
+    let ctx = FrameCtx {
+        theme: &theme,
+        tariff: &tariff,
+        now: Utc.with_ymd_and_hms(2026, 12, 9, 18, 30, 0).unwrap(),
+        tz: chrono_tz::UTC,
+        price: Price::default(),
+    };
+    let now = Some(Now {
+        watts: 263.0,
+        band: Band::Max,
+    });
+    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+    term.draw(|f| home.render(f, f.area(), &ctx, now)).unwrap();
+    let buf = term.backend().buffer().clone();
+    (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn snapshots() {
+    let home = Home::default();
+    insta::assert_snapshot!("home_112x35", draw(&home, 112, 35));
+    insta::assert_snapshot!("home_70x24", draw(&home, 70, 24));
+    insta::assert_snapshot!("home_60x21", draw(&home, 60, 21));
+}
+
+#[test]
+fn sizes() {
+    assert_eq!(home::kind(84, 24), Kind::Big);
+    assert_eq!(home::kind(83, 24), Kind::List);
+    assert_eq!(home::kind(84, 23), Kind::List);
+    assert_eq!(home::kind(30, 8), Kind::List);
+    assert_eq!(home::kind(29, 8), Kind::Refuse);
+    let small = draw(&Home::default(), 34, 8);
+    assert!(
+        small.contains("1 Energía") && small.contains("263 W"),
+        "{small}"
+    );
+}
+
+/// The selection is a 2×2 grid when big; Enter opens what exists.
+#[test]
+fn arrows_select_and_enter_opens_what_exists() {
+    let mut h = Home::default();
+    draw(&h, 112, 35);
+    assert_eq!(h.on_key(KeyCode::Enter, 0.0), Go::Open(Tab::Energy));
+    assert_eq!(h.on_key(KeyCode::Right, 0.0), Go::Redraw);
+    assert_eq!(home::DESTS[h.sel], Tab::System);
+    assert_eq!(h.on_key(KeyCode::Down, 0.0), Go::Redraw);
+    assert_eq!(home::DESTS[h.sel], Tab::Disk);
+    assert_eq!(h.on_key(KeyCode::Enter, 0.0), Go::None, "not in this build");
+    assert_eq!(h.on_key(KeyCode::Char('p'), 0.0), Go::Ignored);
+    assert_eq!(h.on_key(KeyCode::Esc, 0.0), Go::Ignored);
+}
+
+/// Runs the eye until it is still, at 20 frames a second from `t`; returns
+/// the time it stopped and how many frames moved it.
+fn settle(h: &mut Home, mut t: f64) -> (f64, usize) {
+    let mut frames = 0;
+    while let Some(w) = h.wait(t) {
+        assert!(w <= home::REST + 1e-9, "never waits longer than the rest");
+        t += w.max(0.05);
+        frames += usize::from(h.animate(t));
+        assert!(t < 60.0, "it settles");
+    }
+    (t, frames)
+}
+
+#[test]
+fn the_eye_follows_the_mouse_then_rests() {
+    let mut h = Home::default();
+    draw(&h, 112, 35);
+    assert_eq!(h.wait(0.0), None, "still: no frames");
+    h.on_motion(0, 17, 1.0);
+    assert!(h.gaze.target.0 < -0.9, "to the left: {:?}", h.gaze.target);
+    assert!(h.wait(1.0).is_some());
+    let mut t = 1.0;
+    while h.gaze.moving() {
+        t += 0.05;
+        h.animate(t);
+    }
+    assert_eq!(h.gaze.at, h.gaze.target);
+    let (stopped, frames) = settle(&mut h, t);
+    assert!(stopped >= 1.0 + home::REST, "rests after {}", home::REST);
+    assert!(frames > 0);
+    assert_eq!(h.gaze.at, (0.0, 0.0), "the resting look");
+    assert_eq!(h.wait(stopped), None);
+}
+
+#[test]
+fn the_eye_looks_at_the_selection() {
+    let mut h = Home::default();
+    draw(&h, 112, 35);
+    h.on_key(KeyCode::Down, 0.0); // Sensores, bottom left
+    let (x, y) = h.gaze.target;
+    assert!(x < 0.0 && y > 0.0, "{x} {y}");
+    h.on_key(KeyCode::Right, 0.1); // Disco, bottom right
+    let (x, y) = h.gaze.target;
+    assert!(x > 0.0 && y > 0.0, "{x} {y}");
+}
+
+#[test]
+fn a_click_on_a_destination_opens_it() {
+    let mut h = Home::default();
+    let text = draw(&h, 112, 35);
+    let row = text.lines().position(|l| l.contains("1 Energía")).unwrap();
+    let col = text
+        .lines()
+        .nth(row)
+        .unwrap()
+        .chars()
+        .position(|c| c == '1')
+        .unwrap();
+    assert_eq!(
+        h.on_click(col as u16, row as u16, 0.0),
+        Go::Open(Tab::Energy)
+    );
+    assert_eq!(h.on_click(0, 0, 0.0), Go::None);
+}

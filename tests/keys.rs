@@ -80,6 +80,7 @@ fn q_asks_the_host_and_the_host_decides() {
 fn a_key_the_screen_uses_does_not_reach_the_global_keys() {
     let mut a = app();
     let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('1')), &mut h);
     a.on_event(key(KeyCode::Char('t')), &mut h);
     assert_eq!(
         (a.nav.tab(), a.nav.current()),
@@ -149,6 +150,7 @@ fn frame(a: &mut App, w: u16, h: u16) -> Vec<String> {
 #[test]
 fn energy_has_the_tab_bar_in_its_second_row() {
     let mut a = app();
+    a.on_event(key(KeyCode::Char('1')), &mut Fake::new());
     let rows = frame(&mut a, 100, 31);
     assert!(rows[0].starts_with("╭─ aegis"), "{}", rows[0]);
     assert!(rows[1].contains(" 1 Energía "), "{}", rows[1]);
@@ -167,7 +169,58 @@ fn energy_has_the_tab_bar_in_its_second_row() {
 #[test]
 fn the_bar_adds_a_row_to_the_smallest_size() {
     let mut a = app();
+    a.on_event(key(KeyCode::Char('1')), &mut Fake::new());
     a.on_event(key(KeyCode::Char('t')), &mut Fake::new());
     assert!(frame(&mut a, 60, 20)[9].contains("necesita al menos 60×21"));
     assert!(frame(&mut a, 60, 21)[1].contains("Energía"));
+}
+
+/// `l` and `p` are Energy's: elsewhere they mean nothing.
+#[test]
+fn energy_keys_do_nothing_elsewhere() {
+    let mut a = app();
+    let mut h = Fake::new();
+    assert_eq!(a.nav.tab(), Tab::Home, "it opens on Home");
+    let price = a.price;
+    a.on_event(key(KeyCode::Char('p')), &mut h);
+    a.on_event(key(KeyCode::Char('l')), &mut h);
+    a.on_event(key(KeyCode::Char('t')), &mut h);
+    assert_eq!(a.price, price);
+    assert_eq!((a.nav.tab(), a.nav.current()), (Tab::Home, Screen::Live));
+}
+
+/// CUJ 4, and Esc undoing one thing at a time until Home.
+#[test]
+fn tabs_keep_their_place_and_esc_ends_at_home() {
+    let mut a = app();
+    let mut h = Fake::new();
+    for k in ['1', 'm'] {
+        a.on_event(key(KeyCode::Char(k)), &mut h);
+    }
+    a.on_event(key(KeyCode::Char('0')), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Home);
+    a.on_event(key(KeyCode::Char('3')), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Home, "Sensores is not in this build");
+    a.on_event(key(KeyCode::Char('1')), &mut h);
+    assert_eq!(a.nav.current(), Screen::Calendar, "back where it was left");
+    a.on_event(key(KeyCode::Esc), &mut h);
+    assert_eq!((a.nav.tab(), a.nav.current()), (Tab::Energy, Screen::Live));
+    a.on_event(key(KeyCode::Backspace), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Home);
+    a.dirty = false;
+    a.on_event(key(KeyCode::Esc), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Home);
+    assert!(!a.dirty, "nothing to undo at Home");
+}
+
+/// Enter on Home opens the selection; Home has no tab bar.
+#[test]
+fn home_opens_energy_and_has_no_tab_bar() {
+    let mut a = app();
+    let mut h = Fake::new();
+    let rows = frame(&mut a, 112, 35);
+    assert!(!rows[1].contains("Energía"), "{}", rows[1]);
+    assert!(a.tabs.is_empty());
+    a.on_event(key(KeyCode::Enter), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Energy);
 }

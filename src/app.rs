@@ -10,6 +10,7 @@ use crate::data::store::{LoadError, Store};
 use crate::modules::energy::calendar::{self, Calendar, Go, Span};
 use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
+use crate::modules::home::{self, Home};
 use crate::screen::{Clicks, Nav, Range, Screen, Tab};
 use crate::tariff::{Price, Tariff};
 use crate::theme::{Theme, dms};
@@ -249,6 +250,7 @@ pub struct App {
     pub live: Live,
     pub calendar: Calendar,
     pub chart: Chart,
+    pub home: Home,
     pub theme: Theme,
     pub tariff: Tariff,
     /// Which contract rate the money on screen answers for (`p`).
@@ -264,6 +266,8 @@ pub struct App {
     pub tabs: crate::ui::tabs::Hits,
     /// Tells the worker to read now (`r`).
     kick: Sender<()>,
+    /// The animation clock's origin.
+    clock: Instant,
 }
 
 impl App {
@@ -271,13 +275,12 @@ impl App {
         let mut live = Live::default();
         live.tz = tz;
         live.bands = bands;
-        let mut nav = Nav::new();
-        nav.go(Tab::Energy);
         App {
-            nav,
+            nav: Nav::new(),
             live,
             calendar: Calendar::default(),
             chart: Chart::default(),
+            home: Home::default(),
             theme,
             tariff,
             price: Price::default(),
@@ -288,7 +291,13 @@ impl App {
             clicks: Clicks::default(),
             tabs: Vec::new(),
             kick,
+            clock: Instant::now(),
         }
+    }
+
+    /// Seconds on the animation clock.
+    pub fn t(&self) -> f64 {
+        self.clock.elapsed().as_secs_f64()
     }
 
     fn today(&self) -> NaiveDate {
@@ -304,6 +313,18 @@ impl App {
             Event::Key(k) if k.kind == KeyEventKind::Press => return self.on_key(k, host),
             Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
                 self.on_click(m.column, m.row);
+            }
+            Event::Mouse(m) if self.nav.tab() == Tab::Home => {
+                let t = self.t();
+                match m.kind {
+                    MouseEventKind::Moved => self.home.on_motion(m.column, m.row, t),
+                    MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                        let down = m.kind == MouseEventKind::ScrollDown;
+                        let go = self.home.on_wheel(down, t);
+                        self.home_go(go);
+                    }
+                    _ => {}
+                }
             }
             Event::Resize(_, _) => self.dirty = true,
             Event::FocusLost => {
@@ -326,6 +347,10 @@ impl App {
         let screen = self.nav.current();
         let action = match self.nav.tab() {
             Tab::Energy => self.energy_key(k),
+            Tab::Home => {
+                let go = self.home.on_key(k.code, self.t());
+                self.home_go(go)
+            }
             _ => Action::Ignored,
         };
         let go_on = match action {
@@ -333,7 +358,7 @@ impl App {
             Action::Quit => !host.quit(),
             Action::Redraw | Action::None => true,
         };
-        if action != Action::None {
+        if action == Action::Redraw {
             self.dirty = true;
         }
         self.after(screen);
@@ -420,13 +445,11 @@ impl App {
     fn global_key(&mut self, code: KeyCode, host: &mut impl Host) -> bool {
         if let Some(tab) = Tab::from_key(code) {
             self.dirty |= self.nav.go(tab);
-            self.stay_on_energy();
             return true;
         }
         match code {
             KeyCode::Esc | KeyCode::Backspace => {
                 self.dirty |= self.nav.back();
-                self.stay_on_energy();
             }
             KeyCode::Char('c') => {
                 self.theme.toggle();
@@ -441,9 +464,20 @@ impl App {
         true
     }
 
-    /// Home is not drawn yet: until it is, the loop stays on Energy.
-    fn stay_on_energy(&mut self) {
-        self.nav.go(Tab::Energy);
+    /// What Home asked for.
+    fn home_go(&mut self, go: home::Go) -> Action {
+        match go {
+            home::Go::Ignored => Action::Ignored,
+            home::Go::None => Action::None,
+            home::Go::Redraw => {
+                self.dirty = true;
+                Action::Redraw
+            }
+            home::Go::Open(tab) => {
+                self.dirty |= self.nav.go(tab);
+                Action::Redraw
+            }
+        }
     }
 
     fn on_click(&mut self, col: u16, row: u16) {
@@ -452,11 +486,16 @@ impl App {
         let at = ratatui::layout::Position::new(col, row);
         if let Some(&(_, tab)) = self.tabs.iter().find(|(r, _)| r.contains(at)) {
             self.dirty |= self.nav.go(tab);
-            self.stay_on_energy();
             return;
         }
-        if self.nav.tab() != Tab::Energy {
-            return;
+        match self.nav.tab() {
+            Tab::Home => {
+                let go = self.home.on_click(col, row, self.t());
+                self.home_go(go);
+                return;
+            }
+            Tab::Energy => {}
+            _ => return,
         }
         self.dirty = true;
         match self.nav.current() {
@@ -502,14 +541,16 @@ impl App {
     /// One frame of the current screen. `mini`: only the mini panel.
     pub fn draw(&mut self, f: &mut Frame, now: DateTime<Utc>, mini: bool) {
         let screen = self.nav.current();
+        let home = self.nav.tab() == Tab::Home;
         let area = f.area();
         // Every screen but Home and the mini panel has the tab bar, one row
         // more than the screen itself needs.
-        let bar = u16::from(!mini);
+        let bar = u16::from(!mini && !home);
         // A terminal-level refusal, so no screen can skip it (the panel has
         // its own smaller layouts).
         let min = match screen {
             _ if mini => (0, 0),
+            _ if home => (home::MIN_W, home::MIN_H),
             Screen::Live => (live::MIN_W, live::MIN_H + bar),
             Screen::Calendar => (calendar::MIN_W, calendar::MIN_H + bar),
             Screen::Chart => (chart::MIN_W, chart::MIN_H + bar),
@@ -535,11 +576,15 @@ impl App {
         };
         match screen {
             _ if mini => self.live.render_mini(f, area, &ctx),
+            _ if home => {
+                let fresh = self.live.now(now.timestamp());
+                self.home.render(f, area, &ctx, fresh);
+            }
             Screen::Live => self.live.render(f, inner, &ctx),
             Screen::Calendar => self.calendar.render(f, inner, &ctx),
             Screen::Chart => self.chart.render(f, inner, &ctx),
         }
-        if !mini {
+        if bar == 1 {
             crate::ui::tabs::raise(f.buffer_mut(), area);
             self.tabs = crate::ui::tabs::draw(f.buffer_mut(), area, &self.nav, theme.roles());
         }
@@ -585,36 +630,57 @@ fn event_loop<B: Backend<Error = io::Error>>(
     let cat_frame = Duration::from_secs(1) / crate::ui::cat::FPS;
     let chart_frame = Duration::from_secs(1) / chart::FPS;
 
-    let clock = Instant::now();
     let mut last_frame = Instant::now() - Duration::from_secs(1);
     let mut last_theme = Instant::now();
     let mut drawn_second = 0i64;
+    let mut motion = false;
+    // An event polled while draining the pointer's moves.
+    let mut stash: Option<Event> = None;
 
-    // Time between frames of whatever moves on a screen, if anything does.
-    // The mini panel stays up during games, so it only draws new data.
-    macro_rules! frame_gap {
-        ($screen:expr, $shown:expr) => {
-            match $screen {
+    // Time until whatever moves on the screen needs its next frame, if
+    // anything does. The mini panel stays up during games, so it only draws
+    // new data.
+    macro_rules! wait {
+        ($shown:expr) => {{
+            let since = last_frame.elapsed();
+            let gap = |f: Duration| f.saturating_sub(since);
+            match (app.nav.tab(), app.nav.current()) {
                 _ if !$shown || host.mini() => None,
-                _ if app.nav.tab() != Tab::Energy => None,
-                Screen::Live => Some(pacer.interval()),
-                Screen::Calendar => app.calendar.animated().then_some(cat_frame),
-                Screen::Chart => app.chart.animated().then_some(chart_frame),
+                (Tab::Home, _) => app
+                    .home
+                    .wait(app.t())
+                    .map(|s| Duration::from_secs_f64(s).max(gap(pacer.interval()))),
+                (Tab::Energy, Screen::Live) => Some(gap(pacer.interval())),
+                (Tab::Energy, Screen::Calendar) => app.calendar.animated().then(|| gap(cat_frame)),
+                (Tab::Energy, Screen::Chart) => app.chart.animated().then(|| gap(chart_frame)),
+                _ => None,
             }
-        };
+        }};
     }
 
     loop {
-        let screen = app.nav.current();
         // Animate while someone can see it: focused, or on a shown workspace.
         let shown = app.focused || host.seen() == Seen::Visible;
-        let frame = frame_gap!(screen, shown);
-        let timeout = match frame {
+        let timeout = match wait!(shown) {
             _ if app.dirty => Duration::ZERO, // a draw is due: the first one, or after Esc
-            Some(f) => f.saturating_sub(last_frame.elapsed()),
+            Some(w) => w,
             None => Duration::from_secs(1), // only to drain the worker
         };
-        if let Some(event) = host.poll(timeout)? {
+        let polled = match stash.take() {
+            Some(e) => Some(e),
+            None => host.poll(timeout)?,
+        };
+        if let Some(mut event) = polled {
+            // Only the last of the pointer's queued moves matters.
+            while is_motion(&event) {
+                match host.poll(Duration::ZERO)? {
+                    Some(next) if is_motion(&next) => event = next,
+                    next => {
+                        stash = next;
+                        break;
+                    }
+                }
+            }
             // Back to a size it had before, ratatui would keep what it drew.
             if matches!(event, Event::Resize(_, _)) {
                 terminal.clear()?;
@@ -628,6 +694,11 @@ fn event_loop<B: Backend<Error = io::Error>>(
         let seen = host.seen();
         let shown = app.focused || seen == Seen::Visible;
         app.seen(seen);
+        let want = tab == Tab::Home && !host.mini();
+        if want != motion {
+            motion = want;
+            host.want_motion(want);
+        }
 
         if last_theme.elapsed() >= TICK {
             last_theme = Instant::now();
@@ -641,16 +712,17 @@ fn event_loop<B: Backend<Error = io::Error>>(
         }
         host.now(app.live.now(SystemClock.now().timestamp()));
         // Only what someone can see moves.
-        let frame = frame_gap!(screen, shown);
-        if frame.is_some_and(|f| last_frame.elapsed() >= f) {
+        if wait!(shown).is_some_and(|w| w.is_zero()) {
             last_frame = Instant::now();
-            let t = clock.elapsed().as_secs_f64();
-            match screen {
-                Screen::Live => app.live.animate(t),
-                Screen::Calendar => app.calendar.animate(t),
-                Screen::Chart => app.chart.animate(t),
+            let t = app.t();
+            match (tab, screen) {
+                // the eye asks for a frame only when it moved
+                (Tab::Home, _) => app.dirty |= app.home.animate(t),
+                (_, Screen::Live) => app.live.animate(t),
+                (_, Screen::Calendar) => app.calendar.animate(t),
+                (_, Screen::Chart) => app.chart.animate(t),
             }
-            app.dirty = true;
+            app.dirty |= tab != Tab::Home;
         }
         let now = SystemClock.now();
         let panel = tab == Tab::Energy && screen == Screen::Live;
@@ -666,10 +738,14 @@ fn event_loop<B: Backend<Error = io::Error>>(
         let started = Instant::now();
         let mini = host.mini();
         terminal.draw(|f| app.draw(f, now, mini))?;
-        if panel {
+        if panel || tab == Tab::Home {
             pacer.record(started.elapsed());
         }
     }
+}
+
+fn is_motion(e: &Event) -> bool {
+    matches!(e, Event::Mouse(m) if m.kind == MouseEventKind::Moved)
 }
 
 fn is_history(ev: &ModuleEvent) -> bool {

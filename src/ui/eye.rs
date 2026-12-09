@@ -114,7 +114,11 @@ impl Shape {
         let ri = ry * IRIS;
         let (gx, gy) = (look.gaze.0.clamp(-1.0, 1.0), look.gaze.1.clamp(-1.0, 1.0));
         let c = (dw / 2.0, dh / 2.0);
-        let iris = (c.0 + gx * (rx - ri) * 0.8, c.1 + gy * ry * 0.3);
+        // on a dot's centre, so the iris is the same dots wherever it looks
+        let iris = (
+            (c.0 + gx * (rx - ri) * 0.8).floor() + 0.5,
+            (c.1 + gy * ry * 0.3).floor() + 0.5,
+        );
         let ((x0, y0), (x1, y1)) = SIGIL_BOX;
         let k = ri * SIGIL_W / (x1 - x0);
         let fits = (x1 - x0) * k >= SIGIL_MIN.0 && (y1 - y0) * k >= SIGIL_MIN.1;
@@ -136,17 +140,23 @@ impl Shape {
         (u.abs() <= 1.0).then_some(self.ry * self.open * (1.0 - u * u))
     }
 
-    fn ink(&self, p: Pt) -> Option<Part> {
-        let half = self.lid(p.0)?;
-        let dy = p.1 - self.c.1;
+    fn lens(&self, p: Pt) -> Lens {
+        let Some(half) = self.lid(p.0) else {
+            return Lens::Out;
+        };
+        let dy = (p.1 - self.c.1).abs();
         // the lids, and a closed eye's single line
-        if (dy.abs() - half).abs() <= self.line {
-            return Some(Part::Lid);
+        if (dy - half).abs() <= self.line {
+            Lens::Line
+        } else if dy > half {
+            Lens::Out
+        } else {
+            Lens::In
         }
-        if dy.abs() > half {
-            return None;
-        }
-        let (ix, iy) = (p.0 - self.iris.0, p.1 - self.iris.1);
+    }
+
+    /// The iris at `(ix, iy)` dots from its centre.
+    fn iris_ink(&self, ix: f64, iy: f64) -> Option<Part> {
         let r = (ix * ix + iy * iy).sqrt();
         if r > self.ri {
             return None;
@@ -167,17 +177,93 @@ impl Shape {
     }
 }
 
+/// What the lids leave at a dot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lens {
+    Out,
+    Line,
+    In,
+}
+
+/// The parts of a frame that only change with the size: the lids at every
+/// dot, and the iris around its centre. A moving eye then costs lookups, not
+/// a polygon test per dot (2.3 % of a core at 281×64 before).
+struct Cache {
+    key: (i32, i32, u32),
+    /// Width in dots.
+    dw: i32,
+    lens: Vec<Lens>,
+    /// The iris's half side in dots, and its square of parts.
+    r: i32,
+    iris: Vec<Option<Part>>,
+}
+
+impl Cache {
+    fn new(shape: &Shape, key: (i32, i32, u32)) -> Cache {
+        let (dw, dh) = (key.0 * 2, key.1 * 4);
+        let lens = (0..dh)
+            .flat_map(|y| (0..dw).map(move |x| (x, y)))
+            .map(|(x, y)| shape.lens((f64::from(x) + 0.5, f64::from(y) + 0.5)))
+            .collect();
+        let r = shape.ri.ceil() as i32;
+        let iris = (-r..=r)
+            .flat_map(|y| (-r..=r).map(move |x| (x, y)))
+            .map(|(x, y)| shape.iris_ink(f64::from(x), f64::from(y)))
+            .collect();
+        Cache {
+            key,
+            dw,
+            lens,
+            r,
+            iris,
+        }
+    }
+
+    /// The part at dot `(x, y)` with the iris centred on dot `(ix, iy)`.
+    fn ink(&self, x: i32, y: i32, (ix, iy): (i32, i32)) -> Option<Part> {
+        match self.lens[(y * self.dw + x) as usize] {
+            Lens::Out => None,
+            Lens::Line => Some(Part::Lid),
+            Lens::In => {
+                let (ox, oy) = (x - ix, y - iy);
+                if ox.abs() > self.r || oy.abs() > self.r {
+                    return None;
+                }
+                let side = 2 * self.r + 1;
+                self.iris[((oy + self.r) * side + ox + self.r) as usize]
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// The one eye on screen.
+    static CACHE: std::cell::RefCell<Option<std::rc::Rc<Cache>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn cached(shape: &Shape, w: i32, h: i32) -> std::rc::Rc<Cache> {
+    let key = (w, h, (shape.open * 1000.0) as u32);
+    CACHE.with(|c| {
+        let mut slot = c.borrow_mut();
+        match &*slot {
+            Some(cache) if cache.key == key => std::rc::Rc::clone(cache),
+            _ => std::rc::Rc::clone(slot.insert(std::rc::Rc::new(Cache::new(shape, key)))),
+        }
+    })
+}
+
 /// Draw the eye centred in the `w`×`h` box at `(x, y)`. False, and nothing
 /// drawn, when it does not fit.
 pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), look: Look, roles: Roles) -> bool {
     let Some(shape) = Shape::new(w, h, look) else {
         return false;
     };
+    let cache = cached(&shape, w, h);
+    let iris = (shape.iris.0.floor() as i32, shape.iris.1.floor() as i32);
     for cy in 0..h {
         for cx in 0..w {
-            let cell = dots::cell(cx, cy, &Part::ALL, |dx, dy| {
-                shape.ink((f64::from(dx) + 0.5, f64::from(dy) + 0.5))
-            });
+            let cell = dots::cell(cx, cy, &Part::ALL, |dx, dy| cache.ink(dx, dy, iris));
             if let Some((glyph, part)) = cell {
                 let st = Style::default().fg(part.color(roles));
                 c.set(x + cx, y + cy, glyph, st);

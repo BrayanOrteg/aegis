@@ -138,26 +138,10 @@ impl Pose {
 
     /// One braille cell, in the colour most of its dots ask for.
     fn cell(&self, cx: i32, cy: i32, scale: f64) -> Option<(char, Part)> {
-        /// Braille bit of each dot, by row then column.
-        const BITS: [[u32; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
-        let mut bits = 0;
-        let mut votes = [0u8; 3];
-        for (j, row) in BITS.iter().enumerate() {
-            for (i, bit) in row.iter().enumerate() {
-                let (dx, dy) = (cx * 2 + i as i32, cy * 4 + j as i32);
-                let p = ((f64::from(dx) + 0.5) / scale, (f64::from(dy) + 0.5) / scale);
-                let Some(part) = self.ink(p, (dx + dy) % 2 == 0) else {
-                    continue;
-                };
-                bits |= bit;
-                votes[part as usize] += 1;
-            }
-        }
-        if bits == 0 {
-            return None;
-        }
-        let part = Part::ALL.into_iter().max_by_key(|&p| votes[p as usize])?;
-        Some((char::from_u32(0x2800 + bits)?, part))
+        super::dots::cell(cx, cy, &Part::ALL, |dx, dy| {
+            let p = ((f64::from(dx) + 0.5) / scale, (f64::from(dy) + 0.5) / scale);
+            self.ink(p, (dx + dy) % 2 == 0)
+        })
     }
 
     /// What is at `p`, front to back. Each part in front keeps a thin empty

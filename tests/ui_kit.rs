@@ -30,6 +30,37 @@ fn heavy_box() {
 }
 
 #[test]
+fn the_cat_is_drawn_the_same() {
+    let mut out = Vec::new();
+    for (w, h, t) in [
+        (146, 40, 0.0),
+        (60, 20, 1.3),
+        (44, 14, 2.1),
+        (40, 14, 10.6),
+        (30, 11, 7.0),
+    ] {
+        let area = Rect::new(0, 0, w, h);
+        let mut buf = Buffer::empty(area);
+        aegis::ui::cat::draw(
+            &mut Canvas::new(&mut buf, area),
+            (0, 0, i32::from(w), i32::from(h)),
+            t,
+            aegis::theme::palette::FIXED,
+        );
+        out.push(format!("== {w}x{h} t={t}"));
+        for y in 0..h {
+            for x in 0..w {
+                let cell = &buf[(x, y)];
+                if cell.symbol() != " " {
+                    out.push(format!("{x},{y},{},{:?}", cell.symbol(), cell.fg));
+                }
+            }
+        }
+    }
+    insta::assert_snapshot!("cat", out.join("\n"));
+}
+
+#[test]
 fn clipping() {
     let mut buf = empty(4, 2);
     let mut c = Canvas::new(&mut buf, Rect::new(0, 0, 4, 2));

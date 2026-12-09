@@ -256,6 +256,8 @@ pub struct App {
     /// A draw is due.
     pub dirty: bool,
     pub focused: bool,
+    /// Out of sight and without focus: new data waits for it to be seen.
+    hidden: bool,
     clicks: Clicks,
     /// Tells the worker to read now (`r`).
     kick: Sender<()>,
@@ -279,6 +281,7 @@ impl App {
             tz,
             dirty: true,
             focused: true,
+            hidden: false,
             clicks: Clicks::default(),
             kick,
         }
@@ -465,15 +468,28 @@ impl App {
         }
     }
 
+    /// Where the host says it is. Hidden, nothing is drawn for new data: a
+    /// pending draw would keep the loop from waiting. Seen again, it draws
+    /// once, focus or not. `Seen::Unknown` (tmux, ssh) draws as always.
+    pub fn seen(&mut self, seen: Seen) {
+        let hidden = !self.focused && seen == Seen::Hidden;
+        if self.hidden && !hidden {
+            self.dirty = true;
+        }
+        self.hidden = hidden;
+    }
+
     /// Hand a worker event to the screens that use it.
     pub fn feed(&mut self, ev: ModuleEvent) {
         let screen = self.nav.current();
         let energy = self.nav.tab() == Tab::Energy;
+        let mut changed = false;
         if is_history(&ev) {
-            self.dirty |= self.chart.apply(ev.clone()) && energy && screen == Screen::Chart;
-            self.dirty |= self.calendar.apply(ev.clone()) && energy && screen == Screen::Calendar;
+            changed |= self.chart.apply(ev.clone()) && energy && screen == Screen::Chart;
+            changed |= self.calendar.apply(ev.clone()) && energy && screen == Screen::Calendar;
         }
-        self.dirty |= self.live.apply(ev);
+        changed |= self.live.apply(ev);
+        self.dirty |= changed && !self.hidden;
     }
 }
 
@@ -543,11 +559,16 @@ fn event_loop<B: Backend<Error = io::Error>>(
         }
         let screen = app.nav.current(); // a key may have moved it
         let tab = app.nav.tab();
-        let shown = app.focused || host.seen() == Seen::Visible;
+        let seen = host.seen();
+        let shown = app.focused || seen == Seen::Visible;
+        app.seen(seen);
 
         if last_theme.elapsed() >= TICK {
             last_theme = Instant::now();
-            app.dirty |= app.theme.refresh();
+            // read now, drawn when seen
+            if app.theme.refresh() && !app.hidden {
+                app.dirty = true;
+            }
         }
         while let Ok(ev) = rx.try_recv() {
             app.feed(ev);

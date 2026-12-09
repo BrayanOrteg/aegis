@@ -92,3 +92,45 @@ fn a_key_the_screen_uses_does_not_reach_the_global_keys() {
     assert_eq!(a.nav.current(), Screen::Live, "Esc, unused, climbs a level");
     assert_eq!(h.quits, 0);
 }
+
+fn sample() -> aegis::app::ModuleEvent {
+    let t = chrono::Utc::now().timestamp();
+    aegis::app::ModuleEvent::Samples(vec![aegis::data::csv::Sample {
+        t_utc: t,
+        cpu_w: Some(40.0),
+        gpu_w: Some(20.0),
+        profile: None,
+    }])
+}
+
+/// Hidden, new data is kept but not drawn; seen again, even without focus
+/// (another workspace brought back), it draws once.
+#[test]
+fn a_hidden_window_draws_nothing_until_it_is_seen() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(Event::FocusLost, &mut h);
+    a.seen(Seen::Hidden);
+    a.dirty = false;
+    a.feed(sample());
+    assert!(!a.dirty, "no draw while hidden");
+    assert!(a.live.latest().is_some(), "but the data is kept");
+    a.seen(Seen::Visible);
+    assert!(a.dirty, "seen again: one draw");
+
+    a.dirty = false;
+    a.seen(Seen::Visible);
+    assert!(!a.dirty, "only once");
+}
+
+/// Out of niri the app cannot know, so it draws as it always did.
+#[test]
+fn unknown_visibility_draws_new_data() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(Event::FocusLost, &mut h);
+    a.seen(Seen::Unknown);
+    a.dirty = false;
+    a.feed(sample());
+    assert!(a.dirty);
+}

@@ -141,3 +141,30 @@ fn a_click_on_a_destination_opens_it() {
     );
     assert_eq!(h.on_click(0, 0, 0.0), Go::None);
 }
+
+/// Past its largest size the eye stays put and the boxes stay beside it.
+#[test]
+fn the_eye_stops_growing_with_the_window() {
+    let ink = |text: &str| {
+        let xs: Vec<usize> = text
+            .lines()
+            .flat_map(|l| {
+                l.chars()
+                    .enumerate()
+                    .filter(|(_, c)| ('\u{2801}'..='\u{28ff}').contains(c))
+                    .map(|(x, _)| x)
+            })
+            .collect();
+        xs.iter().max().unwrap() - xs.iter().min().unwrap()
+    };
+    let big = draw(&Home::default(), 281, 64);
+    let huge = draw(&Home::default(), 400, 90);
+    assert!(ink(&big) <= home::EYE_MAX.0 as usize);
+    assert_eq!(ink(&big), ink(&huge));
+    let row = big.lines().find(|l| l.contains("1 Energía")).unwrap();
+    let start = row.chars().position(|c| c == '1').unwrap();
+    assert!(
+        start > 80,
+        "the boxes stay by the eye, not at the edge: {start}"
+    );
+}

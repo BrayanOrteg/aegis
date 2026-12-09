@@ -23,6 +23,8 @@ pub const MIN_W: u16 = 30;
 pub const MIN_H: u16 = 8;
 /// From here the eye sits between the destinations.
 pub const BIG: (u16, u16) = (84, 24);
+/// The largest eye, in cells: bigger, it dwarfs the boxes beside it.
+pub const EYE_MAX: (i32, i32) = (60, 16);
 /// Seconds without the mouse or the arrows before the eye rests.
 pub const REST: f64 = 3.0;
 
@@ -320,10 +322,16 @@ impl Painter<'_> {
 
     /// The eye in the middle, two destinations on each side.
     fn big(&mut self, w: i32, h: i32, sel: usize, f: &[Figure; 4], look: Look, l: &mut Layout) {
-        let bw = ((w - 4) / 5).clamp(20, 28);
-        let bh = 6;
-        let (xl, xr) = (3, w - 3 - bw);
-        let (yt, yb) = (h / 2 - bh - 1, h / 2 + 1);
+        // The eye and the boxes are one group, centred: past `EYE_MAX` the
+        // eye stops growing and the room around them grows instead.
+        let (bw, bh, gap) = (22, 6, 3);
+        let ew = (w - 4 - 2 * bw - 2 * gap).min(EYE_MAX.0);
+        let eh = (h - 4).min(EYE_MAX.1);
+        let xl = (w - 2 * bw - 2 * gap - ew) / 2;
+        let (ex, xr) = (xl + bw + gap, xl + bw + 2 * gap + ew);
+        let ey = (h - eh) / 2;
+        let cy = ey + eh / 2;
+        let (yt, yb) = (cy - bh - 1, cy + 1);
         for (i, (x, y)) in [(xl, yt), (xr, yt), (xl, yb), (xr, yb)]
             .into_iter()
             .enumerate()
@@ -331,8 +339,6 @@ impl Painter<'_> {
             self.dest(x, y, bw, bh, i, sel, &f[i]);
             l.dests.push((self.rect(x, y, bw, bh), i));
         }
-        let (ex, ew) = (xl + bw + 2, xr - xl - bw - 4);
-        let (ey, eh) = (2, h - 4);
         self.eye(ex, ey, ew, eh, look, l);
     }
 

@@ -36,9 +36,13 @@ fn main() {
             // Resolved role table: the Phase 2 acceptance check.
             print!("{}", Theme::load(dms::default_path()).dump());
         }
-        // What the sampler can read on this PC, for when a value is missing.
+        // What the sampler can read on this PC, for when a value is missing,
+        // and what Windows can tell the screens it does not have yet.
         #[cfg(windows)]
-        Some("--sensors") => print!("{}", aegis::sensors::Sensors::report()),
+        Some("--sensors") => {
+            print!("{}", aegis::sensors::Sensors::report());
+            print!("{}", aegis::hw::windows::report());
+        }
         // Every value the Sensors screen shows, and the file it comes from.
         #[cfg(target_os = "linux")]
         Some("--sensors") => {

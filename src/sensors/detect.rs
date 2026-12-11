@@ -3,8 +3,8 @@
 
 use windows::Win32::Graphics::DXCore::{
     DXCORE_ADAPTER_ATTRIBUTE_D3D11_GRAPHICS, DXCoreAdapterProperty, DXCoreCreateAdapterFactory,
-    DXCoreHardwareID, DriverDescription, HardwareID, IDXCoreAdapter, IDXCoreAdapterFactory,
-    IDXCoreAdapterList, IsHardware, IsIntegrated,
+    DXCoreHardwareID, DedicatedAdapterMemory, DriverDescription, HardwareID, IDXCoreAdapter,
+    IDXCoreAdapterFactory, IDXCoreAdapterList, IsHardware, IsIntegrated,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +34,8 @@ pub struct Gpu {
     pub device_id: u32,
     pub name: String,
     pub integrated: bool,
+    /// Its own memory, in bytes.
+    pub memory: Option<u64>,
 }
 
 /// PCI device ids of one brand's discrete GPUs.
@@ -70,6 +72,7 @@ pub fn gpus() -> Option<Vec<Gpu>> {
                 device_id: id.deviceID,
                 name: text(&a, DriverDescription).unwrap_or_default(),
                 integrated: flag(&a, IsIntegrated)?,
+                memory: number(&a, DedicatedAdapterMemory),
             });
         }
     }
@@ -80,6 +83,12 @@ unsafe fn flag(a: &IDXCoreAdapter, p: DXCoreAdapterProperty) -> Option<bool> {
     let mut v = 0u8;
     unsafe { a.GetProperty(p, 1, (&raw mut v).cast()) }.ok()?;
     Some(v != 0)
+}
+
+unsafe fn number(a: &IDXCoreAdapter, p: DXCoreAdapterProperty) -> Option<u64> {
+    let mut v = 0u64;
+    unsafe { a.GetProperty(p, size_of::<u64>(), (&raw mut v).cast()) }.ok()?;
+    Some(v)
 }
 
 unsafe fn text(a: &IDXCoreAdapter, p: DXCoreAdapterProperty) -> Option<String> {
@@ -102,6 +111,7 @@ mod tests {
             device_id,
             name: String::new(),
             integrated,
+            memory: None,
         };
         let all = [
             gpu(0x1002, 0x1681, true),

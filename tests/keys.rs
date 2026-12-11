@@ -2,7 +2,7 @@
 //! then the global keys; `q` asks the host, which decides.
 
 use aegis::app::{App, Host, ModuleEvent};
-use aegis::hw::{self, Request, Want};
+use aegis::hw::{self, Request};
 use aegis::screen::{Screen, Tab};
 use aegis::tariff::Tariff;
 use aegis::theme::Theme;
@@ -272,7 +272,7 @@ fn a_reading_is_drawn_only_where_it_shows() {
 fn the_hardware_thread_is_told_what_the_screen_needs() {
     let (mut a, asked) = app_and_hardware();
     let mut h = Fake::new();
-    let detail = |detail| Request::Want(Want { detail });
+    let detail = |detail| Request::Want(hw::Want { detail });
     a.ask(false);
     assert!(asked.try_recv().is_err(), "Home needs nothing more");
     a.on_event(key(KeyCode::Char('3')), &mut h);

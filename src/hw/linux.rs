@@ -203,7 +203,7 @@ impl Reader {
                 load: since(old.cpu.as_ref(), new.cpu.as_ref()),
                 temp,
             },
-            cores: if want.cores {
+            cores: if want.detail {
                 self.cores(&new, |i| since(old.cores.get(&i), new.cores.get(&i)))
             } else {
                 Vec::new()
@@ -213,7 +213,7 @@ impl Reader {
                 .read(&mut self.buf)
                 .map(ram)
                 .unwrap_or_default(),
-            gpu: self.gpu(),
+            gpu: self.gpu(want.detail),
             disk_io: near.then(|| traffic(&old.disks, &new.disks, dt)).flatten(),
             space: self.space(now),
         };
@@ -236,25 +236,28 @@ impl Reader {
             .collect()
     }
 
-    fn gpu(&mut self) -> Gpu {
+    fn gpu(&mut self, detail: bool) -> Gpu {
         let Some(g) = &mut self.gpu else {
             return Gpu::default();
         };
         let buf = &mut self.buf;
-        let gpu = Gpu {
+        let mut gpu = Gpu {
             name: g.name.clone(),
             load: value(&mut g.load, buf),
             core_mhz: value(&mut g.core_mhz, buf),
-            mem_mhz: value(&mut g.mem_mhz, buf),
             vram_used: value(&mut g.vram_used, buf).map(|b| b as u64),
             vram_total: value(&mut g.vram_total, buf).map(|b| b as u64),
             edge: value(&mut g.edge, buf),
-            junction: value(&mut g.junction, buf),
-            mem_temp: value(&mut g.mem_temp, buf),
-            fan: value(&mut g.fan, buf),
-            mv: value(&mut g.mv, buf),
-            cap_w: value(&mut g.cap_w, buf),
+            ..Gpu::default()
         };
+        if detail {
+            gpu.mem_mhz = value(&mut g.mem_mhz, buf);
+            gpu.junction = value(&mut g.junction, buf);
+            gpu.mem_temp = value(&mut g.mem_temp, buf);
+            gpu.fan = value(&mut g.fan, buf);
+            gpu.mv = value(&mut g.mv, buf);
+            gpu.cap_w = value(&mut g.cap_w, buf);
+        }
         if gpu.vram_total.is_none() {
             self.gpu = None; // the card is gone: look for it again
         }

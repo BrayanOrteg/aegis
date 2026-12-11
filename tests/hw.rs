@@ -66,18 +66,22 @@ fn write_diskstats(root: &Path, read: u64, written: u64) {
     fs::write(root.join("proc/diskstats"), body).unwrap();
 }
 
+/// What the Sensors screen asks for.
+const DETAIL: Want = Want { detail: true };
+
 const BASE_CORES: [&str; 16] = ["100 5 50 800 4 3 2 0 0 0"; 16];
 
 #[test]
 fn desktop_first_reading_has_no_rates_but_every_sensor() {
     let mut reader = Reader::new(&fixture("desktop"));
-    let s = reader.read(1000.0, Want::default());
+    let s = reader.read(1000.0, DETAIL);
 
     assert_eq!(s.t, 1000);
     assert_eq!(s.cpu.name.as_deref(), Some("Ryzen 7 5700X"));
     assert_eq!(s.cpu.load, None, "nothing to divide by yet");
     assert_eq!(s.cpu.temp, Some(41.375), "k10temp's Tctl");
-    assert!(s.cores.is_empty(), "not asked for");
+    assert_eq!(s.cores.len(), 16);
+    assert_eq!(s.cores[1].load, None);
 
     assert_eq!(s.ram.total, Some(33_515_794_432));
     assert_eq!(s.ram.used, Some(7_560_957_952), "MemTotal - MemAvailable");
@@ -99,6 +103,20 @@ fn desktop_first_reading_has_no_rates_but_every_sensor() {
     assert_eq!(s.disk_io, None);
 }
 
+/// Hidden, or on another screen: only what the history keeps.
+#[test]
+fn what_nobody_sees_is_not_read() {
+    let s = Reader::new(&fixture("desktop")).read(1000.0, Want::default());
+    assert!(s.cores.is_empty());
+    assert_eq!(
+        (s.gpu.junction, s.gpu.mem_temp, s.gpu.fan),
+        (None, None, None)
+    );
+    assert_eq!((s.gpu.mem_mhz, s.gpu.mv, s.gpu.cap_w), (None, None, None));
+    assert_eq!((s.gpu.edge, s.gpu.load), (Some(48.0), Some(3.0)));
+    assert_eq!(s.gpu.core_mhz, Some(104.0));
+}
+
 #[test]
 fn desktop_second_reading_has_load_cores_and_disk_traffic() {
     let dir = copy_fixture("desktop");
@@ -117,7 +135,7 @@ fn desktop_second_reading_has_load_cores_and_disk_traffic() {
     // +1000 read and +2000 written sectors on nvme0n1 only.
     write_diskstats(root, 21_000, 12_000);
 
-    let s = reader.read(1002.0, Want { cores: true });
+    let s = reader.read(1002.0, DETAIL);
 
     assert_eq!(s.cpu.load, Some(75.0));
     assert_eq!(s.cores.len(), 16);
@@ -217,7 +235,7 @@ fn a_sensor_that_disappears_is_the_only_one_missing() {
     let root = dir.path();
     let mut reader = Reader::new(root);
 
-    let before = reader.read(1000.0, Want::default());
+    let before = reader.read(1000.0, DETAIL);
     assert_eq!(before.gpu.junction, Some(51.0));
 
     // The file is still there, but empty: a sensor that stopped answering.
@@ -226,7 +244,7 @@ fn a_sensor_that_disappears_is_the_only_one_missing() {
         "",
     )
     .unwrap();
-    let after = reader.read(1002.0, Want::default());
+    let after = reader.read(1002.0, DETAIL);
 
     assert_eq!(after.gpu.junction, None);
     assert_eq!(after.gpu.edge, Some(48.0));

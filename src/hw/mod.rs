@@ -26,7 +26,7 @@ pub struct Sample {
     /// Unix time, in seconds.
     pub t: i64,
     pub cpu: Cpu,
-    /// One per logical CPU; empty unless asked for (`Want`).
+    /// One per logical CPU; empty unless asked for (`Want::detail`).
     pub cores: Vec<Core>,
     pub ram: Ram,
     pub gpu: Gpu,
@@ -92,10 +92,15 @@ pub struct Space {
     pub available: u64,
 }
 
-/// What the visible screen needs beyond what is always read.
+/// What the visible screen needs beyond what is always read: the values the
+/// history keeps, the memory and the space. A GPU takes longer to answer for
+/// each value than everything else together, so it is not asked for what
+/// nobody sees.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Want {
-    pub cores: bool,
+    /// What only Sensors shows: the threads, and the GPU's hottest spot,
+    /// memory temperature and clock, fan, voltage and power limit.
+    pub detail: bool,
 }
 
 /// What the app asks of the hardware thread.
@@ -147,7 +152,7 @@ fn run(tx: Sender<ModuleEvent>, asked: &std::sync::mpsc::Receiver<Request>) {
             match asked.recv_timeout(left) {
                 Ok(Request::Refresh) => wait = SOON,
                 Ok(Request::Want(w)) => {
-                    if w.cores && !want.cores {
+                    if w.detail && !want.detail {
                         wait = SOON;
                     }
                     want = w;

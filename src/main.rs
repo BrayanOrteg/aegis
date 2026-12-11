@@ -45,7 +45,7 @@ fn main() {
             use aegis::hw::{EVERY, Want, linux::Reader};
             let mut reader = Reader::new(std::path::Path::new("/"));
             let now = || SystemClock.now().timestamp_millis() as f64 / 1000.0;
-            let want = Want { cores: true };
+            let want = Want { detail: true };
             reader.read(now(), want); // loads are counted between two readings
             std::thread::sleep(std::time::Duration::from_secs_f64(EVERY));
             let sample = reader.read(now(), want);

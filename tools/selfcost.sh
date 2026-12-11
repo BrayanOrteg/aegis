@@ -81,6 +81,7 @@ views = (
     ('cal-day', (b'1t',), 1.0),
     ('cal-month', (b'1m',), 1.0),
     ('chart', (b'1a',), 1.0),
+    ('sensors', (b'3',), 1.0),
 )
 
 def arm(keys):

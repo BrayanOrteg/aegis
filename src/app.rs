@@ -574,7 +574,7 @@ impl App {
     pub fn ask(&mut self, mini: bool) {
         self.mini = mini;
         let want = Want {
-            cores: self.nav.tab() == Tab::Sensors && !self.hidden && !mini,
+            detail: self.nav.tab() == Tab::Sensors && !self.hidden && !mini,
         };
         if want != self.want {
             self.want = want;
@@ -584,7 +584,7 @@ impl App {
 
     /// The screen is missing something it just asked for.
     fn expecting(&self) -> bool {
-        self.want.cores && self.hw.last.as_ref().is_some_and(|s| s.cores.is_empty())
+        self.want.detail && self.hw.last.as_ref().is_some_and(|s| s.cores.is_empty())
     }
 
     /// Whether the passing of time alone changed the screen: the panel counts

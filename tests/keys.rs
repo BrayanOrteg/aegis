@@ -265,32 +265,32 @@ fn a_reading_is_drawn_only_where_it_shows() {
     assert!(a.dirty, "Home reads 50 %");
 }
 
-/// The threads' clocks are read only while Sensors can be seen, and `r`
+/// What only Sensors shows is read only while Sensors can be seen, and `r`
 /// reads everything now.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_hardware_thread_is_told_what_the_screen_needs() {
     let (mut a, asked) = app_and_hardware();
     let mut h = Fake::new();
-    let cores = |cores| Request::Want(Want { cores });
+    let detail = |detail| Request::Want(Want { detail });
     a.ask(false);
     assert!(asked.try_recv().is_err(), "Home needs nothing more");
     a.on_event(key(KeyCode::Char('3')), &mut h);
     assert_eq!(a.nav.tab(), Tab::Sensors);
     a.ask(false);
     a.ask(false);
-    assert_eq!(asked.try_iter().collect::<Vec<_>>(), [cores(true)], "once");
+    assert_eq!(asked.try_iter().collect::<Vec<_>>(), [detail(true)], "once");
     a.on_event(key(KeyCode::Char('r')), &mut h);
     assert_eq!(asked.try_recv(), Ok(Request::Refresh));
 
     a.ask(true);
-    assert_eq!(asked.try_recv(), Ok(cores(false)), "the mini panel");
+    assert_eq!(asked.try_recv(), Ok(detail(false)), "the mini panel");
     a.ask(false);
     a.on_event(Event::FocusLost, &mut h);
     a.seen(Seen::Hidden);
     a.ask(false);
     let both: Vec<_> = asked.try_iter().collect();
-    assert_eq!(both, [cores(true), cores(false)], "back, then hidden");
+    assert_eq!(both, [detail(true), detail(false)], "back, then hidden");
     a.dirty = false;
     a.feed(reading(10.0));
     assert!(!a.dirty, "hidden, a reading is kept, not drawn");

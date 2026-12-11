@@ -107,9 +107,9 @@ impl Live {
         self.latest().map(|s| (now - s.t_utc).max(0))
     }
 
-    /// R7. Every key on the panel is global (`app`).
+    /// R7. The panel's keys open other levels, so `app` handles them.
     pub fn on_key(&mut self, _key: KeyEvent) -> Action {
-        Action::None
+        Action::Ignored
     }
 
     /// What a click at `(col, row)` opens, if anything.

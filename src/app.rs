@@ -10,17 +10,21 @@ use crate::data::store::{LoadError, Store};
 use crate::modules::energy::calendar::{self, Calendar, Go, Span};
 use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
-use crate::screen::{Clicks, Nav, Range, Screen};
+use crate::modules::home::{self, Home};
+use crate::screen::{Clicks, Nav, Range, Screen, Tab};
 use crate::tariff::{Price, Tariff};
 use crate::theme::{Theme, dms};
 use crate::ui::wave::{Band, Bands};
 use crate::visibility::{Seen, Visibility};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
-use ratatui::Terminal;
 use ratatui::backend::Backend;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
+use ratatui::crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEventKind,
+};
+use ratatui::layout::Rect;
 use ratatui::widgets::Block;
+use ratatui::{Frame, Terminal};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -93,12 +97,15 @@ impl Pacer {
 /// Longest CSV tail the live panel keeps (`n` for `tail_rows`).
 pub const TAIL: usize = 240;
 
-/// R7 action set.
+/// R7 action set: what a screen did with a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// Used it; nothing to draw.
     None,
     Redraw,
     Quit,
+    /// Not its key: the global keys get it.
+    Ignored,
 }
 
 /// Everything a screen needs that is not its own state. A struct rather than a
@@ -139,6 +146,14 @@ pub trait Host {
     }
     /// The current draw; `None` when there is no fresh sample.
     fn now(&mut self, _now: Option<Now>) {}
+    /// `q`: true ends the event loop, as in a terminal; a window hides
+    /// instead and keeps running.
+    fn quit(&mut self) -> bool {
+        true
+    }
+    /// Whether the screen wants pointer motion (Home's eye follows it). Only
+    /// a window sends it, and only when it moves to another cell.
+    fn want_motion(&mut self, _on: bool) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -189,7 +204,8 @@ pub fn run_in<B: Backend<Error = io::Error>>(
 
     let mut theme = Theme::load(dms::default_path());
     theme.start_fixed();
-    event_loop(terminal, host, &mut theme, &tariff, bands, rx, kick_tx)
+    let mut app = App::new(theme, tariff, bands, local_tz(), kick_tx);
+    event_loop(terminal, host, &mut app, rx)
 }
 
 /// Click-only mouse capture plus focus reports. `crossterm`'s
@@ -226,6 +242,368 @@ impl Drop for MouseGuard {
     }
 }
 
+/// What the event loop keeps between events: the screens, where the user is,
+/// and whether a draw is due. Apart from the loop so the order of the keys
+/// can be tested without a terminal.
+pub struct App {
+    pub nav: Nav,
+    pub live: Live,
+    pub calendar: Calendar,
+    pub chart: Chart,
+    pub home: Home,
+    pub theme: Theme,
+    pub tariff: Tariff,
+    /// Which contract rate the money on screen answers for (`p`).
+    pub price: Price,
+    pub tz: Tz,
+    /// A draw is due.
+    pub dirty: bool,
+    pub focused: bool,
+    /// Out of sight and without focus: new data waits for it to be seen.
+    hidden: bool,
+    clicks: Clicks,
+    /// Where the last frame drew the tab bar.
+    pub tabs: crate::ui::tabs::Hits,
+    /// Tells the worker to read now (`r`).
+    kick: Sender<()>,
+    /// The animation clock's origin.
+    clock: Instant,
+}
+
+impl App {
+    pub fn new(theme: Theme, tariff: Tariff, bands: Bands, tz: Tz, kick: Sender<()>) -> App {
+        let mut live = Live::default();
+        live.tz = tz;
+        live.bands = bands;
+        App {
+            nav: Nav::new(),
+            live,
+            calendar: Calendar::default(),
+            chart: Chart::default(),
+            home: Home::default(),
+            theme,
+            tariff,
+            price: Price::default(),
+            tz,
+            dirty: true,
+            focused: true,
+            hidden: false,
+            clicks: Clicks::default(),
+            tabs: Vec::new(),
+            kick,
+            clock: Instant::now(),
+        }
+    }
+
+    /// Seconds on the animation clock.
+    pub fn t(&self) -> f64 {
+        self.clock.elapsed().as_secs_f64()
+    }
+
+    fn today(&self) -> NaiveDate {
+        SystemClock.now().with_timezone(&self.tz).date_naive()
+    }
+
+    /// One event from the host; false when the loop must end. Any event that
+    /// does something asks for a draw; one that does nothing (a key release)
+    /// must not cancel a draw that was already due.
+    pub fn on_event(&mut self, event: Event, host: &mut impl Host) -> bool {
+        let screen = self.nav.current();
+        match event {
+            Event::Key(k) if k.kind == KeyEventKind::Press => return self.on_key(k, host),
+            Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                self.on_click(m.column, m.row);
+            }
+            Event::Mouse(m) if self.nav.tab() == Tab::Home => {
+                let t = self.t();
+                match m.kind {
+                    MouseEventKind::Moved => self.home.on_motion(m.column, m.row, t),
+                    MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                        let down = m.kind == MouseEventKind::ScrollDown;
+                        let go = self.home.on_wheel(down, t);
+                        self.home_go(go);
+                    }
+                    _ => {}
+                }
+            }
+            Event::Resize(_, _) => self.dirty = true,
+            Event::FocusLost => {
+                self.focused = false;
+                self.dirty = true;
+            }
+            Event::FocusGained => {
+                self.focused = true;
+                self.dirty = true;
+            }
+            _ => {}
+        }
+        self.after(screen);
+        true
+    }
+
+    /// The first layer that uses a key takes it: the screen, then the
+    /// globals (`0`–`4`, Esc, Backspace, `c`, `r`, `q`).
+    fn on_key(&mut self, k: KeyEvent, host: &mut impl Host) -> bool {
+        let screen = self.nav.current();
+        let action = match self.nav.tab() {
+            Tab::Energy => self.energy_key(k),
+            Tab::Home => {
+                let go = self.home.on_key(k.code, self.t());
+                self.home_go(go)
+            }
+            _ => Action::Ignored,
+        };
+        let go_on = match action {
+            Action::Ignored => self.global_key(k.code, host),
+            Action::Quit => !host.quit(),
+            Action::Redraw | Action::None => true,
+        };
+        if action == Action::Redraw {
+            self.dirty = true;
+        }
+        self.after(screen);
+        go_on
+    }
+
+    /// Energy's keys; `Ignored` for any other.
+    fn energy_key(&mut self, k: KeyEvent) -> Action {
+        let today = self.today();
+        let screen = self.nav.current();
+        match k.code {
+            KeyCode::Char('l') => {
+                self.nav.home();
+                return Action::Redraw;
+            }
+            KeyCode::Char('p') => {
+                if self.tariff.two_rates() {
+                    self.price = match self.price {
+                        Price::Subsistence => Price::Full,
+                        Price::Full => Price::Subsistence,
+                    };
+                }
+                return Action::Redraw;
+            }
+            _ => {}
+        }
+        // `t w m` are the calendar's and the chart's own keys there; from the
+        // panel they open the calendar. `a` opens the whole record.
+        match (screen, Range::from_key(k.code)) {
+            (Screen::Live | Screen::Calendar, Some(Range::All)) => {
+                self.chart.money = self.calendar.money;
+                self.chart.open(None, today);
+                self.nav.open(Screen::Chart);
+                self.chart.back = self.back_from_chart();
+                return Action::Redraw;
+            }
+            (Screen::Live, Some(r)) => {
+                if let Some(span) = Span::from_range(r) {
+                    self.calendar.open(span, today);
+                    self.nav.open(Screen::Calendar);
+                }
+                return Action::Redraw;
+            }
+            _ => {}
+        }
+        match screen {
+            Screen::Live => self.live.on_key(k),
+            Screen::Calendar => {
+                if !calendar::uses(k.code) {
+                    return Action::Ignored;
+                }
+                if self.calendar.on_key(k.code, today) == Go::Chart {
+                    self.open_chart(today);
+                }
+                Action::Redraw
+            }
+            Screen::Chart => {
+                if !chart::uses(k.code) {
+                    return Action::Ignored;
+                }
+                self.chart.on_key(k.code, today);
+                Action::Redraw
+            }
+        }
+    }
+
+    fn open_chart(&mut self, today: NaiveDate) {
+        let day = self.calendar.anchor(today);
+        self.chart.money = self.calendar.money;
+        self.chart.open(Some(self.calendar.span()), day);
+        self.nav.open(Screen::Chart);
+        self.chart.back = self.back_from_chart();
+    }
+
+    /// The level under the chart, named for its bottom line.
+    fn back_from_chart(&self) -> &'static str {
+        match self.nav.path() {
+            [.., Screen::Calendar, Screen::Chart] => "calendario",
+            _ => "panel",
+        }
+    }
+
+    /// The keys every screen shares. False when the loop must end.
+    fn global_key(&mut self, code: KeyCode, host: &mut impl Host) -> bool {
+        if let Some(tab) = Tab::from_key(code) {
+            self.dirty |= self.nav.go(tab);
+            return true;
+        }
+        match code {
+            KeyCode::Esc | KeyCode::Backspace => {
+                self.dirty |= self.nav.back();
+            }
+            KeyCode::Char('c') => {
+                self.theme.toggle();
+                self.dirty = true;
+            }
+            KeyCode::Char('r') => {
+                let _ = self.kick.send(()); // the worker reads now
+            }
+            KeyCode::Char('q') => return !host.quit(),
+            _ => {}
+        }
+        true
+    }
+
+    /// What Home asked for.
+    fn home_go(&mut self, go: home::Go) -> Action {
+        match go {
+            home::Go::Ignored => Action::Ignored,
+            home::Go::None => Action::None,
+            home::Go::Redraw => {
+                self.dirty = true;
+                Action::Redraw
+            }
+            home::Go::Open(tab) => {
+                self.dirty |= self.nav.go(tab);
+                Action::Redraw
+            }
+        }
+    }
+
+    fn on_click(&mut self, col: u16, row: u16) {
+        let today = self.today();
+        let double = self.clicks.press(Instant::now(), col, row);
+        let at = ratatui::layout::Position::new(col, row);
+        if let Some(&(_, tab)) = self.tabs.iter().find(|(r, _)| r.contains(at)) {
+            self.dirty |= self.nav.go(tab);
+            return;
+        }
+        match self.nav.tab() {
+            Tab::Home => {
+                let go = self.home.on_click(col, row, self.t());
+                self.home_go(go);
+                return;
+            }
+            Tab::Energy => {}
+            _ => return,
+        }
+        self.dirty = true;
+        match self.nav.current() {
+            Screen::Chart => {
+                self.chart.on_click(col, row, today);
+            }
+            Screen::Calendar => {
+                if self.calendar.on_click(col, row, double, today) == Go::Chart {
+                    self.open_chart(today);
+                }
+            }
+            Screen::Live => {
+                if let Some(span) = self.live.on_click(col, row).and_then(Span::from_range) {
+                    self.calendar.open(span, today);
+                    self.nav.open(Screen::Calendar);
+                }
+            }
+        }
+    }
+
+    /// Going back finds the calendar where the chart was left.
+    fn after(&mut self, was: Screen) {
+        if was == Screen::Chart && self.nav.tab() == Tab::Energy {
+            let today = self.today();
+            self.calendar.money = self.chart.money;
+            if let Some(span) = self.chart.scope() {
+                self.calendar.open(span, self.chart.anchor(today));
+            }
+        }
+    }
+
+    /// Where the host says it is. Hidden, nothing is drawn for new data: a
+    /// pending draw would keep the loop from waiting. Seen again, it draws
+    /// once, focus or not. `Seen::Unknown` (tmux, ssh) draws as always.
+    pub fn seen(&mut self, seen: Seen) {
+        let hidden = !self.focused && seen == Seen::Hidden;
+        if self.hidden && !hidden {
+            self.dirty = true;
+        }
+        self.hidden = hidden;
+    }
+
+    /// One frame of the current screen. `mini`: only the mini panel.
+    pub fn draw(&mut self, f: &mut Frame, now: DateTime<Utc>, mini: bool) {
+        let screen = self.nav.current();
+        let home = self.nav.tab() == Tab::Home;
+        let area = f.area();
+        // Every screen but Home and the mini panel has the tab bar, one row
+        // more than the screen itself needs.
+        let bar = u16::from(!mini && !home);
+        // A terminal-level refusal, so no screen can skip it (the panel has
+        // its own smaller layouts).
+        let min = match screen {
+            _ if mini => (0, 0),
+            _ if home => (home::MIN_W, home::MIN_H),
+            Screen::Live => (live::MIN_W, live::MIN_H + bar),
+            Screen::Calendar => (calendar::MIN_W, calendar::MIN_H + bar),
+            Screen::Chart => (chart::MIN_W, chart::MIN_H + bar),
+        };
+        self.tabs.clear();
+        let theme = &self.theme;
+        if area.width < min.0 || area.height < min.1 {
+            crate::modules::refuse(f, area, theme, min);
+            return;
+        }
+        f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
+        let ctx = FrameCtx {
+            theme,
+            tariff: &self.tariff,
+            now,
+            tz: self.tz,
+            price: self.price,
+        };
+        let inner = Rect {
+            y: area.y + bar,
+            height: area.height - bar,
+            ..area
+        };
+        match screen {
+            _ if mini => self.live.render_mini(f, area, &ctx),
+            _ if home => {
+                let fresh = self.live.now(now.timestamp());
+                self.home.render(f, area, &ctx, fresh);
+            }
+            Screen::Live => self.live.render(f, inner, &ctx),
+            Screen::Calendar => self.calendar.render(f, inner, &ctx),
+            Screen::Chart => self.chart.render(f, inner, &ctx),
+        }
+        if bar == 1 {
+            crate::ui::tabs::raise(f.buffer_mut(), area);
+            self.tabs = crate::ui::tabs::draw(f.buffer_mut(), area, &self.nav, theme.roles());
+        }
+    }
+
+    /// Hand a worker event to the screens that use it.
+    pub fn feed(&mut self, ev: ModuleEvent) {
+        let screen = self.nav.current();
+        let energy = self.nav.tab() == Tab::Energy;
+        let mut changed = false;
+        if is_history(&ev) {
+            changed |= self.chart.apply(ev.clone()) && energy && screen == Screen::Chart;
+            changed |= self.calendar.apply(ev.clone()) && energy && screen == Screen::Calendar;
+        }
+        changed |= self.live.apply(ev);
+        self.dirty |= changed && !self.hidden;
+    }
+}
+
 /// Draws only when something on screen changed: a key, a resize, focus, new
 /// data, the theme, the sample age's second, or a frame of
 /// the panel's wave (paced by `Pacer`). It animates while it can be seen:
@@ -235,28 +613,15 @@ impl Drop for MouseGuard {
 fn event_loop<B: Backend<Error = io::Error>>(
     terminal: &mut Terminal<B>,
     host: &mut impl Host,
-    theme: &mut Theme,
-    tariff: &Tariff,
-    bands: Bands,
+    app: &mut App,
     rx: Receiver<ModuleEvent>,
-    kick: Sender<()>,
 ) -> io::Result<()> {
-    let tz = local_tz();
-    let mut live = Live::default();
-    live.tz = tz;
-    live.bands = bands;
-    let mut chart = Chart::default();
-    let mut calendar = Calendar::default();
-    let mut clicks = Clicks::default();
-    let mut nav = Nav::new(Screen::Live);
-    let mut price = Price::default();
     let mut pacer = Pacer::new(fps_env());
-
     let deadline = Instant::now() + FIRST_FRAME;
     while let Ok(ev) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         // The history is the last thing the worker's first round sends.
         let last = is_history(&ev);
-        feed(ev, &mut live, &mut calendar, &mut chart, nav.current());
+        app.feed(ev);
         if last {
             break;
         }
@@ -265,210 +630,122 @@ fn event_loop<B: Backend<Error = io::Error>>(
     let cat_frame = Duration::from_secs(1) / crate::ui::cat::FPS;
     let chart_frame = Duration::from_secs(1) / chart::FPS;
 
-    let mut dirty = true;
-    let mut focused = true;
-    let clock = Instant::now();
     let mut last_frame = Instant::now() - Duration::from_secs(1);
     let mut last_theme = Instant::now();
     let mut drawn_second = 0i64;
+    let mut motion = false;
+    // An event polled while draining the pointer's moves.
+    let mut stash: Option<Event> = None;
 
-    // Time between frames of whatever moves on a screen, if anything does.
-    // The mini panel stays up during games, so it only draws new data.
-    macro_rules! frame_gap {
-        ($screen:expr, $shown:expr) => {
-            match $screen {
+    // Time until whatever moves on the screen needs its next frame, if
+    // anything does. The mini panel stays up during games, so it only draws
+    // new data.
+    macro_rules! wait {
+        ($shown:expr) => {{
+            let since = last_frame.elapsed();
+            let gap = |f: Duration| f.saturating_sub(since);
+            match (app.nav.tab(), app.nav.current()) {
                 _ if !$shown || host.mini() => None,
-                Screen::Live => Some(pacer.interval()),
-                Screen::Calendar => calendar.animated().then_some(cat_frame),
-                Screen::Chart => chart.animated().then_some(chart_frame),
+                (Tab::Home, _) => app
+                    .home
+                    .wait(app.t())
+                    .map(|s| Duration::from_secs_f64(s).max(gap(pacer.interval()))),
+                (Tab::Energy, Screen::Live) => Some(gap(pacer.interval())),
+                (Tab::Energy, Screen::Calendar) => app.calendar.animated().then(|| gap(cat_frame)),
+                (Tab::Energy, Screen::Chart) => app.chart.animated().then(|| gap(chart_frame)),
+                _ => None,
             }
-        };
+        }};
     }
 
     loop {
-        let screen = nav.current();
         // Animate while someone can see it: focused, or on a shown workspace.
-        let shown = focused || host.seen() == Seen::Visible;
-        let frame = frame_gap!(screen, shown);
-        let timeout = match frame {
-            _ if dirty => Duration::ZERO, // a draw is due: the first one, or after Esc
-            Some(f) => f.saturating_sub(last_frame.elapsed()),
+        let shown = app.focused || host.seen() == Seen::Visible;
+        let timeout = match wait!(shown) {
+            _ if app.dirty => Duration::ZERO, // a draw is due: the first one, or after Esc
+            Some(w) => w,
             None => Duration::from_secs(1), // only to drain the worker
         };
-        if let Some(event) = host.poll(timeout)? {
-            // Any handled event redraws; an ignored one (a key release) must
-            // not cancel a redraw that was already due.
-            let mut handled = true;
-            let today = SystemClock.now().with_timezone(&tz).date_naive();
-            match event {
-                Event::Key(k) if k.kind == KeyEventKind::Press => {
-                    if k.code == KeyCode::Char('q') {
-                        return Ok(());
-                    }
-                    // One level up; at the root Esc does nothing (only q quits).
-                    if matches!(k.code, KeyCode::Esc | KeyCode::Backspace) {
-                        nav.back();
-                        dirty = true;
-                        continue;
-                    }
-                    let action = match screen {
-                        Screen::Live => live.on_key(k),
-                        Screen::Calendar => match calendar.on_key(k.code, today) {
-                            Go::Chart => {
-                                let day = calendar.anchor(today);
-                                chart.money = calendar.money;
-                                chart.open(Some(calendar.span()), day);
-                                nav.open(Screen::Chart);
-                                Action::Redraw
-                            }
-                            Go::Redraw => Action::Redraw,
-                            Go::None => Action::None,
-                        },
-                        Screen::Chart => {
-                            chart.on_key(k.code, today);
-                            Action::None
-                        }
-                    };
-                    if action == Action::Quit {
-                        return Ok(());
-                    }
-                    // `t w m` are the calendar's and the chart's own keys
-                    // there; from the panel they open the calendar.
-                    match (screen, Range::from_key(k.code)) {
-                        (Screen::Live | Screen::Calendar, Some(Range::All)) => {
-                            chart.money = calendar.money;
-                            chart.open(None, today);
-                            nav.open(Screen::Chart);
-                        }
-                        (Screen::Live, Some(r)) => {
-                            if let Some(span) = Span::from_range(r) {
-                                calendar.open(span, today);
-                                nav.open(Screen::Calendar);
-                            }
-                        }
-                        _ => {}
-                    }
-                    match k.code {
-                        KeyCode::Char('c') => theme.toggle(),
-                        KeyCode::Char('r') => {
-                            let _ = kick.send(()); // worker re-reads now
-                        }
-                        KeyCode::Char('l') => nav.home(),
-                        KeyCode::Char('p') if tariff.two_rates() => {
-                            price = match price {
-                                Price::Subsistence => Price::Full,
-                                Price::Full => Price::Subsistence,
-                            };
-                        }
-                        _ => {}
+        let polled = match stash.take() {
+            Some(e) => Some(e),
+            None => host.poll(timeout)?,
+        };
+        if let Some(mut event) = polled {
+            // Only the last of the pointer's queued moves matters.
+            while is_motion(&event) {
+                match host.poll(Duration::ZERO)? {
+                    Some(next) if is_motion(&next) => event = next,
+                    next => {
+                        stash = next;
+                        break;
                     }
                 }
-                Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
-                    let double = clicks.press(Instant::now(), m.column, m.row);
-                    match screen {
-                        Screen::Chart => {
-                            chart.on_click(m.column, m.row, today);
-                        }
-                        Screen::Calendar => {
-                            if calendar.on_click(m.column, m.row, double, today) == Go::Chart {
-                                chart.money = calendar.money;
-                                chart.open(Some(calendar.span()), calendar.anchor(today));
-                                nav.open(Screen::Chart);
-                            }
-                        }
-                        Screen::Live => {
-                            if let Some(span) =
-                                live.on_click(m.column, m.row).and_then(Span::from_range)
-                            {
-                                calendar.open(span, today);
-                                nav.open(Screen::Calendar);
-                            }
-                        }
-                    }
-                }
-                // Back to a size it had before, ratatui would keep what it drew.
-                Event::Resize(_, _) => terminal.clear()?,
-                Event::FocusLost => focused = false,
-                Event::FocusGained => focused = true,
-                _ => handled = false,
             }
-            dirty |= handled;
-            // Going back finds the calendar where the chart was left.
-            if screen == Screen::Chart {
-                calendar.money = chart.money;
-                if let Some(span) = chart.scope() {
-                    calendar.open(span, chart.anchor(today));
-                }
+            // Back to a size it had before, ratatui would keep what it drew.
+            if matches!(event, Event::Resize(_, _)) {
+                terminal.clear()?;
+            }
+            if !app.on_event(event, host) {
+                return Ok(());
             }
         }
-        let screen = nav.current(); // a key may have moved it
-        let shown = focused || host.seen() == Seen::Visible;
+        let screen = app.nav.current(); // a key may have moved it
+        let tab = app.nav.tab();
+        let seen = host.seen();
+        let shown = app.focused || seen == Seen::Visible;
+        app.seen(seen);
+        let want = tab == Tab::Home && !host.mini();
+        if want != motion {
+            motion = want;
+            host.want_motion(want);
+        }
 
         if last_theme.elapsed() >= TICK {
             last_theme = Instant::now();
-            dirty |= theme.refresh();
+            // read now, drawn when seen
+            if app.theme.refresh() && !app.hidden {
+                app.dirty = true;
+            }
         }
         while let Ok(ev) = rx.try_recv() {
-            dirty |= feed(ev, &mut live, &mut calendar, &mut chart, screen);
+            app.feed(ev);
         }
-        host.now(live.now(SystemClock.now().timestamp()));
+        host.now(app.live.now(SystemClock.now().timestamp()));
         // Only what someone can see moves.
-        let frame = frame_gap!(screen, shown);
-        if frame.is_some_and(|f| last_frame.elapsed() >= f) {
+        if wait!(shown).is_some_and(|w| w.is_zero()) {
             last_frame = Instant::now();
-            let t = clock.elapsed().as_secs_f64();
-            match screen {
-                Screen::Live => live.animate(t),
-                Screen::Calendar => calendar.animate(t),
-                Screen::Chart => chart.animate(t),
+            let t = app.t();
+            match (tab, screen) {
+                // the eye asks for a frame only when it moved
+                (Tab::Home, _) => app.dirty |= app.home.animate(t),
+                (_, Screen::Live) => app.live.animate(t),
+                (_, Screen::Calendar) => app.calendar.animate(t),
+                (_, Screen::Chart) => app.chart.animate(t),
             }
-            dirty = true;
+            app.dirty |= tab != Tab::Home;
         }
         let now = SystemClock.now();
-        if shown && !host.mini() && screen == Screen::Live && now.timestamp() != drawn_second {
-            dirty = true;
+        let panel = tab == Tab::Energy && screen == Screen::Live;
+        if shown && !host.mini() && panel && now.timestamp() != drawn_second {
+            app.dirty = true;
         }
-        if !dirty {
+        if !app.dirty {
             continue;
         }
-        dirty = false;
+        app.dirty = false;
         drawn_second = now.timestamp();
 
         let started = Instant::now();
         let mini = host.mini();
-        terminal.draw(|f| {
-            let area = f.area();
-            // A terminal-level refusal, so no screen can skip it (the panel
-            // has its own smaller layouts).
-            let min = match screen {
-                _ if mini => (0, 0),
-                Screen::Live => (live::MIN_W, live::MIN_H),
-                Screen::Calendar => (calendar::MIN_W, calendar::MIN_H),
-                Screen::Chart => (chart::MIN_W, chart::MIN_H),
-            };
-            if area.width < min.0 || area.height < min.1 {
-                crate::modules::refuse(f, area, theme, min);
-                return;
-            }
-            f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
-            let ctx = FrameCtx {
-                theme,
-                tariff,
-                now,
-                tz,
-                price,
-            };
-            match screen {
-                _ if mini => live.render_mini(f, area, &ctx),
-                Screen::Live => live.render(f, area, &ctx),
-                Screen::Calendar => calendar.render(f, area, &ctx),
-                Screen::Chart => chart.render(f, area, &ctx),
-            }
-        })?;
-        if screen == Screen::Live {
+        terminal.draw(|f| app.draw(f, now, mini))?;
+        if panel || tab == Tab::Home {
             pacer.record(started.elapsed());
         }
     }
+}
+
+fn is_motion(e: &Event) -> bool {
+    matches!(e, Event::Mouse(m) if m.kind == MouseEventKind::Moved)
 }
 
 fn is_history(ev: &ModuleEvent) -> bool {
@@ -476,24 +753,6 @@ fn is_history(ev: &ModuleEvent) -> bool {
         ev,
         ModuleEvent::Buckets(_) | ModuleEvent::HistoryUnavailable
     )
-}
-
-/// Hand an event to the screens that use it; true when `screen` changed. The
-/// fold's output feeds every screen: calendar and chart draw it, and the live
-/// screen needs today's running total.
-fn feed(
-    ev: ModuleEvent,
-    live: &mut Live,
-    calendar: &mut Calendar,
-    chart: &mut Chart,
-    screen: Screen,
-) -> bool {
-    let mut dirty = false;
-    if is_history(&ev) {
-        dirty |= chart.apply(ev.clone()) && screen == Screen::Chart;
-        dirty |= calendar.apply(ev.clone()) && screen == Screen::Calendar;
-    }
-    dirty | live.apply(ev)
 }
 
 /// One thread, one job: keep the UI's snapshots fresh.

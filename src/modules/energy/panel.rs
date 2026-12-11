@@ -207,9 +207,9 @@ impl Painter<'_> {
             self.text(rx, 0, &right, Role::Dim);
         }
         let keys = if w >= 70 {
-            " t w m calendario · c tema · p tarifa · q salir "
+            " t w m calendario · c tema · p tarifa · esc inicio · q salir "
         } else {
-            " t w m · c · p · q "
+            " t w m · c · p · esc · q "
         };
         if (keys.chars().count() as i32) < w - 4 {
             self.text(2, h - 1, keys, Role::Dim);

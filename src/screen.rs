@@ -1,4 +1,4 @@
-//! Screen routing. Adding a module = one `Screen` variant, one `match` arm in
+//! Screen routing. Adding a screen = one `Tab` variant, one `match` arm in
 //! `app`, one R7 struct, one key (README).
 
 use ratatui::crossterm::event::KeyCode;
@@ -24,6 +24,54 @@ impl Range {
     }
 }
 
+/// The five screens of the tab bar, each on its digit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Home,
+    Energy,
+    System,
+    Sensors,
+    Disk,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 5] = [Tab::Home, Tab::Energy, Tab::System, Tab::Sensors, Tab::Disk];
+
+    pub fn key(self) -> char {
+        match self {
+            Tab::Home => '0',
+            Tab::Energy => '1',
+            Tab::System => '2',
+            Tab::Sensors => '3',
+            Tab::Disk => '4',
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tab::Home => "Inicio",
+            Tab::Energy => "Energía",
+            Tab::System => "Sistema",
+            Tab::Sensors => "Sensores",
+            Tab::Disk => "Disco",
+        }
+    }
+
+    /// Whether this build has the screen yet; the others are drawn dimmed
+    /// and do not answer.
+    pub fn available(self) -> bool {
+        matches!(self, Tab::Home | Tab::Energy)
+    }
+
+    pub fn from_key(code: KeyCode) -> Option<Tab> {
+        match code {
+            KeyCode::Char(c) => Tab::ALL.into_iter().find(|t| t.key() == c),
+            _ => None,
+        }
+    }
+}
+
+/// A level of the Energy tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Live,
@@ -34,44 +82,85 @@ pub enum Screen {
     Chart,
 }
 
-/// Where the user is, as a path from the root: panel → calendar → chart.
-/// `Esc`/`Backspace` climb one level; only `q` quits. Never empty.
+/// Where the user is: the tab, and Energy's path from its root (panel →
+/// calendar → chart), which changing tabs never touches. The other tabs keep
+/// their own state in their own structs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Nav {
-    stack: Vec<Screen>,
+    tab: Tab,
+    /// Never empty.
+    energy: Vec<Screen>,
+}
+
+impl Default for Nav {
+    fn default() -> Nav {
+        Nav::new()
+    }
 }
 
 impl Nav {
-    pub fn new(root: Screen) -> Nav {
-        Nav { stack: vec![root] }
+    /// At Home, with Energy on its panel.
+    pub fn new() -> Nav {
+        Nav {
+            tab: Tab::Home,
+            energy: vec![Screen::Live],
+        }
     }
 
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    /// Energy's current level, whichever tab is showing.
     pub fn current(&self) -> Screen {
-        *self.stack.last().expect("nav stack is never empty")
+        *self.energy.last().expect("energy path is never empty")
     }
 
-    /// Go to `s`: back down to it if it is already on the path (no loops of
-    /// panel → calendar → panel → …), else one level deeper.
+    /// Energy's path, root first.
+    pub fn path(&self) -> &[Screen] {
+        &self.energy
+    }
+
+    /// To `tab`, as it was left. False when it is already there or this
+    /// build does not have it.
+    pub fn go(&mut self, tab: Tab) -> bool {
+        if tab == self.tab || !tab.available() {
+            return false;
+        }
+        self.tab = tab;
+        true
+    }
+
+    /// Energy's `s`: back down to it if it is already on the path (no loops
+    /// of panel → calendar → panel → …), else one level deeper.
     pub fn open(&mut self, s: Screen) {
-        match self.stack.iter().position(|&x| x == s) {
-            Some(i) => self.stack.truncate(i + 1),
-            None => self.stack.push(s),
+        self.tab = Tab::Energy;
+        match self.energy.iter().position(|&x| x == s) {
+            Some(i) => self.energy.truncate(i + 1),
+            None => self.energy.push(s),
         }
     }
 
-    /// One level up. False at the root, where `Esc` does nothing.
+    /// One level up, for an Esc the screen did not use: Energy climbs its
+    /// path, and from its root, like any other tab, goes Home. False at
+    /// Home, where Esc does nothing.
     pub fn back(&mut self) -> bool {
-        if self.stack.len() > 1 {
-            self.stack.pop();
-            true
-        } else {
-            false
+        match self.tab {
+            Tab::Home => false,
+            Tab::Energy if self.energy.len() > 1 => {
+                self.energy.pop();
+                true
+            }
+            _ => {
+                self.tab = Tab::Home;
+                true
+            }
         }
     }
 
-    /// Straight to the root (`l`).
+    /// Straight to Energy's root (`l`).
     pub fn home(&mut self) {
-        self.stack.truncate(1);
+        self.energy.truncate(1);
     }
 }
 

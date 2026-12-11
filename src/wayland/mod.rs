@@ -44,7 +44,8 @@ use sctk::reexports::protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 use sctk::registry::{ProvidesRegistryState, RegistryState};
 use sctk::seat::keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers};
 use sctk::seat::pointer::{
-    CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
+    AxisScroll, CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec,
+    ThemedPointer,
 };
 use sctk::seat::{Capability, SeatHandler, SeatState};
 use sctk::shell::WaylandSurface;
@@ -87,6 +88,8 @@ pub enum Msg {
     Show,
     /// Mini ↔ full.
     Mode,
+    /// `q`, after the app decided it is not text.
+    Hide,
     Quit,
 }
 
@@ -95,6 +98,8 @@ struct Shared {
     surface: &'static Mutex<Surface>,
     shown: AtomicBool,
     mini: AtomicBool,
+    /// The screen wants the pointer's moves (Home's eye).
+    motion: AtomicBool,
     /// Counts drawn frames, so a resize can wait for its own.
     frames: AtomicU32,
 }
@@ -125,6 +130,7 @@ pub fn run(hidden: bool, toggle: bool) -> io::Result<()> {
         surface: Box::leak(Box::new(Mutex::new(Surface::new(config.opacity)))),
         shown: AtomicBool::new(false),
         mini: AtomicBool::new(place.in_mini),
+        motion: AtomicBool::new(false),
         frames: AtomicU32::new(0),
     });
     let shm = Shm::bind(&globals, &qh).map_err(io::Error::other)?;
@@ -163,6 +169,8 @@ pub fn run(hidden: bool, toggle: bool) -> io::Result<()> {
         pressed: None,
         click: None,
         drag: None,
+        pointer_cell: None,
+        scrolled: 0.0,
         screen: [0; 4],
         quit: false,
     };
@@ -307,6 +315,15 @@ impl Host for Screen {
             let _ = self.to.send(Msg::Status(now));
         }
     }
+
+    fn quit(&mut self) -> bool {
+        let _ = self.to.send(Msg::Hide);
+        false
+    }
+
+    fn want_motion(&mut self, on: bool) {
+        self.shared.motion.store(on, Relaxed);
+    }
 }
 
 enum Shell {
@@ -373,6 +390,11 @@ struct App {
     pressed: Option<Button>,
     click: Option<(Instant, f64, f64)>,
     drag: Option<Drag>,
+    /// The cell the pointer was last reported on, so a move inside a cell
+    /// sends nothing.
+    pointer_cell: Option<(u16, u16)>,
+    /// Pixels of smooth scrolling (a touchpad) not yet a step.
+    scrolled: f64,
     /// The mini window's screen: x, y, width, height.
     screen: [i32; 4],
     quit: bool,
@@ -423,6 +445,7 @@ impl App {
             Msg::Show if matches!(self.shell, Some(Shell::Full(_))) => niri::focus(),
             Msg::Show => self.show(),
             Msg::Mode => self.switch_mode(),
+            Msg::Hide => self.hide(),
             Msg::Quit => {
                 self.hide();
                 self.quit = true;
@@ -718,7 +741,6 @@ impl App {
             Keysym::BackSpace => KeyCode::Backspace,
             _ if self.mods.ctrl || self.mods.alt || self.mods.logo => return,
             _ => match e.utf8.as_ref().and_then(|s| s.chars().next()) {
-                Some('q') => return self.hide(),
                 Some(c) if !c.is_control() => KeyCode::Char(c),
                 _ => return,
             },
@@ -810,6 +832,65 @@ impl App {
             self.press(Button::Maximize);
         } else if let (Some(Shell::Full(w)), Some(seat)) = (&self.shell, &self.seat) {
             w.move_(seat, serial);
+        }
+    }
+
+    /// The cell under a point of the window, outside the mini mode.
+    fn cell_at(&self, (x, y): (f64, f64)) -> Option<(u16, u16)> {
+        if self.is_mini() {
+            return None;
+        }
+        let k = f64::from(self.scale);
+        self.surface().cell_at((x * k) as i32, (y * k) as i32)
+    }
+
+    /// The pointer's moves, only when the screen asked for them and only
+    /// from one cell to another.
+    fn moved(&mut self, at: (f64, f64)) {
+        let cell = self.cell_at(at);
+        if cell == self.pointer_cell {
+            return;
+        }
+        self.pointer_cell = cell;
+        if let Some((column, row)) = cell.filter(|_| self.shared.motion.load(Relaxed)) {
+            self.send(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }));
+        }
+    }
+
+    /// One wheel step is one event; a touchpad's smooth scroll makes a step
+    /// every `STEP_PX` pixels.
+    fn wheel(&mut self, at: (f64, f64), v: AxisScroll) {
+        const STEP_PX: f64 = 24.0;
+        let steps = if v.value120 != 0 {
+            v.value120 / 120
+        } else if v.discrete != 0 {
+            v.discrete
+        } else {
+            self.scrolled += v.absolute;
+            let n = (self.scrolled / STEP_PX).trunc();
+            self.scrolled -= n * STEP_PX;
+            n as i32
+        };
+        let Some((column, row)) = self.cell_at(at) else {
+            return;
+        };
+        let kind = if steps > 0 {
+            MouseEventKind::ScrollDown
+        } else {
+            MouseEventKind::ScrollUp
+        };
+        for _ in 0..steps.unsigned_abs() {
+            self.send(Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }));
         }
     }
 
@@ -1072,8 +1153,13 @@ impl PointerHandler for App {
                     let edge = self.edge_at(e.position).is_some();
                     let over = self.button_at(e.position).filter(|_| !edge);
                     self.set_hover(over);
+                    self.moved(e.position);
                 }
-                PointerEventKind::Leave { .. } => self.set_hover(None),
+                PointerEventKind::Axis { vertical, .. } => self.wheel(e.position, vertical),
+                PointerEventKind::Leave { .. } => {
+                    self.pointer_cell = None;
+                    self.set_hover(None);
+                }
                 PointerEventKind::Press { button, serial, .. } if button == LEFT => {
                     self.on_press(e.position, serial);
                 }

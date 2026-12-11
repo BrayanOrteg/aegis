@@ -1,6 +1,8 @@
-//! v1 modules. `energy` is the first implementer of R7 (see `live.rs`).
+//! The screens. `energy` is the first implementer of R7 (see `live.rs`);
+//! `home` is where the tabs lead from.
 
 pub mod energy;
+pub mod home;
 
 use crate::theme::{Role, Theme};
 use ratatui::Frame;

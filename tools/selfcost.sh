@@ -8,26 +8,82 @@
 # (12.5 W between chunks) is thousands of times larger than the effect, so that
 # comparison cannot resolve it. This measures the cause directly: the CPU time
 # aegis spends (utime+stime from /proc) while it draws into a pty that consumes
-# every frame, in each view. Deterministic, ~3.5 min, no quiet box needed.
+# every frame, in each view. Deterministic, ~3 min, no quiet box needed.
 #
-# Criterion: < 1 % of one core in every view. A fully busy core on this CPU is
-# ~10-15 W, so 1 % bounds the effect near 0.15 W, an order below the plan's 2 W.
-# Not counted: the terminal that renders the bytes (reported as bytes/s).
+# Criterion, per view: < 0.1 % of one core when hidden or unfocused (it must
+# idle), < 1 % on every visible screen. A fully busy core on this CPU is
+# ~10-15 W, so 1 % bounds the effect near 0.15 W, an order below the plan's
+# 2 W. LIMIT overrides every per-view limit. Not counted: the terminal that
+# renders the bytes (reported as bytes/s).
+#
+# --app [hidden|shown]: measure an already running aegis-app, found via
+# aegis-app.service, instead of starting one; it sends no keys or signals.
 set -u
 BIN=${BIN:-$HOME/.local/bin/aegis}
 SECS=${SECS:-30}
-LIMIT=${LIMIT:-1.0}
+LIMIT=${LIMIT:-}
 COLS=${COLS:-100}
 ROWS=${ROWS:-30}
+
+if [ "${1:-}" = --app ]; then
+  label=${2:-shown}
+  case $label in hidden|shown) ;; *) echo "ABORT: --app takes 'hidden' or 'shown', not '$label'"; exit 2 ;; esac
+  pid=$(systemctl --user show -p MainPID --value aegis-app.service 2>/dev/null)
+  case $pid in
+    ''|0|*[!0-9]*) echo "ABORT: aegis-app.service is not running (MainPID='${pid:-empty}')"; exit 2 ;;
+  esac
+  python3 - "$pid" "$label" "$SECS" "$LIMIT" <<'PY'
+import os, sys, time
+pid, label, secs = int(sys.argv[1]), sys.argv[2], float(sys.argv[3])
+override = float(sys.argv[4]) if sys.argv[4] else None
+lim = override if override is not None else (0.1 if label == 'hidden' else 1.0)
+tck = os.sysconf('SC_CLK_TCK')
+
+def cpu():
+    f = open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()
+    return (int(f[11]) + int(f[12])) / tck
+
+def rss():
+    return int(next(l.split()[1] for l in open(f'/proc/{pid}/status') if l.startswith('VmRSS'))) / 1024
+
+where = 'hidden' if label == 'hidden' else 'on the screen you want measured'
+print(f"pid {pid}: keep the window {where} for the whole {secs:.0f}s run; no keys are sent.")
+try:
+    t0, c0 = time.time(), cpu()
+    time.sleep(secs)
+    c1, t1 = cpu(), time.time()
+    r = rss()
+except OSError:
+    print(f"ABORT: process {pid} is gone")
+    sys.exit(2)
+pct = 100 * (c1 - c0) / (t1 - t0)
+ok = pct < lim
+print(f"{'state':<8}{'core %':>8}{'RSS MB':>8}{'limit':>7}  ok")
+print(f"{label:<8}{pct:>8.2f}{r:>8.1f}{lim:>7.1f}  {'ok' if ok else 'FAIL'}")
+sys.exit(0 if ok else 1)
+PY
+  exit $?
+fi
+
 [ -x "$BIN" ] || { echo "ABORT: no aegis at $BIN"; exit 2; }
 
 python3 - "$BIN" "$SECS" "$LIMIT" "$COLS" "$ROWS" <<'PY'
 import os, pty, fcntl, termios, struct, select, sys, time
-binp, secs, limit = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+binp, secs = sys.argv[1], float(sys.argv[2])
+override = float(sys.argv[3]) if sys.argv[3] else None
 cols, rows = int(sys.argv[4]), int(sys.argv[5])
 tck = os.sysconf('SC_CLK_TCK')
+# name, keys written before sampling, own limit in % of one core
+views = (
+    ('home', (), 1.0),                    # it starts on Home, no key needed
+    ('live', (b'1',), 1.0),
+    ('unfocused', (b'1', b'\x1b[O'), 0.1),  # ESC [ O = terminal reports lost focus
+    ('cal-day', (b'1t',), 1.0),
+    ('cal-month', (b'1m',), 1.0),
+    ('chart', (b'1a',), 1.0),
+)
 
-def arm(key):
+def arm(keys):
     pid, fd = pty.fork()
     if pid == 0:
         # Out of any niri window: "unfocused" must measure the hidden case
@@ -47,7 +103,9 @@ def arm(key):
                 except OSError: break
         return n
     drain(time.time() + 2)            # startup and first frame are not steady state
-    if key: os.write(fd, key)
+    for k in keys:                    # switch view first, then sample it
+        os.write(fd, k)
+        drain(time.time() + 0.4)
     t0, c0 = time.time(), cpu()
     n = drain(t0 + secs)
     c1, t1 = cpu(), time.time()
@@ -59,15 +117,16 @@ def arm(key):
         drain(time.time() + 0.2)
     return 100 * (c1 - c0) / (t1 - t0), n / (t1 - t0), int(rss) / 1024
 
-worst = 0.0
 print(f"{cols}x{rows}")
-print(f"{'view':<10}{'core %':>8}{'term B/s':>10}{'RSS MB':>8}")
-# ESC [ O = the terminal reporting lost focus.
-for name, key in (('live', b''), ('unfocused', b'\x1b[O'), ('cal-day', b't'), ('cal-month', b'm'), ('chart', b'a')):
-    pct, bps, rss = arm(key)
-    worst = max(worst, pct)
-    print(f"{name:<10}{pct:>8.2f}{bps:>10.0f}{rss:>8.1f}")
-ok = worst < limit
-print(f"worst={worst:.2f}% of one core, limit {limit}% -> {'PASS' if ok else 'FAIL'}")
-sys.exit(0 if ok else 1)
+print(f"{'view':<10}{'core %':>8}{'term B/s':>10}{'RSS MB':>8}{'limit':>7}  ok")
+rows_out = []
+for name, keys, own in views:
+    lim = override if override is not None else own
+    pct, bps, rss = arm(keys)
+    ok = pct < lim
+    rows_out.append((name, ok))
+    print(f"{name:<10}{pct:>8.2f}{bps:>10.0f}{rss:>8.1f}{lim:>7.1f}  {'ok' if ok else 'FAIL'}")
+bad = [n for n, ok in rows_out if not ok]
+print('FAIL: over limit in ' + ', '.join(bad) if bad else 'PASS: every view within its limit')
+sys.exit(1 if bad else 0)
 PY

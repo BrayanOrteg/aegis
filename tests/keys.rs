@@ -1,0 +1,226 @@
+//! The order of the keys (design, "Orden de las teclas"): the screen first,
+//! then the global keys; `q` asks the host, which decides.
+
+use aegis::app::{App, Host};
+use aegis::screen::{Screen, Tab};
+use aegis::tariff::Tariff;
+use aegis::theme::Theme;
+use aegis::ui::wave::Bands;
+use aegis::visibility::Seen;
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use std::io;
+use std::sync::mpsc::channel;
+use std::time::Duration;
+
+/// A host that records what the app asked of it.
+struct Fake {
+    seen: Seen,
+    /// What `quit` answers: a terminal ends, a window hides.
+    ends: bool,
+    quits: usize,
+}
+
+impl Fake {
+    fn new() -> Fake {
+        Fake {
+            seen: Seen::Unknown,
+            ends: false,
+            quits: 0,
+        }
+    }
+}
+
+impl Host for Fake {
+    fn poll(&mut self, _: Duration) -> io::Result<Option<Event>> {
+        Ok(None)
+    }
+    fn seen(&self) -> Seen {
+        self.seen
+    }
+    fn quit(&mut self) -> bool {
+        self.quits += 1;
+        self.ends
+    }
+}
+
+fn app() -> App {
+    let theme = Theme::load("/nonexistent/aegis-test/dms-colors.json");
+    let (kick, _) = channel();
+    App::new(
+        theme,
+        Tariff::default(),
+        Bands::default(),
+        chrono_tz::UTC,
+        kick,
+    )
+}
+
+fn key(c: KeyCode) -> Event {
+    Event::Key(KeyEvent::new(c, KeyModifiers::NONE))
+}
+
+#[test]
+fn q_asks_the_host_and_the_host_decides() {
+    let mut a = app();
+    let mut window = Fake::new();
+    assert!(
+        a.on_event(key(KeyCode::Char('q')), &mut window),
+        "a window hides"
+    );
+    assert_eq!(window.quits, 1);
+
+    let mut terminal = Fake {
+        ends: true,
+        ..Fake::new()
+    };
+    assert!(!a.on_event(key(KeyCode::Char('q')), &mut terminal));
+}
+
+#[test]
+fn a_key_the_screen_uses_does_not_reach_the_global_keys() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('1')), &mut h);
+    a.on_event(key(KeyCode::Char('t')), &mut h);
+    assert_eq!(
+        (a.nav.tab(), a.nav.current()),
+        (Tab::Energy, Screen::Calendar)
+    );
+    let money = a.calendar.money;
+    a.on_event(key(KeyCode::Char('x')), &mut h);
+    assert_ne!(a.calendar.money, money, "the calendar's x");
+    a.on_event(key(KeyCode::Esc), &mut h);
+    assert_eq!(a.nav.current(), Screen::Live, "Esc, unused, climbs a level");
+    assert_eq!(h.quits, 0);
+}
+
+fn sample() -> aegis::app::ModuleEvent {
+    let t = chrono::Utc::now().timestamp();
+    aegis::app::ModuleEvent::Samples(vec![aegis::data::csv::Sample {
+        t_utc: t,
+        cpu_w: Some(40.0),
+        gpu_w: Some(20.0),
+        profile: None,
+    }])
+}
+
+/// Hidden, new data is kept but not drawn; seen again, even without focus
+/// (another workspace brought back), it draws once.
+#[test]
+fn a_hidden_window_draws_nothing_until_it_is_seen() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(Event::FocusLost, &mut h);
+    a.seen(Seen::Hidden);
+    a.dirty = false;
+    a.feed(sample());
+    assert!(!a.dirty, "no draw while hidden");
+    assert!(a.live.latest().is_some(), "but the data is kept");
+    a.seen(Seen::Visible);
+    assert!(a.dirty, "seen again: one draw");
+
+    a.dirty = false;
+    a.seen(Seen::Visible);
+    assert!(!a.dirty, "only once");
+}
+
+/// Out of niri the app cannot know, so it draws as it always did.
+#[test]
+fn unknown_visibility_draws_new_data() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(Event::FocusLost, &mut h);
+    a.seen(Seen::Unknown);
+    a.dirty = false;
+    a.feed(sample());
+    assert!(a.dirty);
+}
+
+fn frame(a: &mut App, w: u16, h: u16) -> Vec<String> {
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+    term.draw(|f| a.draw(f, chrono::Utc::now(), false)).unwrap();
+    let buf = term.backend().buffer().clone();
+    (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect())
+        .collect()
+}
+
+/// The bar sits in the second row, under the screen's own top edge, and a
+/// click on it changes tabs.
+#[test]
+fn energy_has_the_tab_bar_in_its_second_row() {
+    let mut a = app();
+    a.on_event(key(KeyCode::Char('1')), &mut Fake::new());
+    let rows = frame(&mut a, 100, 31);
+    assert!(rows[0].starts_with("╭─ aegis"), "{}", rows[0]);
+    assert!(rows[1].contains(" 1 Energía "), "{}", rows[1]);
+    assert!(rows[30].starts_with("╰"), "{}", rows[30]);
+
+    let (r, _) = a
+        .tabs
+        .iter()
+        .find(|(_, t)| *t == Tab::Energy)
+        .copied()
+        .unwrap();
+    assert_eq!(r.y, 1);
+}
+
+/// The bar costs a row: the calendar needs 60×21.
+#[test]
+fn the_bar_adds_a_row_to_the_smallest_size() {
+    let mut a = app();
+    a.on_event(key(KeyCode::Char('1')), &mut Fake::new());
+    a.on_event(key(KeyCode::Char('t')), &mut Fake::new());
+    assert!(frame(&mut a, 60, 20)[9].contains("necesita al menos 60×21"));
+    assert!(frame(&mut a, 60, 21)[1].contains("Energía"));
+}
+
+/// `l` and `p` are Energy's: elsewhere they mean nothing.
+#[test]
+fn energy_keys_do_nothing_elsewhere() {
+    let mut a = app();
+    let mut h = Fake::new();
+    assert_eq!(a.nav.tab(), Tab::Home, "it opens on Home");
+    let price = a.price;
+    a.on_event(key(KeyCode::Char('p')), &mut h);
+    a.on_event(key(KeyCode::Char('l')), &mut h);
+    a.on_event(key(KeyCode::Char('t')), &mut h);
+    assert_eq!(a.price, price);
+    assert_eq!((a.nav.tab(), a.nav.current()), (Tab::Home, Screen::Live));
+}
+
+/// CUJ 4, and Esc undoing one thing at a time until Home.
+#[test]
+fn tabs_keep_their_place_and_esc_ends_at_home() {
+    let mut a = app();
+    let mut h = Fake::new();
+    for k in ['1', 'm'] {
+        a.on_event(key(KeyCode::Char(k)), &mut h);
+    }
+    a.on_event(key(KeyCode::Char('0')), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Home);
+    a.on_event(key(KeyCode::Char('3')), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Home, "Sensores is not in this build");
+    a.on_event(key(KeyCode::Char('1')), &mut h);
+    assert_eq!(a.nav.current(), Screen::Calendar, "back where it was left");
+    a.on_event(key(KeyCode::Esc), &mut h);
+    assert_eq!((a.nav.tab(), a.nav.current()), (Tab::Energy, Screen::Live));
+    a.on_event(key(KeyCode::Backspace), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Home);
+    a.dirty = false;
+    a.on_event(key(KeyCode::Esc), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Home);
+    assert!(!a.dirty, "nothing to undo at Home");
+}
+
+/// Enter on Home opens the selection; Home has no tab bar.
+#[test]
+fn home_opens_energy_and_has_no_tab_bar() {
+    let mut a = app();
+    let mut h = Fake::new();
+    let rows = frame(&mut a, 112, 35);
+    assert!(!rows[1].contains("Energía"), "{}", rows[1]);
+    assert!(a.tabs.is_empty());
+    a.on_event(key(KeyCode::Enter), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Energy);
+}

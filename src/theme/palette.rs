@@ -39,3 +39,9 @@ pub const EDGE: Color = rgb(0x5a, 0x1c, 0x7a);
 /// because it says nothing about the data.
 pub const CAT_FUR: Color = rgb(0xff, 0xa0, 0x3a);
 pub const CAT_COAT: Color = rgb(0xff, 0x6a, 0x00);
+
+/// Home's eye: the Geass sigil and the ring of its iris, the same in both
+/// modes. A red of its own: the critical role's red means something, this
+/// one does not. To be tuned with the author.
+pub const GEASS: Color = rgb(0xff, 0x14, 0x3c);
+pub const GEASS_GLOW: Color = rgb(0xa8, 0x10, 0x30);

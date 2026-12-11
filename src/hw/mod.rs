@@ -1,0 +1,307 @@
+//! The hardware's state: what the PC's sensors say, every `EVERY` seconds.
+//!
+//! Every value may be missing, and a missing one is drawn as `—`, never as 0.
+//! The watts are not here: they come from the sampler's CSV, the one source
+//! of power for every screen.
+
+use std::collections::VecDeque;
+
+/// Seconds between two readings.
+pub const EVERY: f64 = 2.0;
+/// Two readings further apart than this (a suspension, a stall) have nothing
+/// to say about the time between them.
+pub const MAX_GAP: f64 = 10.0;
+/// Readings kept: ten minutes.
+pub const KEPT: usize = 300;
+
+/// One reading. Loads are percentages (0–100), temperatures °C, memory and
+/// space bytes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sample {
+    /// Unix time, in seconds.
+    pub t: i64,
+    pub cpu: Cpu,
+    /// One per logical CPU; empty unless asked for (`Want`).
+    pub cores: Vec<Core>,
+    pub ram: Ram,
+    pub gpu: Gpu,
+    pub disk_io: Option<DiskIo>,
+    pub space: Option<Space>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cpu {
+    pub name: Option<String>,
+    pub load: Option<f64>,
+    pub temp: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Core {
+    pub load: Option<f64>,
+    pub mhz: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ram {
+    /// What programs cannot get: total minus available.
+    pub used: Option<u64>,
+    pub total: Option<u64>,
+    /// Swap in use.
+    pub swap: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Gpu {
+    pub name: Option<String>,
+    pub load: Option<f64>,
+    pub core_mhz: Option<f64>,
+    pub mem_mhz: Option<f64>,
+    pub vram_used: Option<u64>,
+    pub vram_total: Option<u64>,
+    /// The chip's edge: the temperature btop shows.
+    pub edge: Option<f64>,
+    /// The chip's hottest spot.
+    pub junction: Option<f64>,
+    pub mem_temp: Option<f64>,
+    /// Revolutions per minute.
+    pub fan: Option<f64>,
+    pub mv: Option<f64>,
+    /// The power limit, in watts.
+    pub cap_w: Option<f64>,
+}
+
+/// Bytes per second, every physical disk added up.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DiskIo {
+    pub read: f64,
+    pub written: f64,
+}
+
+/// The system volume. `free` counts the blocks reserved for root and
+/// `available` does not.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Space {
+    pub total: u64,
+    pub free: u64,
+    pub available: u64,
+}
+
+/// What the visible screen needs beyond what is always read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Want {
+    pub cores: bool,
+}
+
+/// The values that keep their last ten minutes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Series {
+    CpuLoad,
+    CpuTemp,
+    GpuLoad,
+    GpuTemp,
+    GpuClock,
+    Vram,
+    Ram,
+    DiskIo,
+}
+
+const N_SERIES: usize = 8;
+
+/// `NAN` for a value that could not be read.
+#[derive(Clone, Copy, Debug)]
+struct Point {
+    t: i64,
+    v: [f32; N_SERIES],
+}
+
+/// The last `KEPT` readings, in memory only (12 KB).
+#[derive(Clone, Debug, Default)]
+pub struct History(VecDeque<Point>);
+
+impl History {
+    pub fn push(&mut self, s: &Sample) {
+        // A second reading in the same second, or a clock set back: the
+        // points stay in order.
+        while self.0.back().is_some_and(|p| p.t >= s.t) {
+            self.0.pop_back();
+        }
+        if self.0.len() == KEPT {
+            self.0.pop_front();
+        }
+        let bytes = |b: Option<u64>| b.map(|b| b as f64);
+        // in the order of `Series`
+        let v = [
+            s.cpu.load,
+            s.cpu.temp,
+            s.gpu.load,
+            s.gpu.edge,
+            s.gpu.core_mhz,
+            bytes(s.gpu.vram_used),
+            bytes(s.ram.used),
+            s.disk_io.map(|d| d.read + d.written),
+        ];
+        self.0.push_back(Point {
+            t: s.t,
+            v: v.map(|v| v.map_or(f32::NAN, |v| v as f32)),
+        });
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `(t, value)`, oldest first.
+    pub fn series(&self, s: Series) -> impl Iterator<Item = (i64, Option<f64>)> + '_ {
+        self.0.iter().map(move |p| {
+            let v = p.v[s as usize];
+            (p.t, (!v.is_nan()).then_some(f64::from(v)))
+        })
+    }
+}
+
+/// The newest reading and the ones before it: what the screens draw from.
+#[derive(Clone, Debug, Default)]
+pub struct Hardware {
+    pub last: Option<Sample>,
+    pub history: History,
+}
+
+impl Hardware {
+    pub fn apply(&mut self, s: Sample) {
+        self.history.push(&s);
+        self.last = Some(s);
+    }
+
+    /// The newest reading, unless it is too old to be called current: a GPU
+    /// that stops answering holds its thread, and the numbers with it.
+    pub fn fresh(&self, now: i64) -> Option<&Sample> {
+        self.last.as_ref().filter(|_| self.stale(now).is_none())
+    }
+
+    /// Seconds since the newest reading, when it is too old.
+    pub fn stale(&self, now: i64) -> Option<i64> {
+        let age = now - self.last.as_ref()?.t;
+        (age as f64 > MAX_GAP).then_some(age)
+    }
+}
+
+/// `points` (time order) as `n` columns that span the last `span` seconds up
+/// to `now`: the mean of each column's points. A column without points takes
+/// the one before it if it is at most `gap` seconds old, and is `None`
+/// otherwise. The columns' limits are fixed in time, so the curve moves by
+/// whole columns and a point never changes column while it is on screen.
+pub fn columns(
+    points: impl Iterator<Item = (i64, Option<f64>)>,
+    now: i64,
+    span: f64,
+    n: usize,
+    gap: f64,
+) -> Vec<Option<f64>> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let step = span / n as f64;
+    let last = (now as f64 / step).floor(); // the column `now` is in
+    let first = last - (n - 1) as f64;
+    let mut sums = vec![(0.0, 0u32); n];
+    // The newest point before each column's end, for the empty ones.
+    let mut newest: Vec<Option<(i64, Option<f64>)>> = vec![None; n];
+    let mut before = None;
+    for (t, v) in points.filter(|p| p.0 <= now) {
+        let k = (t as f64 / step).floor() - first;
+        if k < 0.0 {
+            before = Some((t, v));
+            continue;
+        }
+        let k = (k as usize).min(n - 1);
+        newest[k] = Some((t, v));
+        if let Some(v) = v {
+            sums[k].0 += v;
+            sums[k].1 += 1;
+        }
+    }
+    (0..n)
+        .map(|k| {
+            if newest[k].is_some() {
+                before = newest[k];
+                let (sum, count) = sums[k];
+                return (count > 0).then(|| sum / f64::from(count));
+            }
+            let start = (first + k as f64) * step;
+            before
+                .filter(|&(t, _)| start - t as f64 <= gap)
+                .and_then(|(_, v)| v)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(t: i64, load: Option<f64>) -> Sample {
+        Sample {
+            t,
+            cpu: Cpu {
+                load,
+                ..Cpu::default()
+            },
+            ..Sample::default()
+        }
+    }
+
+    #[test]
+    fn the_history_keeps_ten_minutes_in_order() {
+        let mut h = History::default();
+        for i in 0..400 {
+            h.push(&at(i * 2, Some(i as f64)));
+        }
+        assert_eq!(h.len(), KEPT);
+        assert_eq!(h.series(Series::CpuLoad).next(), Some((200, Some(100.0))));
+        // the clock set back one minute
+        h.push(&at(740, None));
+        let last: Vec<_> = h.series(Series::CpuLoad).skip(h.len() - 2).collect();
+        assert_eq!(last, [(738, Some(369.0)), (740, None)]);
+        assert!(std::mem::size_of::<Point>() * KEPT < 20_000);
+    }
+
+    #[test]
+    fn a_column_is_the_mean_of_its_points() {
+        let pts = [(0, Some(10.0)), (2, Some(30.0)), (5, Some(50.0)), (7, None)];
+        let c = columns(pts.into_iter(), 9, 10.0, 2, 10.0);
+        assert_eq!(c, [Some(20.0), Some(50.0)]);
+    }
+
+    #[test]
+    fn a_gap_stays_a_gap() {
+        let pts = [(0, Some(1.0)), (2, Some(1.0)), (50, Some(3.0))];
+        let c = columns(pts.into_iter(), 59, 60.0, 12, 5.0);
+        assert_eq!(c[0], Some(1.0));
+        assert_eq!(c[1], Some(1.0), "5 s after 0–2 is still the same");
+        assert!(c[2..10].iter().all(Option::is_none), "{c:?}");
+        assert_eq!(c[10], Some(3.0));
+    }
+
+    /// More columns than readings: each reading holds until the next.
+    #[test]
+    fn narrow_columns_have_no_holes() {
+        let pts = (0..30).map(|i| (i * 2, Some(i as f64)));
+        let c = columns(pts, 59, 60.0, 60, 5.0);
+        assert!(c.iter().all(Option::is_some), "{c:?}");
+    }
+
+    #[test]
+    fn an_old_reading_is_not_current() {
+        let mut hw = Hardware::default();
+        assert_eq!(hw.stale(100), None, "nothing read yet");
+        hw.apply(at(100, Some(1.0)));
+        assert!(hw.fresh(110).is_some());
+        assert!(hw.fresh(111).is_none());
+        assert_eq!(hw.stale(111), Some(11));
+    }
+}

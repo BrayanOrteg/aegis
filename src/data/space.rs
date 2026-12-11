@@ -9,14 +9,10 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-struct Space {
-    total: u64,
-    free: u64,
-    available: u64,
-}
+pub use os::system_volume;
 
 pub fn record(dir: &Path, now: i64) -> io::Result<()> {
-    let (volume, s) = os::system_volume()?;
+    let (volume, s) = system_volume()?;
     fs::create_dir_all(dir)?;
     let mut f = OpenOptions::new()
         .read(true)
@@ -38,7 +34,7 @@ pub fn record(dir: &Path, now: i64) -> io::Result<()> {
 
 #[cfg(not(windows))]
 mod os {
-    use super::Space;
+    use crate::hw::Space;
 
     pub fn system_volume() -> std::io::Result<(String, Space)> {
         let v = rustix::fs::statvfs("/")?;
@@ -53,7 +49,7 @@ mod os {
 
 #[cfg(windows)]
 mod os {
-    use super::Space;
+    use crate::hw::Space;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
     pub fn system_volume() -> std::io::Result<(String, Space)> {

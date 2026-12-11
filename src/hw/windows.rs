@@ -253,7 +253,7 @@ fn adl(found: &[Gpu]) -> Vec<(String, String)> {
             .vram_mb
             .map_or("no answer".into(), |mb| format!("{mb} MB"));
         out.push(("ADL VRAM used".into(), vram));
-        for (i, value) in sensors {
+        for (i, value) in card.sensors {
             out.push((
                 format!("ADL sensor {i}"),
                 format!("{value}  {}", adl_name(i)),

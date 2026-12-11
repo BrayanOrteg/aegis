@@ -4,6 +4,9 @@
 //! The watts are not here: they come from the sampler's CSV, the one source
 //! of power for every screen.
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+
 use std::collections::VecDeque;
 
 /// Seconds between two readings.

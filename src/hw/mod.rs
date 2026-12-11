@@ -7,7 +7,9 @@
 #[cfg(target_os = "linux")]
 pub mod linux;
 
+use crate::app::ModuleEvent;
 use std::collections::VecDeque;
+use std::sync::mpsc::{Sender, channel};
 
 /// Seconds between two readings.
 pub const EVERY: f64 = 2.0;
@@ -94,6 +96,68 @@ pub struct Space {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Want {
     pub cores: bool,
+}
+
+/// What the app asks of the hardware thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// The screen changed.
+    Want(Want),
+    /// Read now (`r`).
+    Refresh,
+}
+
+/// Starts the thread that reads the hardware, whatever the screen, and sends
+/// each reading as `ModuleEvent::Hardware`. It is apart from the one that
+/// reads the files so that a GPU that does not answer cannot stop the watts.
+/// It ends when the app does.
+#[cfg(target_os = "linux")]
+pub fn spawn(tx: Sender<ModuleEvent>) -> Sender<Request> {
+    let (ask, asked) = channel();
+    std::thread::spawn(move || run(tx, &asked));
+    ask
+}
+
+/// No reader yet on this system: every value is missing.
+#[cfg(not(target_os = "linux"))]
+pub fn spawn(_: Sender<ModuleEvent>) -> Sender<Request> {
+    channel().0
+}
+
+#[cfg(target_os = "linux")]
+fn run(tx: Sender<ModuleEvent>, asked: &std::sync::mpsc::Receiver<Request>) {
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    /// A load over less time than this is noise.
+    const SOON: Duration = Duration::from_millis(300);
+
+    let mut reader = linux::Reader::new(std::path::Path::new("/"));
+    let mut want = Want::default();
+    // The first reading has no loads: the second comes right after it.
+    let mut wait = SOON;
+    loop {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let sample = reader.read(now.unwrap_or_default().as_secs_f64(), want);
+        if tx.send(ModuleEvent::Hardware(Box::new(sample))).is_err() {
+            return;
+        }
+        let done = Instant::now();
+        loop {
+            let left = (done + wait).saturating_duration_since(Instant::now());
+            match asked.recv_timeout(left) {
+                Ok(Request::Refresh) => wait = SOON,
+                Ok(Request::Want(w)) => {
+                    if w.cores && !want.cores {
+                        wait = SOON;
+                    }
+                    want = w;
+                }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        wait = Duration::from_secs_f64(EVERY);
+    }
 }
 
 /// The values that keep their last ten minutes.

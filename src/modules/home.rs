@@ -8,6 +8,7 @@
 //! lead from.
 
 use crate::app::{FrameCtx, Now};
+use crate::modules::sensors;
 use crate::screen::Tab;
 use crate::theme::{Role, Roles};
 use crate::ui::eye::{self, Gaze, Look};
@@ -62,6 +63,18 @@ pub fn kind(w: u16, h: u16) -> Kind {
     }
 }
 
+/// What Home tells of each destination: only values fresh enough to be
+/// called current.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Facts {
+    /// What the PC draws.
+    pub now: Option<Now>,
+    /// The CPU's load, in %.
+    pub cpu: Option<f64>,
+    /// The GPU's temperature, in °C.
+    pub gpu: Option<f64>,
+}
+
 /// Where the last frame put things, for the mouse and the look.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Layout {
@@ -70,6 +83,8 @@ struct Layout {
     /// The eye's centre, in cells.
     eye: (f64, f64),
     dests: Vec<(Rect, usize)>,
+    /// The figures it drew.
+    figures: Vec<Figure>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -216,8 +231,12 @@ impl Home {
         self.gaze.step(dt)
     }
 
-    /// `now`: Energy's figure, while its sample is fresh.
-    pub fn render(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, now: Option<Now>) {
+    /// Whether `facts` read differently from what is on screen.
+    pub fn outdated(&self, facts: &Facts) -> bool {
+        self.layout.borrow().figures != figures(facts)
+    }
+
+    pub fn render(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, facts: &Facts) {
         let mut layout = Layout {
             kind: Some(kind(area.width, area.height)),
             area,
@@ -231,7 +250,7 @@ impl Home {
         };
         let (w, h) = (i32::from(area.width), i32::from(area.height));
         p.frame(w, h, &crate::modules::energy::live::clock(ctx));
-        let figures = figures(now);
+        let figures = figures(facts);
         let look = Look {
             gaze: self.gaze.at,
             open: 1.0,
@@ -241,36 +260,41 @@ impl Home {
             Some(Kind::List) => p.list(w, h, self.sel, &figures, look, &mut layout),
             _ => {}
         }
+        layout.figures = figures.into();
         *self.layout.borrow_mut() = layout;
     }
 }
 
 /// A destination's figure: its text and role, and what it measures.
+#[derive(Clone, Debug, PartialEq)]
 struct Figure {
     value: String,
     role: Role,
     what: &'static str,
 }
 
-fn figures(now: Option<Now>) -> [Figure; 4] {
-    let watts = match now {
-        Some(n) => Figure {
-            value: crate::modules::energy::panel::watts(Some(n.watts)),
-            role: n.band.role(),
-            what: "ahora",
-        },
-        None => Figure {
-            value: "—".into(),
-            role: Role::Dim,
-            what: "ahora",
-        },
+fn figures(facts: &Facts) -> [Figure; 4] {
+    let figure = |tab: Tab, what, value: Option<(String, Role)>| {
+        let (value, role) = value.unwrap_or(("—".into(), Role::Dim));
+        Figure {
+            value,
+            // a screen that does not exist yet stays dimmed, figure and all
+            role: if tab.available() { role } else { Role::Off },
+            what,
+        }
     };
-    let soon = |what| Figure {
-        value: "—".into(),
-        role: Role::Off,
-        what,
+    let watts = |n: Now| {
+        let text = crate::modules::energy::panel::watts(Some(n.watts));
+        (text, n.band.role())
     };
-    [watts, soon("CPU"), soon("temp. GPU"), soon("usado")]
+    let load = |l: f64| (format!("{l:.0} %"), Role::Ok);
+    let temp = |t: f64| (format!("{t:.0} °C"), sensors::heat(t, false));
+    [
+        figure(Tab::Energy, "ahora", facts.now.map(watts)),
+        figure(Tab::System, "CPU", facts.cpu.map(load)),
+        figure(Tab::Sensors, "temp. GPU", facts.gpu.map(temp)),
+        figure(Tab::Disk, "usado", None),
+    ]
 }
 
 struct Painter<'a> {
@@ -359,9 +383,13 @@ impl Painter<'_> {
         self.text(x + 2, y + 1, &name, name_st.add_modifier(Modifier::BOLD));
         let value = self.st(f.role).add_modifier(Modifier::BOLD);
         self.text(x + 2, y + 3, &f.value, value);
-        let what = if on { f.what } else { "pronto" };
+        let what = match (on, f.value.as_str()) {
+            (true, _) => f.what.to_string(),
+            (_, "—") => "pronto".into(),
+            _ => format!("{} · pronto", f.what),
+        };
         let dim = self.st(if on { Role::Dim } else { Role::Off });
-        self.text(x + 2, y + 4, what, dim);
+        self.text(x + 2, y + 4, &what, dim);
     }
 
     /// The destinations one per row, under a small eye if it fits.
@@ -382,7 +410,8 @@ impl Painter<'_> {
             let row_w = w - 4;
             self.c.fill(2, y, row_w, 1, ' ', st);
             self.text(2, y, &text, st);
-            let value = if on { fig.value.as_str() } else { "pronto" };
+            let soon = !on && fig.value == "—";
+            let value = if soon { "pronto" } else { fig.value.as_str() };
             let vx = 2 + row_w - 1 - value.chars().count() as i32;
             let vst = if i == sel { st } else { self.st(fig.role) };
             self.text(vx, y, value, vst);

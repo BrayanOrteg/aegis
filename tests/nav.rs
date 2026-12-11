@@ -44,8 +44,7 @@ fn changing_tabs_keeps_energy_where_it_was() {
 #[test]
 fn a_tab_this_build_lacks_does_not_answer() {
     let mut n = Nav::new();
-    for t in [Tab::System, Tab::Sensors, Tab::Disk] {
-        assert!(!t.available());
+    for t in Tab::ALL.into_iter().filter(|t| !t.available()) {
         assert!(!n.go(t));
         assert_eq!(n.tab(), Tab::Home);
     }

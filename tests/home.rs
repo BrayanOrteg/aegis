@@ -2,7 +2,7 @@
 //! the rest, and a still eye that asks for no frames.
 
 use aegis::app::{FrameCtx, Now};
-use aegis::modules::home::{self, Go, Home, Kind};
+use aegis::modules::home::{self, Facts, Go, Home, Kind};
 use aegis::screen::Tab;
 use aegis::tariff::{Price, Tariff};
 use aegis::theme::Theme;
@@ -16,7 +16,18 @@ fn theme() -> Theme {
     Theme::load("/nonexistent/aegis-test/dms-colors.json")
 }
 
-/// Draws Home at `w`×`h` with 263 W on Energy; returns the text.
+fn facts() -> Facts {
+    Facts {
+        now: Some(Now {
+            watts: 263.0,
+            band: Band::Max,
+        }),
+        cpu: Some(12.4),
+        gpu: Some(61.0),
+    }
+}
+
+/// Draws Home at `w`×`h` with `facts()`; returns the text.
 fn draw(home: &Home, w: u16, h: u16) -> String {
     let theme = theme();
     let tariff = Tariff::default();
@@ -27,12 +38,9 @@ fn draw(home: &Home, w: u16, h: u16) -> String {
         tz: chrono_tz::UTC,
         price: Price::default(),
     };
-    let now = Some(Now {
-        watts: 263.0,
-        band: Band::Max,
-    });
     let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| home.render(f, f.area(), &ctx, now)).unwrap();
+    term.draw(|f| home.render(f, f.area(), &ctx, &facts()))
+        .unwrap();
     let buf = term.backend().buffer().clone();
     (0..h)
         .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
@@ -40,6 +48,8 @@ fn draw(home: &Home, w: u16, h: u16) -> String {
         .join("\n")
 }
 
+/// On Linux, the system with the most screens: elsewhere more are dimmed.
+#[cfg(target_os = "linux")]
 #[test]
 fn snapshots() {
     let home = Home::default();
@@ -121,6 +131,21 @@ fn the_eye_looks_at_the_selection() {
     h.on_key(KeyCode::Right, 0.1); // Disco, bottom right
     let (x, y) = h.gaze.target;
     assert!(x > 0.0 && y > 0.0, "{x} {y}");
+}
+
+/// New data costs a frame only when a figure reads differently.
+#[test]
+fn only_a_figure_that_changed_is_drawn_again() {
+    let h = Home::default();
+    assert!(h.outdated(&facts()), "nothing drawn yet");
+    draw(&h, 112, 35);
+    let mut f = facts();
+    f.cpu = Some(12.3);
+    assert!(!h.outdated(&f), "still 12 %");
+    f.cpu = Some(13.0);
+    assert!(h.outdated(&f));
+    f.cpu = None;
+    assert!(h.outdated(&f), "gone: a dash");
 }
 
 #[test]

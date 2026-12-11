@@ -1,7 +1,8 @@
 //! The order of the keys (design, "Orden de las teclas"): the screen first,
 //! then the global keys; `q` asks the host, which decides.
 
-use aegis::app::{App, Host};
+use aegis::app::{App, Host, ModuleEvent};
+use aegis::hw::{self, Request, Want};
 use aegis::screen::{Screen, Tab};
 use aegis::tariff::Tariff;
 use aegis::theme::Theme;
@@ -9,7 +10,7 @@ use aegis::ui::wave::Bands;
 use aegis::visibility::Seen;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use std::io;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 /// A host that records what the app asked of it.
@@ -44,15 +45,23 @@ impl Host for Fake {
 }
 
 fn app() -> App {
-    let theme = Theme::load("/nonexistent/aegis-test/dms-colors.json");
+    app_and_hardware().0
+}
+
+/// The app, and what it asks of the hardware thread.
+fn app_and_hardware() -> (App, Receiver<Request>) {
     let (kick, _) = channel();
-    App::new(
+    let (ask, asked) = channel();
+    let theme = Theme::load("/nonexistent/aegis-test/dms-colors.json");
+    let app = App::new(
         theme,
         Tariff::default(),
         Bands::default(),
         chrono_tz::UTC,
         kick,
-    )
+        ask,
+    );
+    (app, asked)
 }
 
 fn key(c: KeyCode) -> Event {
@@ -199,8 +208,8 @@ fn tabs_keep_their_place_and_esc_ends_at_home() {
     }
     a.on_event(key(KeyCode::Char('0')), &mut h);
     assert_eq!(a.nav.tab(), Tab::Home);
-    a.on_event(key(KeyCode::Char('3')), &mut h);
-    assert_eq!(a.nav.tab(), Tab::Home, "Sensores is not in this build");
+    a.on_event(key(KeyCode::Char('4')), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Home, "Disco is not in this build");
     a.on_event(key(KeyCode::Char('1')), &mut h);
     assert_eq!(a.nav.current(), Screen::Calendar, "back where it was left");
     a.on_event(key(KeyCode::Esc), &mut h);
@@ -223,4 +232,103 @@ fn home_opens_energy_and_has_no_tab_bar() {
     assert!(a.tabs.is_empty());
     a.on_event(key(KeyCode::Enter), &mut h);
     assert_eq!(a.nav.tab(), Tab::Energy);
+}
+
+fn reading(load: f64) -> ModuleEvent {
+    ModuleEvent::Hardware(Box::new(hw::Sample {
+        t: chrono::Utc::now().timestamp(),
+        cpu: hw::Cpu {
+            load: Some(load),
+            ..hw::Cpu::default()
+        },
+        ..hw::Sample::default()
+    }))
+}
+
+/// Energy does not show the hardware: its readings must not cost it frames.
+#[test]
+fn a_reading_is_drawn_only_where_it_shows() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('1')), &mut h);
+    a.dirty = false;
+    a.feed(reading(10.0));
+    assert!(!a.dirty, "Energy");
+    assert_eq!(a.hw.history.len(), 1, "but it is kept");
+
+    a.on_event(key(KeyCode::Char('0')), &mut h);
+    frame(&mut a, 112, 35);
+    a.dirty = false;
+    a.feed(reading(10.2));
+    assert!(!a.dirty, "Home still reads 10 %");
+    a.feed(reading(50.0));
+    assert!(a.dirty, "Home reads 50 %");
+}
+
+/// The threads' clocks are read only while Sensors can be seen, and `r`
+/// reads everything now.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_hardware_thread_is_told_what_the_screen_needs() {
+    let (mut a, asked) = app_and_hardware();
+    let mut h = Fake::new();
+    let cores = |cores| Request::Want(Want { cores });
+    a.ask(false);
+    assert!(asked.try_recv().is_err(), "Home needs nothing more");
+    a.on_event(key(KeyCode::Char('3')), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Sensors);
+    a.ask(false);
+    a.ask(false);
+    assert_eq!(asked.try_iter().collect::<Vec<_>>(), [cores(true)], "once");
+    a.on_event(key(KeyCode::Char('r')), &mut h);
+    assert_eq!(asked.try_recv(), Ok(Request::Refresh));
+
+    a.ask(true);
+    assert_eq!(asked.try_recv(), Ok(cores(false)), "the mini panel");
+    a.ask(false);
+    a.on_event(Event::FocusLost, &mut h);
+    a.seen(Seen::Hidden);
+    a.ask(false);
+    let both: Vec<_> = asked.try_iter().collect();
+    assert_eq!(both, [cores(true), cores(false)], "back, then hidden");
+    a.dirty = false;
+    a.feed(reading(10.0));
+    assert!(!a.dirty, "hidden, a reading is kept, not drawn");
+}
+
+/// The other part is one arrow away only when both do not fit, and Esc goes
+/// Home.
+#[cfg(target_os = "linux")]
+#[test]
+fn sensors_uses_the_arrows_only_when_one_part_shows() {
+    use aegis::modules::sensors::Part;
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('3')), &mut h);
+    frame(&mut a, 112, 35);
+    a.on_event(key(KeyCode::Right), &mut h);
+    assert_eq!(a.sensors.part, Part::Cpu, "both are on screen");
+
+    let rows = frame(&mut a, 60, 21);
+    assert!(rows[1].contains(" 3 Sensores "), "{}", rows[1]);
+    let x = rows[2].chars().position(|c| c == '›').unwrap() as u16;
+    a.on_event(key(KeyCode::Right), &mut h);
+    assert_eq!(a.sensors.part, Part::Gpu);
+    a.on_event(key(KeyCode::Left), &mut h);
+    assert_eq!(a.sensors.part, Part::Cpu);
+    frame(&mut a, 60, 21);
+    a.on_event(
+        Event::Mouse(ratatui::crossterm::event::MouseEvent {
+            kind: ratatui::crossterm::event::MouseEventKind::Down(
+                ratatui::crossterm::event::MouseButton::Left,
+            ),
+            column: x,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        }),
+        &mut h,
+    );
+    assert_eq!(a.sensors.part, Part::Gpu, "a click on its name");
+    a.on_event(key(KeyCode::Esc), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Home);
 }

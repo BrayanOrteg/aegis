@@ -57,10 +57,14 @@ impl Tab {
         }
     }
 
-    /// Whether this build has the screen yet; the others are drawn dimmed
-    /// and do not answer.
+    /// Whether this build has the screen yet, and this system what it reads;
+    /// the others are drawn dimmed and do not answer.
     pub fn available(self) -> bool {
-        matches!(self, Tab::Home | Tab::Energy)
+        match self {
+            Tab::Home | Tab::Energy => true,
+            Tab::Sensors => cfg!(target_os = "linux"),
+            Tab::System | Tab::Disk => false,
+        }
     }
 
     pub fn from_key(code: KeyCode) -> Option<Tab> {

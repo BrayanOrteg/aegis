@@ -1,0 +1,30 @@
+---
+source: tests/sensors.rs
+expression: shot
+---
+╭─ aegis ────────────────────────────────────────────────────────────── mié 9 dic · 18:30 ─╮
+│ ╭─ CPU ───────────────────────────────────╮ ╭─ GPU ────────────────────────────────────╮ │
+│ │ Carga       —                           │ │ Carga       —                            │ │
+│ │                                         │ │                                          │ │
+│ │                                         │ │                                          │ │
+│ │                                         │ │                                          │ │
+│ │                                         │ │ Temperatura —                            │ │
+│ │                                         │ │                                          │ │
+│ │ Temperatura —                           │ │                                          │ │
+│ │                                         │ │                                          │ │
+│ │                                         │ │ Potencia    —                            │ │
+│ │                                         │ │                                          │ │
+│ │                                         │ │                                          │ │
+│ │                                         │ │                                          │ │
+│ │ Potencia    —                           │ │ Reloj       —                            │ │
+│ │                                         │ │                                          │ │
+│ │                                         │ │                                          │ │
+│ │                                         │ │                                          │ │
+│ │                                         │ │ VRAM        —                            │ │
+│ │ RAM         —                    swap — │ │                                          │ │
+│ │                                         │ │                                          │ │
+│ │                                         │ │ Junction —          Memoria —            │ │
+│ │                                         │ │ Reloj mem. —        Ventilador —         │ │
+│ │                                         │ │ Voltaje —                                │ │
+│ ╰────────────────── sin lecturas todavía ─╯ ╰─────────────────── sin lecturas todavía ─╯ │
+╰─ r leer ahora · c tema · esc inicio · q salir ───────────────────────────────────────────╯

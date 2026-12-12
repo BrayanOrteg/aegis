@@ -889,13 +889,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 return 0;
             }
             // A notch is 120; a touchpad sends less, so the rest is kept.
-            WM_MOUSEWHEEL if !is_mini() => {
+            WM_MOUSEWHEEL => {
                 let mut p = point(lp); // on the screen, not the window
                 ScreenToClient(hwnd, &mut p);
                 let total = UI.with(|u| u.wheel.get()) + i32::from((wp >> 16) as i16);
                 let steps = total / 120;
                 UI.with(|u| u.wheel.set(total - steps * 120));
-                if let Some((column, row)) = surface().cell_at(p.x, p.y) {
+                let cell = if is_mini() {
+                    // the whole mini window turns, its margin too, but only
+                    // with the pointer on it
+                    let s = surface();
+                    let on = (0..s.w as i32).contains(&p.x) && (0..s.h as i32).contains(&p.y);
+                    on.then_some((0, 0))
+                } else {
+                    surface().cell_at(p.x, p.y)
+                };
+                if let Some((column, row)) = cell {
                     // forward, away from the user, is up
                     let kind = if steps > 0 {
                         MouseEventKind::ScrollUp

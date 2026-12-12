@@ -876,7 +876,13 @@ impl App {
             self.scrolled -= n * STEP_PX;
             n as i32
         };
-        let Some((column, row)) = self.cell_at(at) else {
+        // the whole mini window turns, its margin too
+        let cell = if self.is_mini() {
+            Some((0, 0))
+        } else {
+            self.cell_at(at)
+        };
+        let Some((column, row)) = cell else {
             return;
         };
         let kind = if steps > 0 {

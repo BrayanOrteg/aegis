@@ -284,7 +284,11 @@ fn the_hardware_thread_is_told_what_the_screen_needs() {
     assert_eq!(asked.try_recv(), Ok(Request::Refresh));
 
     a.ask(true);
-    assert_eq!(asked.try_recv(), Ok(detail(false)), "the mini panel");
+    assert!(asked.try_recv().is_err(), "its mini view needs the same");
+    a.on_event(wheel(false), &mut h);
+    a.ask(true);
+    assert_eq!(asked.try_recv(), Ok(detail(false)), "Energy's mini view");
+    a.on_event(wheel(true), &mut h);
     a.ask(false);
     a.on_event(Event::FocusLost, &mut h);
     a.seen(Seen::Hidden);
@@ -294,6 +298,70 @@ fn the_hardware_thread_is_told_what_the_screen_needs() {
     a.dirty = false;
     a.feed(reading(10.0));
     assert!(!a.dirty, "hidden, a reading is kept, not drawn");
+}
+
+fn wheel(down: bool) -> Event {
+    use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
+    Event::Mouse(MouseEvent {
+        kind: if down {
+            MouseEventKind::ScrollDown
+        } else {
+            MouseEventKind::ScrollUp
+        },
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn mini_frame(a: &mut App) -> String {
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 4)).unwrap();
+    t.draw(|f| a.draw(f, chrono::Utc::now(), true)).unwrap();
+    t.backend().to_string()
+}
+
+/// The mini mode: the wheel goes from view to view and stops at the ends.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_wheel_turns_the_mini_views() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.ask(true);
+    assert!(mini_frame(&mut a).contains('●'), "Energy, from Home");
+    a.dirty = false;
+    a.on_event(wheel(false), &mut h);
+    assert!(!a.dirty, "nothing before Energy");
+    assert_eq!(a.nav.tab(), Tab::Home, "Home stays under it");
+
+    a.on_event(wheel(true), &mut h);
+    assert!(a.dirty);
+    assert_eq!(a.nav.tab(), Tab::Sensors, "where the full window opens");
+    assert!(mini_frame(&mut a).contains("VRAM"));
+    a.dirty = false;
+    a.feed(reading(10.0));
+    assert!(a.dirty, "a reading shows there");
+    a.dirty = false;
+    a.on_event(wheel(true), &mut h);
+    assert!(!a.dirty, "nothing after Sensors");
+
+    a.on_event(wheel(false), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Energy);
+    assert!(mini_frame(&mut a).contains('●'));
+    a.dirty = false;
+    a.feed(reading(50.0));
+    assert!(!a.dirty, "and not here");
+}
+
+/// Outside the mini mode the wheel changes no tab.
+#[test]
+fn the_wheel_changes_no_tab_in_the_full_window() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('1')), &mut h);
+    a.ask(false);
+    a.on_event(wheel(true), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Energy);
 }
 
 /// The other part is one arrow away only when both do not fit, and Esc goes

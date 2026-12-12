@@ -144,6 +144,35 @@ fn without_data_every_value_is_a_dash() {
     insta::assert_snapshot!("sensors_no_data_92x26", shot);
 }
 
+/// The mini mode's view, with the widest values it must hold, and empty.
+#[test]
+fn the_mini_view() {
+    let theme = Theme::load("/nonexistent/aegis-test/dms-colors.json");
+    let tariff = Tariff::default();
+    let ctx = FrameCtx {
+        theme: &theme,
+        tariff: &tariff,
+        now: Utc.timestamp_opt(now(), 0).unwrap(),
+        tz: chrono_tz::UTC,
+        price: Price::default(),
+    };
+    let shot = |hw: &Hardware| {
+        let mut term = Terminal::new(TestBackend::new(30, 4)).unwrap();
+        term.draw(|f| Sensors::default().render_mini(f, f.area(), &ctx, hw))
+            .unwrap();
+        text(term.backend().buffer())
+    };
+    insta::assert_snapshot!("sensors_mini_30x4", shot(&hardware(|_| true).0));
+    insta::assert_snapshot!("sensors_mini_no_data", shot(&Hardware::default()));
+    let mut s = reading(KEPT - 1);
+    s.cpu.temp = Some(100.0);
+    s.ram.used = Some(100 * GIB);
+    s.ram.total = Some(128 * GIB);
+    let mut hw = Hardware::default();
+    hw.apply(s);
+    insta::assert_snapshot!("sensors_mini_widest", shot(&hw));
+}
+
 /// Four minutes asleep are blank in every curve, not a line or a zero.
 #[test]
 fn a_gap_is_drawn_as_a_gap() {

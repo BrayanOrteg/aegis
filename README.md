@@ -188,8 +188,11 @@ seen again. Where aegis cannot know (`Seen::Unknown`), it draws new data.
   or hide the window; its menu has the mini mode and "Salir", which ends it.
 - Closing the window (or `q`) only hides it: it comes back as it was, on
   the screen it was showing. It is at least 60×21 cells.
-- The first of the title bar's buttons is the mini mode: the watts and the
-  wave, always on top. Drag it anywhere; double-click to go back.
+- The first of the title bar's buttons is the mini mode: a small window,
+  always on top. With the pointer on it, the wheel goes from one view to the
+  next: Energy (the watts and the wave) and Sensors (load, clock, temperature
+  and memory). It opens on the screen you were on, or on Energy from Home.
+  Drag it anywhere; double-click to go back.
 - Drag the title bar to move it, any side or corner to resize it. It remembers
   its size and place.
 - The CPU paints it, only where it changes: aegis must not raise the power it

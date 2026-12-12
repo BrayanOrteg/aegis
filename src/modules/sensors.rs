@@ -89,6 +89,50 @@ impl Sensors {
         hit
     }
 
+    /// The always-on-top window: load, clock and temperature of both parts,
+    /// and the two memories. 30 columns, with the widest values.
+    pub fn render_mini(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, hw: &Hardware) {
+        let roles = ctx.theme.roles();
+        let stale = hw.stale(ctx.now.timestamp()).is_some();
+        let mut c = Canvas::new(f.buffer_mut(), area);
+        let empty = Sample::default();
+        let s = hw.last.as_ref().unwrap_or(&empty);
+        // `text` ends at column `end`
+        let mut put = |end: i32, y: i32, text: &str, role: Role| {
+            let role = if stale || text == DASH {
+                Role::Dim
+            } else {
+                role
+            };
+            let st = Style::default()
+                .fg(roles.get(role))
+                .add_modifier(Modifier::BOLD);
+            c.text(end - text.chars().count() as i32, y, text, st);
+        };
+        let parts = [
+            (s.cpu.load, s.cpu_mhz(), s.cpu.temp),
+            (s.gpu.load, s.gpu.core_mhz, s.gpu.edge),
+        ];
+        for (y, (load, mhz, temp)) in (0..).zip(parts) {
+            put(10, y, &show(load, "%"), Role::Ok);
+            put(21, y, &ghz(mhz), Role::Accent);
+            let role = temp.map_or(Role::Dim, |t| heat(t, false));
+            put(30, y, &show(temp, "°C"), role);
+        }
+        let memories = [
+            (s.ram.used, s.ram.total),
+            (s.gpu.vram_used, s.gpu.vram_total),
+        ];
+        for (y, (used, total)) in (2..).zip(memories) {
+            put(10, y, &show(percent(used, total), "%"), Role::Highlight);
+            put(30, y, &of_total(used, total), Role::Highlight);
+        }
+        let dim = Style::default().fg(roles.get(Role::Dim));
+        for (y, label) in (0..).zip(["CPU", "GPU", "RAM", "VRAM"]) {
+            c.text(0, y, label, dim);
+        }
+    }
+
     pub fn render(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, hw: &Hardware, live: &Live) {
         let now = ctx.now.timestamp();
         let mut p = Painter {
@@ -171,6 +215,15 @@ const DASH: &str = "—";
 
 fn show(v: Option<f64>, unit: &str) -> String {
     v.map_or(DASH.into(), |v| format!("{v:.0} {unit}"))
+}
+
+fn ghz(mhz: Option<f64>) -> String {
+    mhz.map_or(DASH.into(), |m| format!("{:.2} GHz", m / 1000.0))
+}
+
+fn percent(used: Option<u64>, total: Option<u64>) -> Option<f64> {
+    let total = total.filter(|&t| t > 0)?;
+    Some(100.0 * used? as f64 / total as f64)
 }
 
 fn gib(b: u64) -> String {
@@ -341,7 +394,7 @@ impl Painter<'_> {
         Metric {
             label: "Carga",
             value: show(v, "%"),
-            beside: Some(mhz.map_or(DASH.into(), |m| format!("{:.2} GHz", m / 1000.0))),
+            beside: Some(ghz(mhz)),
             note: String::new(),
             role: self.fresh(Role::Ok),
             curve: self.curve(s, n, |v| (v / 100.0, Role::Ok)),

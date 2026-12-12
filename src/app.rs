@@ -144,7 +144,7 @@ pub trait Host {
     fn poll(&mut self, timeout: Duration) -> io::Result<Option<Event>>;
     /// Whether it is on a screen, focus or not.
     fn seen(&self) -> Seen;
-    /// Showing only the mini panel.
+    /// In the mini mode: a small window, always on top, with one view.
     fn mini(&self) -> bool {
         false
     }
@@ -268,7 +268,7 @@ pub struct App {
     pub focused: bool,
     /// Out of sight and without focus: new data waits for it to be seen.
     hidden: bool,
-    /// Only the mini panel is on screen.
+    /// Only a mini view is on screen.
     mini: bool,
     clicks: Clicks,
     /// Where the last frame drew the tab bar.
@@ -339,6 +339,12 @@ impl App {
             Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
                 self.on_click(m.column, m.row);
             }
+            // The mini mode has no keys: the wheel is all it answers to.
+            Event::Mouse(m) if self.mini => match m.kind {
+                MouseEventKind::ScrollDown => self.dirty |= self.nav.turn(true),
+                MouseEventKind::ScrollUp => self.dirty |= self.nav.turn(false),
+                _ => {}
+            },
             Event::Mouse(m) if self.nav.tab() == Tab::Home => {
                 let t = self.t();
                 match m.kind {
@@ -574,11 +580,20 @@ impl App {
     pub fn ask(&mut self, mini: bool) {
         self.mini = mini;
         let want = Want {
-            detail: self.nav.tab() == Tab::Sensors && !self.hidden && !mini,
+            detail: self.on_screen() == Tab::Sensors && !self.hidden,
         };
         if want != self.want {
             self.want = want;
             let _ = self.ask.send(Request::Want(want));
+        }
+    }
+
+    /// The tab on screen; in the mini mode, the one whose view it shows.
+    fn on_screen(&self) -> Tab {
+        if self.mini {
+            self.nav.mini()
+        } else {
+            self.nav.tab()
         }
     }
 
@@ -588,10 +603,11 @@ impl App {
     }
 
     /// Whether the passing of time alone changed the screen: the panel counts
-    /// a sample's seconds, and a reading that stops coming grows old.
+    /// a sample's seconds, and a reading that stops coming grows old. The
+    /// mini panel counts nothing.
     fn aged(&self, now: i64) -> bool {
-        match self.nav.tab() {
-            Tab::Energy => self.nav.current() == Screen::Live,
+        match self.on_screen() {
+            Tab::Energy => !self.mini && self.nav.current() == Screen::Live,
             Tab::Home => self.home.outdated(&self.facts(now)),
             Tab::Sensors => self.hw.stale(now).is_some(),
             _ => false,
@@ -608,7 +624,7 @@ impl App {
         }
     }
 
-    /// One frame of the current screen. `mini`: only the mini panel.
+    /// One frame of the current screen. `mini`: only its mini view.
     pub fn draw(&mut self, f: &mut Frame, now: DateTime<Utc>, mini: bool) {
         let screen = self.nav.current();
         let home = self.nav.tab() == Tab::Home;
@@ -647,6 +663,9 @@ impl App {
             ..area
         };
         match screen {
+            _ if mini && self.nav.mini() == Tab::Sensors => {
+                self.sensors.render_mini(f, area, &ctx, &self.hw);
+            }
             _ if mini => self.live.render_mini(f, area, &ctx),
             _ if home => {
                 let facts = self.facts(now.timestamp());
@@ -668,12 +687,12 @@ impl App {
         if let ModuleEvent::Hardware(s) = ev {
             let now = s.t;
             self.hw.apply(*s);
-            let shown = match self.nav.tab() {
+            let shown = match self.on_screen() {
                 Tab::Sensors => true,
                 Tab::Home => self.home.outdated(&self.facts(now)),
                 _ => false,
             };
-            self.dirty |= shown && !self.hidden && !self.mini;
+            self.dirty |= shown && !self.hidden;
             return;
         }
         let screen = self.nav.current();
@@ -722,7 +741,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
     let mut stash: Option<Event> = None;
 
     // Time until whatever moves on the screen needs its next frame, if
-    // anything does. The mini panel stays up during games, so it only draws
+    // anything does. The mini mode stays up during games, so it only draws
     // new data.
     macro_rules! wait {
         ($shown:expr) => {{
@@ -813,7 +832,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
         let now = SystemClock.now();
         let panel = tab == Tab::Energy && screen == Screen::Live;
         let second = now.timestamp();
-        if shown && !host.mini() && second != drawn_second && app.aged(second) {
+        if shown && second != drawn_second && app.aged(second) {
             app.dirty = true;
         }
         if !app.dirty {

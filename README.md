@@ -155,6 +155,8 @@ the most memory; NVIDIA and Intel cards are not read yet.
 | GPU | the `amdgpu` files in `/sys/class/drm` and their hwmon |
 | GPU name | `/usr/share/libdrm/amdgpu.ids` |
 
+The memory clock is the one LACT shows: for GDDR6, twice the kernel's figure.
+
 Every 2 s; the threads and the GPU's secondary values only while Sensors
 shows. `aegis --sensors` prints each value and the file it came from.
 

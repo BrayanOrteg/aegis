@@ -71,6 +71,7 @@ pub struct Gpu {
     pub name: Option<String>,
     pub load: Option<f64>,
     pub core_mhz: Option<f64>,
+    /// As memory is sold: GDDR6 at twice its bus clock.
     pub mem_mhz: Option<f64>,
     pub vram_used: Option<u64>,
     pub vram_total: Option<u64>,

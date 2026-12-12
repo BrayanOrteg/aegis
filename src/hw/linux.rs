@@ -560,7 +560,7 @@ fn gpu_files(drm: &Path, root: &Path) -> Option<GpuFiles> {
         name: gpu_name(&card, root),
         load: file(card.join("gpu_busy_percent"), 1.0),
         core_mhz: input("freq", "sclk", 1e-6),
-        mem_mhz: input("freq", "mclk", 1e-6),
+        mem_mhz: input("freq", "mclk", 1e-6 * data_rate(vram_type(&card, root))),
         vram_used: file(card.join("mem_info_vram_used"), 1.0),
         vram_total: file(card.join("mem_info_vram_total"), 1.0),
         edge: input("temp", "edge", 1e-3),
@@ -570,6 +570,51 @@ fn gpu_files(drm: &Path, root: &Path) -> Option<GpuFiles> {
         mv: input("in", "vddgfx", 1.0),
         cap_w: plain("power1_cap", 1e-6),
     })
+}
+
+/// The kernel's memory clock is the bus's, and GDDR6 is sold, and shown by
+/// LACT and by AMD's own program, at twice that: 1258 MHz is "2516 MHz".
+/// Any other memory, or one that does not say, keeps the kernel's figure.
+fn data_rate(vram_type: Option<u32>) -> f64 {
+    const GDDR6: u32 = 9; // `AMDGPU_VRAM_TYPE_GDDR6`
+    if vram_type == Some(GDDR6) { 2.0 } else { 1.0 }
+}
+
+/// The card's kind of memory (`AMDGPU_VRAM_TYPE_*`). No file tells it: the
+/// driver is asked once through the card's render node, which any user can
+/// open.
+fn vram_type(card: &Path, root: &Path) -> Option<u32> {
+    use rustix::ioctl::{Setter, ioctl, opcode};
+
+    /// `drm_amdgpu_info`, of `amdgpu_drm.h`.
+    #[repr(C)]
+    struct Ask {
+        answer: u64,
+        answer_size: u32,
+        query: u32,
+        unused: [u32; 4],
+    }
+    const INFO: rustix::ioctl::Opcode = opcode::write::<Ask>(b'd', 0x45);
+    const DEV_INFO: u32 = 0x16;
+    /// Where `drm_amdgpu_info_device` has its `vram_type`, in words.
+    const VRAM_TYPE: usize = 176 / 4;
+
+    let node = folders(&card.join("drm")).into_iter().find_map(|p| {
+        let name = p.file_name()?.to_str()?.to_string();
+        name.starts_with("renderD").then_some(name)
+    })?;
+    let file = File::open(root.join("dev/dri").join(node)).ok()?;
+    let mut answer = [0u32; VRAM_TYPE + 1];
+    let ask = Ask {
+        answer: answer.as_mut_ptr() as u64,
+        answer_size: size_of_val(&answer) as u32,
+        query: DEV_INFO,
+        unused: [0; 4],
+    };
+    // SAFETY: the opcode takes an `Ask`, and the driver writes at most
+    // `answer_size` bytes at `answer`, which outlives the call.
+    unsafe { ioctl(&file, Setter::<INFO, Ask>::new(ask)) }.ok()?;
+    Some(answer[VRAM_TYPE])
 }
 
 /// libdrm's list of AMD cards: `device, revision, name`, in hexadecimal.
@@ -590,4 +635,16 @@ fn gpu_name(card: &Path, root: &Path) -> Option<String> {
         found.then(|| f.next()).flatten()
     })?;
     Some(name.trim_start_matches("AMD ").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_gddr6_counts_twice() {
+        assert_eq!(data_rate(Some(9)), 2.0);
+        assert_eq!(data_rate(Some(6)), 1.0, "HBM");
+        assert_eq!(data_rate(None), 1.0, "it did not say");
+    }
 }

@@ -82,6 +82,7 @@ fn desktop_first_reading_has_no_rates_but_every_sensor() {
     assert_eq!(s.cpu.temp, Some(41.375), "k10temp's Tctl");
     assert_eq!(s.cores.len(), 16);
     assert_eq!(s.cores[1].load, None);
+    assert_eq!(s.cpu_mhz(), Some(3000.0), "the fastest thread");
 
     assert_eq!(s.ram.total, Some(33_515_794_432));
     assert_eq!(s.ram.used, Some(7_560_957_952), "MemTotal - MemAvailable");

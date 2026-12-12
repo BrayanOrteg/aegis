@@ -140,6 +140,8 @@ pub fn heat(temp: f64, inner: bool) -> Role {
 struct Metric {
     label: &'static str,
     value: String,
+    /// A second value beside it: the clock, beside the load.
+    beside: Option<String>,
     /// At the right end of the line.
     note: String,
     role: Role,
@@ -276,6 +278,15 @@ impl Painter<'_> {
         self.text(x, y, m.label, Role::Dim);
         let role = if m.value == DASH { Role::Dim } else { m.role };
         self.text_b(x + 12, y, &m.value, role);
+        if let Some(beside) = &m.beside {
+            let role = if beside == DASH {
+                Role::Dim
+            } else {
+                Role::Accent
+            };
+            let role = self.fresh(role);
+            self.text_b(x + 19, y, beside, role); // past the widest load
+        }
         let nx = x + w - m.note.chars().count() as i32;
         if nx > x + 13 + m.value.chars().count() as i32 {
             self.text(nx, y, &m.note, Role::Dim);
@@ -315,6 +326,7 @@ impl Painter<'_> {
         Metric {
             label: "Potencia",
             value: crate::modules::energy::panel::watts(last),
+            beside: None,
             note: limit.map_or_else(String::new, |w| format!("límite {w:.0} W")),
             role: if fresh { role } else { Role::Dim },
             curve: hw::columns(points, self.now, SPAN, n, WATTS_GAP)
@@ -324,10 +336,12 @@ impl Painter<'_> {
         }
     }
 
-    fn load(&self, v: Option<f64>, s: Series, n: usize) -> Metric {
+    /// The load, and the clock it runs at.
+    fn load(&self, v: Option<f64>, mhz: Option<f64>, s: Series, n: usize) -> Metric {
         Metric {
             label: "Carga",
             value: show(v, "%"),
+            beside: Some(mhz.map_or(DASH.into(), |m| format!("{:.2} GHz", m / 1000.0))),
             note: String::new(),
             role: self.fresh(Role::Ok),
             curve: self.curve(s, n, |v| (v / 100.0, Role::Ok)),
@@ -339,6 +353,7 @@ impl Painter<'_> {
         Metric {
             label: "Temperatura",
             value: show(v, "°C"),
+            beside: None,
             note: String::new(),
             role: self.fresh(v.map_or(Role::Dim, |t| heat(t, false))),
             curve: self.curve(s, n, |t| ((t - 20.0) / 80.0, heat(t, false))),
@@ -356,6 +371,7 @@ impl Painter<'_> {
         Metric {
             label,
             value: of_total(used, total),
+            beside: None,
             note: String::new(),
             role: self.fresh(Role::Highlight),
             curve: match full {
@@ -368,7 +384,7 @@ impl Painter<'_> {
     fn cpu(&self, s: &Sample, n: usize) -> Vec<Metric> {
         let swap = s.ram.swap.map_or(DASH.into(), gib);
         vec![
-            self.load(s.cpu.load, Series::CpuLoad, n),
+            self.load(s.cpu.load, s.cpu_mhz(), Series::CpuLoad, n),
             self.temperature(s.cpu.temp, Series::CpuTemp, n),
             self.watts(n, |s| s.cpu_w, None),
             Metric {
@@ -389,12 +405,13 @@ impl Painter<'_> {
             .filter_map(|p| p.1)
             .fold(1000.0, f64::max);
         vec![
-            self.load(g.load, Series::GpuLoad, n),
+            self.load(g.load, g.core_mhz, Series::GpuLoad, n),
             self.temperature(g.edge, Series::GpuTemp, n),
             self.watts(n, |s| s.gpu_w, g.cap_w),
             Metric {
                 label: "Reloj",
                 value: show(g.core_mhz, "MHz"),
+                beside: None,
                 note: String::new(),
                 role: self.fresh(Role::Accent),
                 curve: self.curve(Series::GpuClock, n, |v| (v / top, Role::Accent)),

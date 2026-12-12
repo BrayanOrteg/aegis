@@ -150,7 +150,7 @@ the most memory; NVIDIA and Intel cards are not read yet.
 |---|---|
 | CPU load | `/proc/stat` |
 | CPU temperature | hwmon `k10temp`, `zenpower` or `coretemp` |
-| threads' clocks | `cpufreq` in `/sys/devices/system/cpu` |
+| CPU clock (its fastest thread) and threads' clocks | `cpufreq` in `/sys/devices/system/cpu` |
 | RAM and swap | `/proc/meminfo` (used = total minus available) |
 | GPU | the `amdgpu` files in `/sys/class/drm` and their hwmon |
 | GPU name | `/usr/share/libdrm/amdgpu.ids` |

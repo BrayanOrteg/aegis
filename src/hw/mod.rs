@@ -36,6 +36,14 @@ pub struct Sample {
     pub space: Option<Space>,
 }
 
+impl Sample {
+    /// The whole CPU's clock: its fastest thread's. A mean would mostly tell
+    /// how many of them are asleep.
+    pub fn cpu_mhz(&self) -> Option<f64> {
+        self.cores.iter().filter_map(|c| c.mhz).reduce(f64::max)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cpu {
     pub name: Option<String>,

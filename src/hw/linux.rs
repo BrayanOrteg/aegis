@@ -310,6 +310,11 @@ impl Reader {
             unit(s.cpu.temp, "°C"),
             at(&self.cpu_temp).as_deref(),
         );
+        line(
+            "clock",
+            unit(s.cpu_mhz(), "MHz"),
+            Some(Path::new("the fastest of these")),
+        );
         for (i, c) in s.cores.iter().enumerate() {
             let text = format!(
                 "{}, {}",

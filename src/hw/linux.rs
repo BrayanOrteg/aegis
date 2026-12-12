@@ -92,6 +92,8 @@ struct GpuFiles {
     load: Option<Sensor>,
     core_mhz: Option<Sensor>,
     mem_mhz: Option<Sensor>,
+    mem_load: Option<Sensor>,
+    bytes_per_mhz: Option<f64>,
     vram_used: Option<Sensor>,
     vram_total: Option<Sensor>,
     edge: Option<Sensor>,
@@ -252,6 +254,9 @@ impl Reader {
         };
         if detail {
             gpu.mem_mhz = value(&mut g.mem_mhz, buf);
+            gpu.mem_load = value(&mut g.mem_load, buf);
+            let peak = |mhz: f64| Some(mhz * g.bytes_per_mhz?);
+            gpu.mem_peak = gpu.mem_mhz.and_then(peak);
             gpu.junction = value(&mut g.junction, buf);
             gpu.mem_temp = value(&mut g.mem_temp, buf);
             gpu.fan = value(&mut g.fan, buf);
@@ -348,6 +353,16 @@ impl Reader {
             "memory clock",
             unit(s.gpu.mem_mhz, "MHz"),
             at(&g.mem_mhz).as_deref(),
+        );
+        line(
+            "memory load",
+            unit(s.gpu.mem_load, "%"),
+            at(&g.mem_load).as_deref(),
+        );
+        line(
+            "bandwidth",
+            s.gpu.bandwidth().map(|b| format!("~{:.0} GB/s", b / 1e9)),
+            Some(Path::new("memory load × clock × bus")),
         );
         line(
             "VRAM used",
@@ -556,11 +571,14 @@ fn gpu_files(drm: &Path, root: &Path) -> Option<GpuFiles> {
         labelled(hwmon.as_deref()?, kind, label).and_then(|p| file(p, scale))
     };
     let plain = |name: &str, scale| file(hwmon.as_ref()?.join(name), scale);
+    let (kind, bus_bits) = vram(&card, root).map_or((None, 0), |(k, b)| (Some(k), b));
     Some(GpuFiles {
         name: gpu_name(&card, root),
         load: file(card.join("gpu_busy_percent"), 1.0),
         core_mhz: input("freq", "sclk", 1e-6),
-        mem_mhz: input("freq", "mclk", 1e-6 * data_rate(vram_type(&card, root))),
+        mem_mhz: input("freq", "mclk", 1e-6 * clocking(kind).0),
+        mem_load: file(card.join("mem_busy_percent"), 1.0),
+        bytes_per_mhz: bytes_per_mhz(kind, bus_bits),
         vram_used: file(card.join("mem_info_vram_used"), 1.0),
         vram_total: file(card.join("mem_info_vram_total"), 1.0),
         edge: input("temp", "edge", 1e-3),
@@ -572,18 +590,31 @@ fn gpu_files(drm: &Path, root: &Path) -> Option<GpuFiles> {
     })
 }
 
-/// The kernel's memory clock is the bus's, and GDDR6 is sold, and shown by
-/// LACT and by AMD's own program, at twice that: 1258 MHz is "2516 MHz".
-/// Any other memory, or one that does not say, keeps the kernel's figure.
-fn data_rate(vram_type: Option<u32>) -> f64 {
-    const GDDR6: u32 = 9; // `AMDGPU_VRAM_TYPE_GDDR6`
-    if vram_type == Some(GDDR6) { 2.0 } else { 1.0 }
+/// How a kind of memory (`AMDGPU_VRAM_TYPE_*`) counts the kernel's clock,
+/// which is the bus's: `(times it is shown, bits each line moves per tick)`.
+/// GDDR6 is sold, and shown by LACT and by AMD's own program, at twice its
+/// clock: 1258 MHz is "2516 MHz". Any other memory keeps the kernel's figure,
+/// and one not listed moves an unknown amount.
+fn clocking(kind: Option<u32>) -> (f64, Option<f64>) {
+    match kind {
+        Some(5) => (1.0, Some(4.0)),  // GDDR5
+        Some(6) => (1.0, Some(2.0)),  // HBM
+        Some(9) => (2.0, Some(16.0)), // GDDR6
+        _ => (1.0, None),
+    }
 }
 
-/// The card's kind of memory (`AMDGPU_VRAM_TYPE_*`). No file tells it: the
+/// What the memory can move in a second for each MHz it is shown at, in
+/// bytes.
+fn bytes_per_mhz(kind: Option<u32>, bus_bits: u32) -> Option<f64> {
+    let (shown, per_tick) = clocking(kind);
+    Some(1e6 / shown * per_tick? * f64::from(bus_bits) / 8.0)
+}
+
+/// The card's kind of memory and the width of its bus. No file tells them: the
 /// driver is asked once through the card's render node, which any user can
 /// open.
-fn vram_type(card: &Path, root: &Path) -> Option<u32> {
+fn vram(card: &Path, root: &Path) -> Option<(u32, u32)> {
     use rustix::ioctl::{Setter, ioctl, opcode};
 
     /// `drm_amdgpu_info`, of `amdgpu_drm.h`.
@@ -596,7 +627,8 @@ fn vram_type(card: &Path, root: &Path) -> Option<u32> {
     }
     const INFO: rustix::ioctl::Opcode = opcode::write::<Ask>(b'd', 0x45);
     const DEV_INFO: u32 = 0x16;
-    /// Where `drm_amdgpu_info_device` has its `vram_type`, in words.
+    /// Where `drm_amdgpu_info_device` has its `vram_type`, in words; its
+    /// `vram_bit_width` comes next.
     const VRAM_TYPE: usize = 176 / 4;
 
     let node = folders(&card.join("drm")).into_iter().find_map(|p| {
@@ -604,7 +636,7 @@ fn vram_type(card: &Path, root: &Path) -> Option<u32> {
         name.starts_with("renderD").then_some(name)
     })?;
     let file = File::open(root.join("dev/dri").join(node)).ok()?;
-    let mut answer = [0u32; VRAM_TYPE + 1];
+    let mut answer = [0u32; VRAM_TYPE + 2];
     let ask = Ask {
         answer: answer.as_mut_ptr() as u64,
         answer_size: size_of_val(&answer) as u32,
@@ -614,7 +646,7 @@ fn vram_type(card: &Path, root: &Path) -> Option<u32> {
     // SAFETY: the opcode takes an `Ask`, and the driver writes at most
     // `answer_size` bytes at `answer`, which outlives the call.
     unsafe { ioctl(&file, Setter::<INFO, Ask>::new(ask)) }.ok()?;
-    Some(answer[VRAM_TYPE])
+    Some((answer[VRAM_TYPE], answer[VRAM_TYPE + 1]))
 }
 
 /// libdrm's list of AMD cards: `device, revision, name`, in hexadecimal.
@@ -643,8 +675,21 @@ mod tests {
 
     #[test]
     fn only_gddr6_counts_twice() {
-        assert_eq!(data_rate(Some(9)), 2.0);
-        assert_eq!(data_rate(Some(6)), 1.0, "HBM");
-        assert_eq!(data_rate(None), 1.0, "it did not say");
+        assert_eq!(clocking(Some(9)).0, 2.0);
+        assert_eq!(clocking(Some(6)).0, 1.0, "HBM");
+        assert_eq!(clocking(None).0, 1.0, "it did not say");
+    }
+
+    /// Their makers' figures: an RX 9060 XT (322 GB/s), an RX 580 (256 GB/s)
+    /// and a Radeon VII (1024 GB/s).
+    #[test]
+    fn the_most_a_memory_can_move() {
+        let gb =
+            |kind, bits, mhz: f64| (bytes_per_mhz(Some(kind), bits).unwrap() * mhz / 1e9).round();
+        assert_eq!(gb(9, 128, 2516.0), 322.0);
+        assert_eq!(gb(5, 256, 2000.0), 256.0);
+        assert_eq!(gb(6, 4096, 1000.0), 1024.0);
+        assert_eq!(bytes_per_mhz(Some(12), 128), None, "LPDDR5");
+        assert_eq!(bytes_per_mhz(None, 0), None);
     }
 }

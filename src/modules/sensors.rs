@@ -416,7 +416,10 @@ impl Painter<'_> {
                 role: self.fresh(Role::Accent),
                 curve: self.curve(Series::GpuClock, n, |v| (v / top, Role::Accent)),
             },
-            self.memory("VRAM", (g.vram_used, g.vram_total), Series::Vram, n),
+            Metric {
+                note: bandwidth(g, n),
+                ..self.memory("VRAM", (g.vram_used, g.vram_total), Series::Vram, n)
+            },
         ]
     }
 
@@ -474,6 +477,21 @@ impl Painter<'_> {
         }
         rows + 1
     }
+}
+
+/// `~148 de 322 GB/s`, the longest way to say it that fits in a line of `n`
+/// cells after the memory's value; nothing when the card does not tell.
+fn bandwidth(g: &hw::Gpu, n: usize) -> String {
+    let (Some(now), Some(peak)) = (g.bandwidth(), g.mem_peak) else {
+        return String::new();
+    };
+    let short = format!("~{:.0} GB/s", now / 1e9);
+    let full = format!("~{:.0} de {:.0} GB/s", now / 1e9, peak / 1e9);
+    let room = n.saturating_sub(29); // the label and `13.0 / 16.0 GiB`
+    [format!("ancho de banda {full}"), full, short]
+        .into_iter()
+        .find(|s| s.chars().count() <= room)
+        .unwrap_or_default()
 }
 
 fn gpu_facts(s: &Sample) -> [Fact; 5] {

@@ -156,6 +156,9 @@ the most memory; NVIDIA and Intel cards are not read yet.
 | GPU name | `/usr/share/libdrm/amdgpu.ids` |
 
 The memory clock is the one LACT shows: for GDDR6, twice the kernel's figure.
+Beside the VRAM is its bandwidth, `~148 de 322 GB/s`: how busy the card says
+its memory is, times what that memory can move at its present clock. It is an
+estimate, the card does not count the bytes.
 
 Every 2 s; the threads and the GPU's secondary values only while Sensors
 shows. `aegis --sensors` prints each value and the file it came from.

@@ -73,6 +73,10 @@ pub struct Gpu {
     pub core_mhz: Option<f64>,
     /// As memory is sold: GDDR6 at twice its bus clock.
     pub mem_mhz: Option<f64>,
+    /// How much of the time the memory was moving data, in %.
+    pub mem_load: Option<f64>,
+    /// What the memory can move at its present clock, in bytes per second.
+    pub mem_peak: Option<f64>,
     pub vram_used: Option<u64>,
     pub vram_total: Option<u64>,
     /// The chip's edge: the temperature btop shows.
@@ -85,6 +89,14 @@ pub struct Gpu {
     pub mv: Option<f64>,
     /// The power limit, in watts.
     pub cap_w: Option<f64>,
+}
+
+impl Gpu {
+    /// What the memory is moving, in bytes per second. An estimate: the card
+    /// tells how busy its memory is, not the bytes.
+    pub fn bandwidth(&self) -> Option<f64> {
+        Some(self.mem_peak? * self.mem_load? / 100.0)
+    }
 }
 
 /// Bytes per second, every physical disk added up.
@@ -110,7 +122,7 @@ pub struct Space {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Want {
     /// What only Sensors shows: the threads, and the GPU's hottest spot,
-    /// memory temperature and clock, fan, voltage and power limit.
+    /// memory temperature, clock and load, fan, voltage and power limit.
     pub detail: bool,
 }
 

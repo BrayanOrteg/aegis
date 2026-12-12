@@ -92,6 +92,8 @@ fn desktop_first_reading_has_no_rates_but_every_sensor() {
     assert_eq!(s.gpu.load, Some(3.0));
     assert_eq!(s.gpu.core_mhz, Some(104.0));
     assert_eq!(s.gpu.mem_mhz, Some(772.0));
+    assert_eq!(s.gpu.mem_load, Some(46.0));
+    assert_eq!(s.gpu.bandwidth(), None, "no driver to ask for the bus");
     assert_eq!(s.gpu.vram_used, Some(1_409_814_528));
     assert_eq!(s.gpu.vram_total, Some(17_095_983_104));
     assert_eq!(s.gpu.edge, Some(48.0));

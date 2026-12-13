@@ -188,6 +188,20 @@ fn run(tx: Sender<ModuleEvent>, asked: &std::sync::mpsc::Receiver<Request>) {
     }
 }
 
+/// `AMD Ryzen 7 5700X 8-Core Processor` → `Ryzen 7 5700X`
+fn short_cpu_name(full: &str) -> Option<String> {
+    let mut name = full.to_string();
+    for noise in ["(R)", "(TM)", "AMD ", "Intel ", "CPU "] {
+        name = name.replace(noise, "");
+    }
+    let name = name.split(" @ ").next()?;
+    let words: Vec<&str> = name
+        .split_whitespace()
+        .filter(|w| !w.ends_with("-Core") && *w != "Processor")
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 /// The values that keep their last ten minutes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Series {
@@ -363,6 +377,20 @@ mod tests {
         let last: Vec<_> = h.series(Series::CpuLoad).skip(h.len() - 2).collect();
         assert_eq!(last, [(738, Some(369.0)), (740, None)]);
         assert!(std::mem::size_of::<Point>() * KEPT < 20_000);
+    }
+
+    #[test]
+    fn a_cpu_name_without_its_noise() {
+        let short = |s| short_cpu_name(s);
+        assert_eq!(
+            short("AMD Ryzen 7 5700X 8-Core Processor").as_deref(),
+            Some("Ryzen 7 5700X")
+        );
+        assert_eq!(
+            short("Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz").as_deref(),
+            Some("Core i7-9750H")
+        );
+        assert_eq!(short(""), None);
     }
 
     #[test]

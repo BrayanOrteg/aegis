@@ -1,7 +1,9 @@
-//! What Windows can tell about the hardware and the processes, for
-//! `aegis --sensors`. Not a reader yet: it asks every source the screens may
-//! use and prints what each one answered, so the reader is written from a
-//! real PC's output and not from what the documentation promises.
+//! The hardware on Windows, without administrator rights or extra drivers:
+//! the performance counters (PDH) for the CPU and the disks, and the AMD
+//! driver's library (ADL) for the GPU. Both stay open between readings.
+//!
+//! `report` is for `aegis --sensors`: it asks every source the screens use,
+//! or may use, and prints what each one answered.
 //!
 //! It prints no names of people, programs or folders: processes are only
 //! counted.
@@ -39,9 +41,10 @@
 //! 39 and 46–49 are SmartShift, always 0 on a desktop. 58 is not named in the
 //! headers.
 
-use crate::sensors::amd::Amd;
-use crate::sensors::detect::{self, Gpu, Vendor};
-use crate::sensors::wide;
+use super::{Core, Cpu, DiskIo, EVERY, Gpu, MAX_GAP, Ram, Sample, Space, Want};
+use crate::sensors::amd::{Amd, PmLog};
+use crate::sensors::detect::{self, Vendor};
+use crate::sensors::{cpu, wide};
 use std::collections::BTreeMap;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -51,9 +54,9 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Performance::{
-    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
-    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-    PdhOpenQueryW,
+    PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
+    PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhOpenQueryW,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2,
@@ -64,6 +67,335 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
+/// Seconds between two looks at the free space.
+const SPACE_EVERY: f64 = 10.0;
+/// Seconds between two searches for a source that is missing: a driver being
+/// updated, an external GPU.
+const RESCAN: f64 = 60.0;
+/// Seconds between two readings of the GPU while Sensors does not show. Its
+/// driver costs more than everything else together, so in between the last
+/// values hold.
+const GPU_EVERY: f64 = 4.0;
+
+pub struct Reader {
+    cpu_name: Option<String>,
+    counters: Option<Counters>,
+    gpu: Option<Card>,
+    /// When the GPU was last read, and what it said.
+    gpu_last: Option<(f64, Gpu)>,
+    scanned: Option<f64>,
+    /// When the counters were last collected.
+    collected: Option<f64>,
+    space: Option<(f64, Option<Space>)>,
+}
+
+impl Default for Reader {
+    fn default() -> Reader {
+        Reader::new()
+    }
+}
+
+impl Reader {
+    pub fn new() -> Reader {
+        Reader {
+            cpu_name: cpu::name().and_then(|n| super::short_cpu_name(&n)),
+            counters: None,
+            gpu: None,
+            gpu_last: None,
+            scanned: None,
+            collected: None,
+            space: None,
+        }
+    }
+
+    /// One reading at `now`, in Unix seconds. What is counted since the
+    /// previous reading (loads, clocks, disk traffic) is missing from the
+    /// first one and after `MAX_GAP` seconds.
+    pub fn read(&mut self, now: f64, want: Want) -> Sample {
+        let missing = self.counters.is_none() || self.gpu.is_none();
+        if self
+            .scanned
+            .is_none_or(|at| missing && past(at, now, RESCAN))
+        {
+            self.scanned = Some(now);
+            self.counters = self.counters.take().or_else(Counters::open);
+            self.gpu = self.gpu.take().or_else(Card::open);
+        }
+        let collected = self.counters.as_ref().is_some_and(Counters::collect);
+        let before = self.collected.take();
+        self.collected = collected.then_some(now);
+        let near = collected && before.is_some_and(|at| now > at && now - at <= MAX_GAP);
+        let rates = self.counters.as_ref().filter(|_| near);
+        let load = rates.and_then(|c| value(c.cpu?)).map(percent);
+        let disk_io = rates.and_then(Counters::disk_io);
+        Sample {
+            t: now as i64,
+            cpu: Cpu {
+                name: self.cpu_name.clone(),
+                load,
+                temp: None, // a Ryzen's needs a kernel driver
+            },
+            cores: match (&self.counters, want.detail) {
+                (Some(c), true) => c.cores(near),
+                _ => Vec::new(),
+            },
+            ram: memory(self.counters.as_ref().and_then(|c| value(c.swap?))),
+            gpu: self.gpu(now, want.detail),
+            disk_io,
+            space: self.space(now),
+        }
+    }
+
+    fn gpu(&mut self, now: f64, detail: bool) -> Gpu {
+        let Some(card) = &self.gpu else {
+            return Gpu::default();
+        };
+        if !detail && let Some(last) = held(self.gpu_last.as_ref(), now) {
+            return last;
+        }
+        let Some(log) = card.amd.sensors() else {
+            // The driver stopped answering: it is opened again later.
+            (self.gpu, self.gpu_last) = (None, None);
+            return Gpu::default();
+        };
+        let mut gpu = Gpu {
+            name: card.name.clone(),
+            vram_used: card.amd.vram_used(),
+            vram_total: card.memory,
+            ..always(&log)
+        };
+        // Held without the detail, which is only for who looks at it now.
+        self.gpu_last = Some((now, gpu.clone()));
+        if detail {
+            add_detail(&mut gpu, &log, card.bytes_per_mhz);
+        }
+        gpu
+    }
+
+    fn space(&mut self, now: f64) -> Option<Space> {
+        if let Some((at, space)) = self.space
+            && !past(at, now, SPACE_EVERY)
+        {
+            return space;
+        }
+        let space = crate::data::space::system_volume().ok().map(|v| v.1);
+        self.space = Some((now, space));
+        space
+    }
+}
+
+/// The GPU's last values, while they still hold.
+fn held(last: Option<&(f64, Gpu)>, now: f64) -> Option<Gpu> {
+    // Half a reading early: one that comes a little soon must not wait for
+    // the next.
+    last.filter(|(at, _)| !past(*at, now, GPU_EVERY - EVERY / 2.0))
+        .map(|(_, gpu)| gpu.clone())
+}
+
+/// Whether `every` seconds went by since `at`, or the clock was set back.
+fn past(at: f64, now: f64, every: f64) -> bool {
+    !(0.0..every).contains(&(now - at))
+}
+
+/// Task Manager's figure passes 100 when the clock is above its nominal one,
+/// and Task Manager stops at 100 too.
+fn percent(v: f64) -> f64 {
+    v.clamp(0.0, 100.0)
+}
+
+/// The performance counters, in one query.
+struct Counters {
+    query: PDH_HQUERY,
+    cpu: Option<PDH_HCOUNTER>,
+    /// Per thread: load, nominal clock, and the present one in % of it.
+    threads: [Option<PDH_HCOUNTER>; 3],
+    swap: Option<PDH_HCOUNTER>,
+    /// Read and written.
+    disks: [Option<PDH_HCOUNTER>; 2],
+}
+
+impl Counters {
+    fn open() -> Option<Counters> {
+        let mut query: PDH_HQUERY = null_mut();
+        // SAFETY: `query` outlives the call, which fills it.
+        if unsafe { PdhOpenQueryW(null(), 0, &mut query) } != 0 {
+            return None;
+        }
+        // SAFETY: the query was just opened.
+        let add = |path: &str| unsafe { add(query, path) }.ok();
+        Some(Counters {
+            query,
+            cpu: add(r"\Processor Information(_Total)\% Processor Utility"),
+            threads: [CPU_LOAD, CPU_BASE, CPU_CLOCK].map(add),
+            swap: add(r"\Paging File(_Total)\% Usage"),
+            disks: [
+                add(r"\PhysicalDisk(_Total)\Disk Read Bytes/sec"),
+                add(r"\PhysicalDisk(_Total)\Disk Write Bytes/sec"),
+            ],
+        })
+    }
+
+    fn collect(&self) -> bool {
+        // SAFETY: the query is open until `drop`.
+        unsafe { PdhCollectQueryData(self.query) == 0 }
+    }
+
+    /// One per logical CPU, also before there are rates: how many there are
+    /// is already known.
+    fn cores(&self, near: bool) -> Vec<Core> {
+        // SAFETY: the counters belong to this query.
+        let all = |c: Option<PDH_HCOUNTER>| c.and_then(|c| unsafe { values(c) }.ok());
+        let [load, base, clock] = self.threads.map(|c| all(c).unwrap_or_default());
+        if near {
+            cores(&load, &base, &clock)
+        } else {
+            cores(&Vec::new(), &base, &Vec::new())
+        }
+    }
+
+    fn disk_io(&self) -> Option<DiskIo> {
+        let [read, written] = self.disks;
+        Some(DiskIo {
+            read: value(read?)?,
+            written: value(written?)?,
+        })
+    }
+}
+
+impl Drop for Counters {
+    fn drop(&mut self) {
+        // SAFETY: opened by `open`, closed only here.
+        unsafe { PdhCloseQuery(self.query) };
+    }
+}
+
+/// # Safety
+/// `query` must be open.
+unsafe fn add(query: PDH_HQUERY, path: &str) -> Result<PDH_HCOUNTER, u32> {
+    let mut counter: PDH_HCOUNTER = null_mut();
+    match unsafe { PdhAddEnglishCounterW(query, wide(path).as_ptr(), 0, &mut counter) } {
+        0 => Ok(counter),
+        err => Err(err),
+    }
+}
+
+/// A counter with one instance. Only for counters of an open query: `Counters`
+/// keeps its own open while it lives.
+fn value(counter: PDH_HCOUNTER) -> Option<f64> {
+    let mut v = PDH_FMT_COUNTERVALUE::default();
+    // SAFETY: the counter is valid and `v` outlives the call.
+    let err = unsafe { PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, null_mut(), &mut v) };
+    // SAFETY: the format asked for is the double.
+    (err == 0 && v.CStatus <= VALID).then_some(unsafe { v.Anonymous.doubleValue })
+}
+
+/// The threads in Windows' order: by processor group, then by number. PDH
+/// lists them as text, `0,10` before `0,2`, with a `_Total` per group.
+fn cores(load: &Values, base: &Values, clock: &Values) -> Vec<Core> {
+    let mut all: BTreeMap<(u32, u32), [Option<f64>; 3]> = BTreeMap::new();
+    for (k, values) in [load, base, clock].into_iter().enumerate() {
+        for (name, value) in values {
+            if let Some((group, n)) = name.split_once(',')
+                && let (Ok(group), Ok(n)) = (group.parse(), n.parse())
+            {
+                all.entry((group, n)).or_default()[k] = Some(*value);
+            }
+        }
+    }
+    all.into_values()
+        .map(|[load, base, clock]| Core {
+            load: load.map(percent),
+            mhz: base.zip(clock).map(|(base, clock)| base * clock / 100.0),
+        })
+        .collect()
+}
+
+/// `swap`: how much of the paging files is in use, in %.
+fn memory(swap: Option<f64>) -> Ram {
+    let Some(m) = memory_status() else {
+        return Ram::default();
+    };
+    Ram {
+        used: Some(m.ullTotalPhys - m.ullAvailPhys),
+        total: Some(m.ullTotalPhys),
+        // what can be committed is the RAM and the paging files
+        swap: swap_used(m.ullTotalPageFile.saturating_sub(m.ullTotalPhys), swap),
+    }
+}
+
+/// Without a paging file there is no counter either, and nothing in use.
+fn swap_used(files: u64, used: Option<f64>) -> Option<u64> {
+    if files == 0 {
+        return Some(0);
+    }
+    used.map(|p| (files as f64 * p / 100.0) as u64)
+}
+
+fn memory_status() -> Option<MEMORYSTATUSEX> {
+    let mut m = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `m` outlives the call and tells its own size.
+    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some(m)
+}
+
+/// The card on screen: as on Linux, the AMD one with the most memory.
+struct Card {
+    amd: Amd,
+    name: Option<String>,
+    memory: Option<u64>,
+    bytes_per_mhz: Option<f64>,
+}
+
+impl Card {
+    fn open() -> Option<Card> {
+        let found = detect::gpus()?;
+        let gpu = biggest(&found)?;
+        let amd = Amd::open(&[gpu.device_id])?;
+        Some(Card {
+            bytes_per_mhz: amd.bytes_per_mhz(),
+            amd,
+            name: short_gpu_name(&gpu.name),
+            memory: gpu.memory,
+        })
+    }
+}
+
+fn biggest(all: &[detect::Gpu]) -> Option<&detect::Gpu> {
+    all.iter()
+        .filter(|g| g.vendor == Vendor::Amd && !g.integrated)
+        .max_by_key(|g| g.memory)
+}
+
+/// `AMD Radeon RX 9060 XT` → `Radeon RX 9060 XT`
+fn short_gpu_name(full: &str) -> Option<String> {
+    let name = full.trim().trim_start_matches("AMD ");
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// What the history keeps.
+fn always(log: &PmLog) -> Gpu {
+    Gpu {
+        load: log.get(19),
+        core_mhz: log.get(1),
+        edge: log.get(8),
+        ..Gpu::default()
+    }
+}
+
+/// What only Sensors shows. The power limit stays missing: this driver does
+/// not tell it.
+fn add_detail(gpu: &mut Gpu, log: &PmLog, bytes_per_mhz: Option<f64>) {
+    gpu.mem_mhz = log.get(2);
+    gpu.mem_load = log.get(20);
+    gpu.mem_peak = gpu.mem_mhz.zip(bytes_per_mhz).map(|(mhz, b)| mhz * b);
+    gpu.junction = log.get(27);
+    gpu.mem_temp = log.get(9);
+    gpu.fan = log.get(14);
+    gpu.mv = log.get(21);
+}
+
 /// Rates are counted between two readings this far apart.
 const APART: Duration = Duration::from_secs(2);
 /// The counter exists, but nothing here has it: a desktop's thermal zones.
@@ -71,19 +403,21 @@ const PDH_NO_DATA: u32 = 0x8000_07d5;
 /// Instances of one counter printed before the rest are only counted.
 const SHOWN: usize = 20;
 
+/// The highest status of a counter that has a value: `PDH_CSTATUS_VALID_DATA`
+/// is 0 and `PDH_CSTATUS_NEW_DATA` 1.
+const VALID: u32 = 1;
+
+const CPU_LOAD: &str = r"\Processor Information(*)\% Processor Utility";
+const CPU_BASE: &str = r"\Processor Information(*)\Processor Frequency";
+const CPU_CLOCK: &str = r"\Processor Information(*)\% Processor Performance";
+
 /// `(what it is for, counter)`. The English names work on a Windows in any
 /// language.
 const COUNTERS: [(&str, &str); 11] = [
-    ("CPU load", r"\Processor Information(*)\% Processor Utility"),
+    ("CPU load", CPU_LOAD),
     ("CPU time", r"\Processor Information(*)\% Processor Time"),
-    (
-        "CPU base clock",
-        r"\Processor Information(*)\Processor Frequency",
-    ),
-    (
-        "CPU clock, % of base",
-        r"\Processor Information(*)\% Processor Performance",
-    ),
+    ("CPU base clock", CPU_BASE),
+    ("CPU clock, % of base", CPU_CLOCK),
     (
         "thermal zones, K",
         r"\Thermal Zone Information(*)\Temperature",
@@ -149,16 +483,7 @@ fn counters(paths: &[&str]) -> Vec<Result<Values, u32>> {
         if err != 0 {
             return paths.iter().map(|_| Err(err)).collect();
         }
-        let added: Vec<Result<PDH_HCOUNTER, u32>> = paths
-            .iter()
-            .map(|p| {
-                let mut c: PDH_HCOUNTER = null_mut();
-                match PdhAddEnglishCounterW(query, wide(p).as_ptr(), 0, &mut c) {
-                    0 => Ok(c),
-                    err => Err(err),
-                }
-            })
-            .collect();
+        let added: Vec<Result<PDH_HCOUNTER, u32>> = paths.iter().map(|p| add(query, p)).collect();
         PdhCollectQueryData(query);
         std::thread::sleep(APART);
         PdhCollectQueryData(query);
@@ -188,7 +513,7 @@ unsafe fn values(counter: PDH_HCOUNTER) -> Result<Values, u32> {
         }
         Ok(std::slice::from_raw_parts(items, n as usize)
             .iter()
-            .filter(|i| i.FmtValue.CStatus <= 1) // PDH_CSTATUS_VALID_DATA, _NEW_DATA
+            .filter(|i| i.FmtValue.CStatus <= VALID)
             .map(|i| {
                 let len = (0..).take_while(|&k| *i.szName.add(k) != 0).count();
                 let name = std::slice::from_raw_parts(i.szName, len);
@@ -245,11 +570,7 @@ fn per_process(v: &Values) -> String {
 }
 
 fn ram() -> Option<String> {
-    let mut m = MEMORYSTATUSEX {
-        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
-        ..Default::default()
-    };
-    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then(|| {
+    memory_status().map(|m| {
         let used = m.ullTotalPhys - m.ullAvailPhys;
         format!("used {used} of {} B", m.ullTotalPhys)
     })
@@ -282,7 +603,7 @@ fn adl_name(i: usize) -> &'static str {
 }
 
 /// Every sensor the AMD driver has for each discrete card.
-fn adl(found: &[Gpu]) -> Vec<(String, String)> {
+fn adl(found: &[detect::Gpu]) -> Vec<(String, String)> {
     let ids = detect::discrete(found, Vendor::Amd);
     if ids.is_empty() {
         return Vec::new();
@@ -398,6 +719,149 @@ mod tests {
             Some((1, ""))
         );
         assert_eq!(engine("_Total"), None);
+    }
+
+    fn named(values: &[(&str, f64)]) -> Values {
+        values.iter().map(|(n, v)| (n.to_string(), *v)).collect()
+    }
+
+    /// As this PC's Windows lists them: text order, with totals.
+    #[test]
+    fn threads_go_by_number() {
+        let load = named(&[
+            ("0,0", 2.3),
+            ("0,1", 104.0),
+            ("0,10", 7.0),
+            ("0,2", 10.4),
+            ("0,_Total", 3.7),
+            ("1,0", 50.0),
+            ("_Total", 3.7),
+        ]);
+        let base = named(&[("0,0", 3401.0), ("0,1", 3401.0), ("_Total", 3401.0)]);
+        let clock = named(&[("0,0", 100.0), ("_Total", 127.2)]);
+        let c = cores(&load, &base, &clock);
+        let loads: Vec<_> = c.iter().map(|c| c.load.unwrap()).collect();
+        assert_eq!(loads, [2.3, 100.0, 10.4, 7.0, 50.0], "and at most 100 %");
+        assert_eq!(c[0].mhz, Some(3401.0));
+        assert_eq!(c[1].mhz, None, "its present clock did not come");
+        assert_eq!(c[2].mhz, None);
+    }
+
+    #[test]
+    fn swap_without_a_paging_file_is_zero_and_not_missing() {
+        assert_eq!(swap_used(0, None), Some(0));
+        assert_eq!(swap_used(1000, Some(25.0)), Some(250));
+        assert_eq!(swap_used(1000, None), None);
+    }
+
+    fn gpu(vendor: Vendor, integrated: bool, memory: Option<u64>) -> detect::Gpu {
+        detect::Gpu {
+            vendor,
+            vendor_id: 0,
+            device_id: 0,
+            name: String::new(),
+            integrated,
+            memory,
+        }
+    }
+
+    #[test]
+    fn the_amd_card_with_the_most_memory() {
+        let all = [
+            gpu(Vendor::Amd, true, Some(64)),
+            gpu(Vendor::Amd, false, Some(8)),
+            gpu(Vendor::Amd, false, Some(16)),
+            gpu(Vendor::Nvidia, false, Some(32)),
+        ];
+        assert_eq!(biggest(&all), Some(&all[2]));
+        assert_eq!(biggest(&all[3..]), None, "not read yet");
+        assert_eq!(biggest(&[]), None);
+    }
+
+    #[test]
+    fn a_gpu_name_as_on_linux() {
+        let short = |s| short_gpu_name(s);
+        assert_eq!(
+            short("AMD Radeon RX 9060 XT").as_deref(),
+            Some("Radeon RX 9060 XT")
+        );
+        assert_eq!(short(""), None);
+    }
+
+    /// An RX 9060 XT at its top memory clock, 46 % busy.
+    #[test]
+    fn the_gpu_from_its_driver_sensors() {
+        let log = PmLog::of(&[
+            (1, 0),
+            (2, 2518),
+            (8, 48),
+            (9, 56),
+            (14, 0),
+            (19, 3),
+            (20, 46),
+            (21, 40),
+            (27, 50),
+        ]);
+        let mut g = always(&log);
+        assert_eq!((g.load, g.edge), (Some(3.0), Some(48.0)));
+        assert_eq!(g.core_mhz, Some(0.0), "asleep, not missing");
+        assert_eq!((g.mem_mhz, g.junction, g.fan), (None, None, None));
+        add_detail(&mut g, &log, Some(128e6));
+        assert_eq!(g.mem_mhz, Some(2518.0), "already as sold");
+        assert_eq!(g.mem_peak, Some(322.304e9));
+        assert_eq!(g.bandwidth().map(|b| (b / 1e9).round()), Some(148.0));
+        assert_eq!((g.junction, g.mem_temp), (Some(50.0), Some(56.0)));
+        assert_eq!((g.fan, g.mv), (Some(0.0), Some(40.0)));
+        assert_eq!(g.cap_w, None, "the driver does not tell it");
+    }
+
+    #[test]
+    fn a_card_that_tells_nothing_has_nothing() {
+        let log = PmLog::of(&[]);
+        let mut g = always(&log);
+        add_detail(&mut g, &log, None);
+        assert_eq!(g, Gpu::default());
+    }
+
+    /// Readings come every 2 s, a little early or late.
+    #[test]
+    fn out_of_sight_the_gpu_is_read_every_second_time() {
+        let last = (100.0, Gpu::default());
+        assert!(held(Some(&last), 102.1).is_some());
+        assert!(held(Some(&last), 103.9).is_none());
+        assert!(held(Some(&last), 99.0).is_none(), "the clock was set back");
+        assert!(held(None, 100.0).is_none());
+    }
+
+    /// Runs against the real system, which may be a virtual machine without a
+    /// GPU: what is checked is what any Windows has.
+    #[test]
+    fn the_reader_reads_this_pc() {
+        let mut reader = Reader::new();
+        let detail = Want { detail: true };
+        let first = reader.read(1000.0, detail);
+        assert_eq!(first.t, 1000);
+        assert_eq!((first.cpu.load, first.disk_io), (None, None), "no rates");
+        let threads = first.cores.len();
+        assert!(threads > 0);
+        assert!(first.cores.iter().all(|c| *c == Core::default()));
+        let (used, total) = (first.ram.used.unwrap(), first.ram.total.unwrap());
+        assert!(0 < used && used < total);
+        assert!(first.space.is_some());
+
+        std::thread::sleep(Duration::from_millis(300));
+        let s = reader.read(1002.0, detail);
+        let ok = |v: f64| (0.0..=100.0).contains(&v);
+        assert!(s.cpu.load.is_some_and(ok), "{:?}", s.cpu);
+        assert_eq!(s.cores.len(), threads);
+        assert!(s.cores.iter().all(|c| c.load.is_none_or(ok)));
+        assert_eq!((s.cpu.temp, s.gpu.cap_w), (None, None));
+
+        std::thread::sleep(Duration::from_millis(300));
+        let s = reader.read(1020.0, Want::default());
+        assert_eq!((s.cpu.load, s.disk_io), (None, None), "after a gap");
+        assert!(s.cores.is_empty(), "nobody sees them");
+        assert_eq!((s.gpu.junction, s.gpu.mem_mhz), (None, None));
     }
 
     /// Runs against the real system: whatever it lacks, it says so.

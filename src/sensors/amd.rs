@@ -62,6 +62,19 @@ impl PmLog {
         let [supported, value] = *self.sensors.get(i)?;
         (supported != 0).then(|| f64::from(value))
     }
+
+    /// Made up, for the tests: `(number, value)` of the sensors it has.
+    #[cfg(test)]
+    pub fn of(sensors: &[(usize, i32)]) -> PmLog {
+        let mut log = PmLog {
+            size: 0,
+            sensors: [[0; 2]; 256],
+        };
+        for &(i, value) in sensors {
+            log.sensors[i] = [1, value];
+        }
+        log
+    }
 }
 
 /// `ADL_PMLOG_BOARD_POWER`, else `ADL_PMLOG_ASIC_POWER` (the chip alone), in
@@ -274,12 +287,7 @@ mod tests {
 
     #[test]
     fn a_sensor_the_card_lacks_is_not_a_zero() {
-        let mut log = PmLog {
-            size: 0,
-            sensors: [[0; 2]; 256],
-        };
-        log.sensors[1] = [1, 0]; // asleep: a real 0
-        log.sensors[8] = [1, 48];
+        let log = PmLog::of(&[(1, 0), (8, 48)]); // asleep: a real 0
         assert_eq!(log.get(1), Some(0.0));
         assert_eq!(log.get(8), Some(48.0));
         assert_eq!(log.get(19), None);

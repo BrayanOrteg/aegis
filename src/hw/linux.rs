@@ -494,20 +494,10 @@ fn traffic(
     })
 }
 
-/// `AMD Ryzen 7 5700X 8-Core Processor` → `Ryzen 7 5700X`
 fn cpu_name(cpuinfo: &Path) -> Option<String> {
     let text = fs::read_to_string(cpuinfo).ok()?;
     let line = text.lines().find(|l| l.starts_with("model name"))?;
-    let mut name = line.split_once(':')?.1.to_string();
-    for noise in ["(R)", "(TM)", "AMD ", "Intel ", "CPU "] {
-        name = name.replace(noise, "");
-    }
-    let name = name.split(" @ ").next()?;
-    let words: Vec<&str> = name
-        .split_whitespace()
-        .filter(|w| !w.ends_with("-Core") && *w != "Processor")
-        .collect();
-    (!words.is_empty()).then(|| words.join(" "))
+    super::short_cpu_name(line.split_once(':')?.1)
 }
 
 fn text(path: &Path) -> Option<String> {

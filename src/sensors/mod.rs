@@ -112,7 +112,8 @@ impl Sensors {
         std::thread::sleep(Duration::from_secs(2));
         let r = s.read();
         let show = |w: Option<f64>| w.map_or("cannot be read".into(), |w| format!("{w:.1} W"));
-        let mut out = format!("CPU      {}\n         {}\n", show(r.cpu_w), cpu::name());
+        let name = cpu::name().unwrap_or("unknown CPU".into());
+        let mut out = format!("CPU      {}\n         {name}\n", show(r.cpu_w));
         out += &format!("GPU      {}\n", show(r.gpu_w));
         for g in s.found.as_deref().unwrap_or_default() {
             let how = match (g.integrated, g.vendor) {

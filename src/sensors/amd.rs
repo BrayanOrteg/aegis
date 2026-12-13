@@ -15,6 +15,7 @@ type PmLogGet = unsafe extern "C" fn(Ctx, c_int, *mut PmLog) -> c_int;
 type VramUsage = unsafe extern "C" fn(Ctx, c_int, *mut c_int) -> c_int;
 type Od6Power = unsafe extern "C" fn(Ctx, c_int, c_int, *mut c_int) -> c_int;
 type MemoryInfo = unsafe extern "C" fn(Ctx, c_int, *mut Memory) -> c_int;
+type TopClocks = unsafe extern "C" fn(Ctx, c_int, *mut c_int, *mut c_int) -> c_int;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -50,9 +51,17 @@ struct Memory {
 
 /// `ADLPMLogDataOutput`: per sensor, `[supported, value]`.
 #[repr(C)]
-struct PmLog {
+pub struct PmLog {
     size: c_int,
     sensors: [[c_int; 2]; 256],
+}
+
+impl PmLog {
+    /// Sensor `i` (`ADL_PMLOG_*`), if the card has it.
+    pub fn get(&self, i: usize) -> Option<f64> {
+        let [supported, value] = *self.sensors.get(i)?;
+        (supported != 0).then(|| f64::from(value))
+    }
 }
 
 /// `ADL_PMLOG_BOARD_POWER`, else `ADL_PMLOG_ASIC_POWER` (the chip alone), in
@@ -66,6 +75,7 @@ pub struct Amd {
     od6: Option<Od6Power>,
     vram: Option<VramUsage>,
     memory: Option<MemoryInfo>,
+    top_clocks: Option<TopClocks>,
     /// ADL's index of each discrete GPU.
     gpus: Vec<c_int>,
     _dll: Dll, // unloaded after `drop` used it
@@ -78,6 +88,8 @@ pub struct Card {
     pub vram_mb: Option<i32>,
     /// Its kind (`GDDR6`) and what it moves at its top clock, in MB/s.
     pub memory: Option<(String, i64)>,
+    /// That top clock.
+    pub top_memory_mhz: Option<i32>,
 }
 
 /// ADL asks for memory only for the lists it allocates itself, and none of the
@@ -104,6 +116,7 @@ impl Amd {
                 od6: dll.get(c"ADL2_Overdrive6_CurrentPower_Get"),
                 vram: dll.get(c"ADL2_Adapter_DedicatedVRAMUsage_Get"),
                 memory: dll.get(c"ADL2_Adapter_MemoryInfo2_Get"),
+                top_clocks: dll.get(c"ADL2_Adapter_ObservedClockInfo_Get"),
                 gpus: Vec::new(),
                 _dll: dll,
             };
@@ -145,6 +158,30 @@ impl Amd {
         })
     }
 
+    /// The sensors of the first card, all in one question.
+    pub fn sensors(&self) -> Option<PmLog> {
+        self.log(*self.gpus.first()?)
+    }
+
+    /// The first card's memory in use, in bytes.
+    pub fn vram_used(&self) -> Option<u64> {
+        let mb = self.vram_mb(*self.gpus.first()?)?;
+        Some(u64::try_from(mb).ok()? << 20)
+    }
+
+    /// What the first card's memory can move in a second for each MHz of the
+    /// clock its sensor tells, in bytes.
+    pub fn bytes_per_mhz(&self) -> Option<f64> {
+        let gpu = *self.gpus.first()?;
+        bytes_per_mhz(self.memory(gpu)?.1, self.top_memory_mhz(gpu)?)
+    }
+
+    fn top_memory_mhz(&self, gpu: c_int) -> Option<i32> {
+        let (mut core, mut memory) = (0, 0);
+        let err = unsafe { self.top_clocks?(self.ctx, gpu, &mut core, &mut memory) };
+        (err == 0).then_some(memory)
+    }
+
     /// Everything each card says, for `aegis --sensors`.
     pub fn everything(&self) -> Vec<Card> {
         self.gpus
@@ -160,6 +197,7 @@ impl Amd {
                     sensors,
                     vram_mb: self.vram_mb(gpu),
                     memory: self.memory(gpu),
+                    top_memory_mhz: self.top_memory_mhz(gpu),
                 }
             })
             .collect()
@@ -211,6 +249,11 @@ impl Drop for Amd {
     }
 }
 
+/// `mb_s`: what the memory moves at `top_mhz`.
+fn bytes_per_mhz(mb_s: i64, top_mhz: i32) -> Option<f64> {
+    (mb_s > 0 && top_mhz > 0).then(|| mb_s as f64 * 1e6 / f64::from(top_mhz))
+}
+
 /// `PCI\VEN_1002&DEV_7590&SUBSYS_...` → `0x7590`
 fn device_id(pnp: &str) -> Option<u32> {
     let (_, rest) = pnp.split_once("DEV_")?;
@@ -227,5 +270,28 @@ mod tests {
         assert_eq!(device_id(pnp), Some(0x7590));
         assert_eq!(device_id(""), None);
         assert_eq!(device_id("DEV_7"), None);
+    }
+
+    #[test]
+    fn a_sensor_the_card_lacks_is_not_a_zero() {
+        let mut log = PmLog {
+            size: 0,
+            sensors: [[0; 2]; 256],
+        };
+        log.sensors[1] = [1, 0]; // asleep: a real 0
+        log.sensors[8] = [1, 48];
+        assert_eq!(log.get(1), Some(0.0));
+        assert_eq!(log.get(8), Some(48.0));
+        assert_eq!(log.get(19), None);
+        assert_eq!(log.get(256), None);
+    }
+
+    /// What an RX 9060 XT answered: GDDR6 on 128 bits moves 128 bytes per
+    /// tick of the clock it is sold at.
+    #[test]
+    fn memory_speed_for_each_mhz() {
+        assert_eq!(bytes_per_mhz(322_304, 2518), Some(128e6));
+        assert_eq!(bytes_per_mhz(322_304, 0), None);
+        assert_eq!(bytes_per_mhz(0, 2518), None);
     }
 }

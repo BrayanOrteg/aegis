@@ -25,7 +25,8 @@
 //! | GPU core clock | ADL sensor 1 | yes. **0 MHz and ~40 mV are real**: the chip sleeps between frames when idle. Awake idle 30–200 MHz, load ~2600–2800 |
 //! | memory clock | ADL sensor 2 | yes, already as sold: 908 idle, 1739, 2502 top. **Do not double it** as Linux does for GDDR6 (2502 here ≈ Linux's 1258 × 2) |
 //! | memory load | ADL sensor 20 | yes |
-//! | memory peak | `ADL2_Adapter_MemoryInfo2_Get`: kind and MB/s at the top clock | `GDDR6`, 322304 MB/s. At the present clock: × sensor 2 / 2518 (322304 MB/s ÷ 128 bits) |
+//! | memory peak | `ADL2_Adapter_MemoryInfo2_Get`: kind and MB/s at the top clock | `GDDR6`, 322304 MB/s. At the present clock: × sensor 2 / the top one |
+//! | memory's top clock | `ADL2_Adapter_ObservedClockInfo_Get` | 2518 MHz, as sold: 322304 MB/s on 128 bits |
 //! | VRAM used / total | ADL `DedicatedVRAMUsage` (MB); DXCore `DedicatedAdapterMemory` | 1714 MB of 17043521536 B; `GPU Adapter Memory` counter agrees |
 //! | edge, hot spot, memory °C | ADL sensors 8, 27, 9 | yes |
 //! | fan | ADL sensor 14 (rpm), 15 (%) | yes; 0 below ~60 °C (the card stops its fans) |
@@ -299,7 +300,8 @@ fn adl(found: &[Gpu]) -> Vec<(String, String)> {
             .memory
             .as_ref()
             .map_or("no answer".into(), |(kind, mb_s)| {
-                format!("{kind}, {mb_s} MB/s at its top clock")
+                let mhz = card.top_memory_mhz.map_or("?".into(), |m| m.to_string());
+                format!("{kind}, {mb_s} MB/s at its top clock, {mhz} MHz")
             });
         out.push(("ADL memory".into(), memory));
         for (i, value) in card.sensors {

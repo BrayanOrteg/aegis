@@ -16,7 +16,7 @@
 //!
 //! | screen value | source | answered |
 //! |---|---|---|
-//! | CPU load, per thread | `% Processor Utility` (Task Manager's; may pass 100: clamp) | yes |
+//! | CPU load, per thread | `% Processor Time`: the time it was busy, as on Linux and in Task Manager since 2025. `% Processor Utility`, Task Manager's before, also counts how fast the clock ran: a third more here (28 for 21) | yes |
 //! | CPU clock, per thread | `Processor Frequency` × `% Processor Performance` / 100 | yes, up to ~4740 MHz |
 //! | CPU temperature | `Thermal Zone Information` | **no**: a desktop board has no ACPI thermal zone (`PDH_NO_DATA`); a Ryzen's own sensor needs a kernel driver and administrator rights. Draw `—` |
 //! | RAM, swap | `GlobalMemoryStatusEx`, `Paging File % Usage` | yes |
@@ -197,8 +197,8 @@ fn past(at: f64, now: f64, every: f64) -> bool {
     !(0.0..every).contains(&(now - at))
 }
 
-/// Task Manager's figure passes 100 when the clock is above its nominal one,
-/// and Task Manager stops at 100 too.
+/// Counted between two instants that are not exactly the counter's, a load
+/// may leave its range by a hair.
 fn percent(v: f64) -> f64 {
     v.clamp(0.0, 100.0)
 }
@@ -225,7 +225,7 @@ impl Counters {
         let add = |path: &str| unsafe { add(query, path) }.ok();
         Some(Counters {
             query,
-            cpu: add(r"\Processor Information(_Total)\% Processor Utility"),
+            cpu: add(r"\Processor Information(_Total)\% Processor Time"),
             threads: [CPU_LOAD, CPU_BASE, CPU_CLOCK].map(add),
             swap: add(r"\Paging File(_Total)\% Usage"),
             disks: [
@@ -407,7 +407,7 @@ const SHOWN: usize = 20;
 /// is 0 and `PDH_CSTATUS_NEW_DATA` 1.
 const VALID: u32 = 1;
 
-const CPU_LOAD: &str = r"\Processor Information(*)\% Processor Utility";
+const CPU_LOAD: &str = r"\Processor Information(*)\% Processor Time";
 const CPU_BASE: &str = r"\Processor Information(*)\Processor Frequency";
 const CPU_CLOCK: &str = r"\Processor Information(*)\% Processor Performance";
 
@@ -415,7 +415,10 @@ const CPU_CLOCK: &str = r"\Processor Information(*)\% Processor Performance";
 /// language.
 const COUNTERS: [(&str, &str); 11] = [
     ("CPU load", CPU_LOAD),
-    ("CPU time", r"\Processor Information(*)\% Processor Time"),
+    (
+        "CPU utility",
+        r"\Processor Information(*)\% Processor Utility",
+    ),
     ("CPU base clock", CPU_BASE),
     ("CPU clock, % of base", CPU_CLOCK),
     (

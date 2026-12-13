@@ -148,7 +148,7 @@ the most memory; NVIDIA and Intel cards are not read yet.
 
 | value | on Linux | on Windows |
 |---|---|---|
-| CPU load | `/proc/stat` | the `% Processor Utility` counter: Task Manager's, at most 100 % |
+| CPU load | `/proc/stat` | the `% Processor Time` counter, as Task Manager since 2025 |
 | CPU temperature | hwmon `k10temp`, `zenpower` or `coretemp` | `—`: it needs a kernel driver |
 | CPU clock (its fastest thread) and threads' clocks | `cpufreq` in `/sys/devices/system/cpu` | the `% Processor Performance` counter × the nominal clock |
 | RAM and swap | `/proc/meminfo` (used = total minus available) | `GlobalMemoryStatusEx`, the `Paging File` counter |

@@ -155,6 +155,10 @@ the most memory; NVIDIA and Intel cards are not read yet.
 | GPU | the `amdgpu` files in `/sys/class/drm` and their hwmon | ADL, from AMD's driver; its power limit is `—` |
 | GPU name | `/usr/share/libdrm/amdgpu.ids` | DXCore |
 
+On Windows the GPU's load is the card's own sensor, as on Linux. Task Manager
+shows its busiest engine instead, and reads a few points less at idle (6 for
+9). Its CPU clock is a mean, not the fastest thread's.
+
 The memory clock is the one LACT and AMD's own program show: for GDDR6,
 twice the Linux kernel's figure.
 Beside the VRAM is its bandwidth, `~148 de 322 GB/s`: how busy the card says

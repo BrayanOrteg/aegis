@@ -13,7 +13,7 @@ the keys `0` to `4`, move between them:
 | `0` | Inicio (Home) | the eye and the four destinations |
 | `1` | Energía | what the PC draws, and what it has used |
 | `2` | Sistema | not yet: dimmed |
-| `3` | Sensores | not yet: dimmed |
+| `3` | Sensores | the CPU and the GPU, with their last ten minutes (Linux) |
 | `4` | Disco | not yet: dimmed |
 
 Energy has three levels, each one deeper than the last:
@@ -48,11 +48,15 @@ nothing), `c` switches fixed ↔ dynamic colours, `r` re-reads the data now,
 | `l` | | | the panel | the panel |
 | `p` | | the price reading | the price reading | the price reading |
 
+On Sensores, `←` `→` go from the CPU to the GPU when both do not fit, and
+`r` also reads the hardware now.
+
 `l` and `p` belong to Energy and mean nothing elsewhere.
 
 The mouse clicks: the tabs, a destination on Home, Hoy / Semana / Mes on
 the panel, a day on the calendar (double click opens its chart), and the
-chart's tabs, arrows and curve (a click on the curve shows that hour). The
+chart's tabs, arrows and curve (a click on the curve shows that hour). On
+Sensores, a click on the other part's name does the same as the arrow. The
 wheel moves Home's selection. No hover: the only motion followed is the
 pointer's, by Home's eye, in the window, from one cell to another, while
 Home is up. Elsewhere, and in a terminal, motion would turn every pointer
@@ -67,7 +71,9 @@ still. From 84×24 the eye sits between the destinations; smaller, they are
 a list under a small eye; smaller still, the list alone (from 30×8). The
 sigil needs about 18×5 cells to read: with less, the pupil is a red disc.
 The eye is a pure drawing (`src/ui/eye.rs`), and its reds (`GEASS`,
-`GEASS_GLOW`) are its own, like the cat's orange.
+`GEASS_GLOW`) are its own, like the cat's orange. The figures are the watts,
+the GPU's temperature and the CPU's load; System's and Disk's stay dimmed
+until their screens exist.
 
 ## Energy totals and money (COP)
 
@@ -127,6 +133,36 @@ evenly, so on the day view a flag's minute is an estimate (`~20:40`). The dots
 under the line are that hour's use. Time without records is a faint area in
 another colour: the total did not grow because nothing was measured.
 
+## Sensors
+
+The CPU and the GPU, side by side from 92 columns, one at a time from 60×21
+(with the tab bar). Every value's curve is ten minutes, kept in memory only
+and read even while the window is hidden. A gap (a suspension) is blank, and
+a value that cannot be read is `—`, never 0. When the hardware stops
+answering, the box says since when and the watts go on, because another
+thread reads them; the watts come from the sampler's CSV, never from here.
+
+Temperatures turn to a warning at 80 °C and critical at 90 °C, 10 °C more for
+the hottest spot and the memory. With several AMD GPUs it shows the one with
+the most memory; NVIDIA and Intel cards are not read yet.
+
+| value | read from |
+|---|---|
+| CPU load | `/proc/stat` |
+| CPU temperature | hwmon `k10temp`, `zenpower` or `coretemp` |
+| CPU clock (its fastest thread) and threads' clocks | `cpufreq` in `/sys/devices/system/cpu` |
+| RAM and swap | `/proc/meminfo` (used = total minus available) |
+| GPU | the `amdgpu` files in `/sys/class/drm` and their hwmon |
+| GPU name | `/usr/share/libdrm/amdgpu.ids` |
+
+The memory clock is the one LACT shows: for GDDR6, twice the kernel's figure.
+Beside the VRAM is its bandwidth, `~148 de 322 GB/s`: how busy the card says
+its memory is, times what that memory can move at its present clock. It is an
+estimate, the card does not count the bytes.
+
+Every 2 s; the threads and the GPU's secondary values only while Sensors
+shows. `aegis --sensors` prints each value and the file it came from.
+
 ## Colours
 
 The UI names roles (`src/theme`), never colours; `tests/no_color_literals.rs`
@@ -152,8 +188,11 @@ seen again. Where aegis cannot know (`Seen::Unknown`), it draws new data.
   or hide the window; its menu has the mini mode and "Salir", which ends it.
 - Closing the window (or `q`) only hides it: it comes back as it was, on
   the screen it was showing. It is at least 60×21 cells.
-- The first of the title bar's buttons is the mini mode: the watts and the
-  wave, always on top. Drag it anywhere; double-click to go back.
+- The first of the title bar's buttons is the mini mode: a small window,
+  always on top. With the pointer on it, the wheel goes from one view to the
+  next: Energy (the watts and the wave) and Sensors (load, clock, temperature
+  and memory). It opens on the screen you were on, or on Energy from Home.
+  Drag it anywhere; double-click to go back.
 - Drag the title bar to move it, any side or corner to resize it. It remembers
   its size and place.
 - The CPU paints it, only where it changes: aegis must not raise the power it
@@ -220,8 +259,11 @@ neither administrator rights nor extra drivers (`src/sensors/`):
 - The profile is Windows' power mode, or the power plan when the mode is
   neutral.
 
-`aegis --sensors` prints what it found and how it reads it. If yours is not in
-the last column, or something is missing, open an issue with that output.
+`aegis --sensors` prints what it found and how it reads it. It also asks
+Windows for what the other screens will read (loads, clocks, temperatures,
+memory, counts of processes). If yours is not in the last column, or
+something is missing, open an issue with that output. Tabs 2 to 4 are dimmed
+there.
 
 ### The window on Windows
 
@@ -300,16 +342,17 @@ reading?". RAPL already includes aegis's own draw; the only question is how
 much it adds, and comparing CSV watts with aegis open vs closed cannot see it
 under this desktop's background drift. So it measures the cause: aegis's own
 CPU time in each view, drawing into a pty, 30 s per view, as % of one core.
-Each screen is reached with its key first. Measured 2026-12-09:
+Each screen is reached with its key first. Measured 2026-12-11:
 
 | view | 100×30 | 281×64 | limit |
 |---|---|---|---|
-| Home, eye still | 0.00 | 0.03 | 1 |
-| panel | 0.27 | 0.80 | 1 |
-| panel, out of sight | 0.03 | 0.00 | 0.1 |
-| calendar, day | 0.17 | 0.60 | 1 |
-| calendar, month | 0.03 | 0.60 | 1 |
-| chart | 0.03 | 0.07 | 1 |
+| Home, eye still | 0.03 | 0.07 | 1 |
+| panel | 0.37 | 0.87 | 1 |
+| panel, out of sight | 0.03 | 0.07 | 0.1 |
+| calendar, day | 0.27 | 0.67 | 1 |
+| calendar, month | 0.03 | 0.70 | 1 |
+| chart | 0.07 | 0.17 | 1 |
+| Sensors | 0.07 | 0.17 | 1 |
 
 PASS (RSS 6–8 MB). The calendar's cost is the cat; at 100×30 the month view
 has no room for it. `Pacer` (`src/app.rs`) measures each frame of the
@@ -322,7 +365,11 @@ while it moves.
 
 `bash tools/selfcost.sh --app hidden` (or `shown`) measures the `aegis-app`
 already running, for as long as `SECS`, without touching it. Hidden, it
-spent 0.02 % of a core (limit 0.1).
+spent 0.03 % of a core (limit 0.1). That count misses the shortest wake-ups:
+by the scheduler's own clock (`/proc/<pid>/task/*/schedstat`) it is 0.08 %,
+of which 0.06 % is reading the hardware every 2 s, mostly waiting for the
+GPU to answer. That is why the GPU is asked for half of its values only
+while Sensors shows.
 
 ## Rules that bind every contributor
 

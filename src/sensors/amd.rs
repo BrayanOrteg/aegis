@@ -12,7 +12,9 @@ type Destroy = unsafe extern "C" fn(Ctx) -> c_int;
 type Count = unsafe extern "C" fn(Ctx, *mut c_int) -> c_int;
 type Infos = unsafe extern "C" fn(Ctx, *mut AdapterInfo, c_int) -> c_int;
 type PmLogGet = unsafe extern "C" fn(Ctx, c_int, *mut PmLog) -> c_int;
+type VramUsage = unsafe extern "C" fn(Ctx, c_int, *mut c_int) -> c_int;
 type Od6Power = unsafe extern "C" fn(Ctx, c_int, c_int, *mut c_int) -> c_int;
+type MemoryInfo = unsafe extern "C" fn(Ctx, c_int, *mut Memory) -> c_int;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -34,6 +36,18 @@ struct AdapterInfo {
     os_display: c_int,
 }
 
+/// `ADLMemoryInfo2`.
+#[repr(C)]
+struct Memory {
+    size: i64,
+    kind: [c_char; 256],
+    /// At its top clock, in MB/s.
+    bandwidth: i64,
+    hyper: i64,
+    invisible: i64,
+    visible: i64,
+}
+
 /// `ADLPMLogDataOutput`: per sensor, `[supported, value]`.
 #[repr(C)]
 struct PmLog {
@@ -50,9 +64,20 @@ pub struct Amd {
     destroy: Destroy,
     pmlog: Option<PmLogGet>,
     od6: Option<Od6Power>,
+    vram: Option<VramUsage>,
+    memory: Option<MemoryInfo>,
     /// ADL's index of each discrete GPU.
     gpus: Vec<c_int>,
     _dll: Dll, // unloaded after `drop` used it
+}
+
+pub struct Card {
+    /// `(number, value)` of every sensor it has.
+    pub sensors: Vec<(usize, i32)>,
+    /// Memory in use.
+    pub vram_mb: Option<i32>,
+    /// Its kind (`GDDR6`) and what it moves at its top clock, in MB/s.
+    pub memory: Option<(String, i64)>,
 }
 
 /// ADL asks for memory only for the lists it allocates itself, and none of the
@@ -77,6 +102,8 @@ impl Amd {
                 destroy: dll.get(c"ADL2_Main_Control_Destroy")?,
                 pmlog: dll.get(c"ADL2_New_QueryPMLogData_Get"),
                 od6: dll.get(c"ADL2_Overdrive6_CurrentPower_Get"),
+                vram: dll.get(c"ADL2_Adapter_DedicatedVRAMUsage_Get"),
+                memory: dll.get(c"ADL2_Adapter_MemoryInfo2_Get"),
                 gpus: Vec::new(),
                 _dll: dll,
             };
@@ -118,14 +145,50 @@ impl Amd {
         })
     }
 
-    fn sensor_watts(&self, gpu: c_int) -> Option<f64> {
+    /// Everything each card says, for `aegis --sensors`.
+    pub fn everything(&self) -> Vec<Card> {
+        self.gpus
+            .iter()
+            .map(|&gpu| {
+                let sensors = self.log(gpu).map_or_else(Vec::new, |log| {
+                    let all = log.sensors.iter().enumerate();
+                    all.filter(|(_, s)| s[0] != 0)
+                        .map(|(i, s)| (i, s[1]))
+                        .collect()
+                });
+                Card {
+                    sensors,
+                    vram_mb: self.vram_mb(gpu),
+                    memory: self.memory(gpu),
+                }
+            })
+            .collect()
+    }
+
+    fn memory(&self, gpu: c_int) -> Option<(String, i64)> {
+        let mut m: Memory = unsafe { std::mem::zeroed() };
+        if unsafe { self.memory?(self.ctx, gpu, &mut m) } != 0 {
+            return None;
+        }
+        let kind = unsafe { CStr::from_ptr(m.kind.as_ptr()) };
+        Some((kind.to_string_lossy().into_owned(), m.bandwidth))
+    }
+
+    fn vram_mb(&self, gpu: c_int) -> Option<i32> {
+        let mut mb = 0;
+        (unsafe { self.vram?(self.ctx, gpu, &mut mb) } == 0).then_some(mb)
+    }
+
+    fn log(&self, gpu: c_int) -> Option<PmLog> {
         let mut log = PmLog {
             size: size_of::<PmLog>() as c_int,
             sensors: [[0; 2]; 256],
         };
-        if unsafe { self.pmlog?(self.ctx, gpu, &mut log) } != 0 {
-            return None;
-        }
+        (unsafe { self.pmlog?(self.ctx, gpu, &mut log) } == 0).then_some(log)
+    }
+
+    fn sensor_watts(&self, gpu: c_int) -> Option<f64> {
+        let log = self.log(gpu)?;
         POWER_SENSORS
             .iter()
             .map(|&i| log.sensors[i])

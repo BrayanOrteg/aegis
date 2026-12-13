@@ -57,10 +57,20 @@ impl Tab {
         }
     }
 
-    /// Whether this build has the screen yet; the others are drawn dimmed
-    /// and do not answer.
+    /// Whether this build has the screen yet, and this system what it reads;
+    /// the others are drawn dimmed and do not answer.
     pub fn available(self) -> bool {
-        matches!(self, Tab::Home | Tab::Energy)
+        match self {
+            Tab::Home | Tab::Energy => true,
+            Tab::Sensors => cfg!(target_os = "linux"),
+            Tab::System | Tab::Disk => false,
+        }
+    }
+
+    /// Whether it has a view for the mini mode. Home has none: there the
+    /// wheel already goes from one to another.
+    pub fn mini(self) -> bool {
+        matches!(self, Tab::Energy | Tab::Sensors)
     }
 
     pub fn from_key(code: KeyCode) -> Option<Tab> {
@@ -129,6 +139,33 @@ impl Nav {
         }
         self.tab = tab;
         true
+    }
+
+    /// What the mini mode shows: the current tab, or Energy when that one has
+    /// no view for it.
+    pub fn mini(&self) -> Tab {
+        if self.tab.mini() {
+            self.tab
+        } else {
+            Tab::Energy
+        }
+    }
+
+    /// The mini mode's next view, or the one before; it stops at the ends, so
+    /// a quick turn of the wheel never lands where it began. False when there
+    /// is none.
+    pub fn turn(&mut self, down: bool) -> bool {
+        let views: Vec<Tab> = Tab::ALL
+            .into_iter()
+            .filter(|t| t.mini() && t.available())
+            .collect();
+        let at = views.iter().position(|&t| t == self.mini()).unwrap_or(0);
+        let to = if down {
+            Some(at + 1)
+        } else {
+            at.checked_sub(1)
+        };
+        to.and_then(|i| views.get(i)).is_some_and(|&t| self.go(t))
     }
 
     /// Energy's `s`: back down to it if it is already on the path (no loops

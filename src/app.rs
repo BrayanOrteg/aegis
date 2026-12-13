@@ -7,10 +7,12 @@ use crate::data::bucket::Bucket;
 use crate::data::clock::{Clock, SystemClock, local_tz};
 use crate::data::csv::{self, Sample};
 use crate::data::store::{LoadError, Store};
+use crate::hw::{self, Hardware, Request, Want};
 use crate::modules::energy::calendar::{self, Calendar, Go, Span};
 use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
-use crate::modules::home::{self, Home};
+use crate::modules::home::{self, Facts, Home};
+use crate::modules::sensors::{self, Sensors};
 use crate::screen::{Clicks, Nav, Range, Screen, Tab};
 use crate::tariff::{Price, Tariff};
 use crate::theme::{Theme, dms};
@@ -132,6 +134,8 @@ pub enum ModuleEvent {
     LoadFailed(String),
     /// `hourly.tsv` is corrupt: the TUI never repairs it, the fold does.
     HistoryUnavailable,
+    /// One reading of the hardware, every `hw::EVERY` seconds.
+    Hardware(Box<hw::Sample>),
 }
 
 /// What the event loop runs in: a terminal, or a window (`win`, `wayland`).
@@ -140,7 +144,7 @@ pub trait Host {
     fn poll(&mut self, timeout: Duration) -> io::Result<Option<Event>>;
     /// Whether it is on a screen, focus or not.
     fn seen(&self) -> Seen;
-    /// Showing only the mini panel.
+    /// In the mini mode: a small window, always on top, with one view.
     fn mini(&self) -> bool {
         false
     }
@@ -200,11 +204,12 @@ pub fn run_in<B: Backend<Error = io::Error>>(
     let (tx, rx) = channel::<ModuleEvent>();
     let (kick_tx, kick_rx) = channel::<()>();
     let store = Store { dir: data_dir };
+    let ask = hw::spawn(tx.clone());
     std::thread::spawn(move || worker(csv_path, store, tx, kick_rx));
 
     let mut theme = Theme::load(dms::default_path());
     theme.start_fixed();
-    let mut app = App::new(theme, tariff, bands, local_tz(), kick_tx);
+    let mut app = App::new(theme, tariff, bands, local_tz(), kick_tx, ask);
     event_loop(terminal, host, &mut app, rx)
 }
 
@@ -251,6 +256,8 @@ pub struct App {
     pub calendar: Calendar,
     pub chart: Chart,
     pub home: Home,
+    pub sensors: Sensors,
+    pub hw: Hardware,
     pub theme: Theme,
     pub tariff: Tariff,
     /// Which contract rate the money on screen answers for (`p`).
@@ -261,17 +268,30 @@ pub struct App {
     pub focused: bool,
     /// Out of sight and without focus: new data waits for it to be seen.
     hidden: bool,
+    /// Only a mini view is on screen.
+    mini: bool,
     clicks: Clicks,
     /// Where the last frame drew the tab bar.
     pub tabs: crate::ui::tabs::Hits,
     /// Tells the worker to read now (`r`).
     kick: Sender<()>,
+    /// Tells the hardware thread what to read.
+    ask: Sender<Request>,
+    /// What it was last told.
+    want: Want,
     /// The animation clock's origin.
     clock: Instant,
 }
 
 impl App {
-    pub fn new(theme: Theme, tariff: Tariff, bands: Bands, tz: Tz, kick: Sender<()>) -> App {
+    pub fn new(
+        theme: Theme,
+        tariff: Tariff,
+        bands: Bands,
+        tz: Tz,
+        kick: Sender<()>,
+        ask: Sender<Request>,
+    ) -> App {
         let mut live = Live::default();
         live.tz = tz;
         live.bands = bands;
@@ -281,6 +301,8 @@ impl App {
             calendar: Calendar::default(),
             chart: Chart::default(),
             home: Home::default(),
+            sensors: Sensors::default(),
+            hw: Hardware::default(),
             theme,
             tariff,
             price: Price::default(),
@@ -288,9 +310,12 @@ impl App {
             dirty: true,
             focused: true,
             hidden: false,
+            mini: false,
             clicks: Clicks::default(),
             tabs: Vec::new(),
             kick,
+            ask,
+            want: Want::default(),
             clock: Instant::now(),
         }
     }
@@ -314,6 +339,12 @@ impl App {
             Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
                 self.on_click(m.column, m.row);
             }
+            // The mini mode has no keys: the wheel is all it answers to.
+            Event::Mouse(m) if self.mini => match m.kind {
+                MouseEventKind::ScrollDown => self.dirty |= self.nav.turn(true),
+                MouseEventKind::ScrollUp => self.dirty |= self.nav.turn(false),
+                _ => {}
+            },
             Event::Mouse(m) if self.nav.tab() == Tab::Home => {
                 let t = self.t();
                 match m.kind {
@@ -351,6 +382,7 @@ impl App {
                 let go = self.home.on_key(k.code, self.t());
                 self.home_go(go)
             }
+            Tab::Sensors if self.sensors.on_key(k.code) => Action::Redraw,
             _ => Action::Ignored,
         };
         let go_on = match action {
@@ -457,6 +489,7 @@ impl App {
             }
             KeyCode::Char('r') => {
                 let _ = self.kick.send(()); // the worker reads now
+                let _ = self.ask.send(Request::Refresh);
             }
             KeyCode::Char('q') => return !host.quit(),
             _ => {}
@@ -492,6 +525,10 @@ impl App {
             Tab::Home => {
                 let go = self.home.on_click(col, row, self.t());
                 self.home_go(go);
+                return;
+            }
+            Tab::Sensors => {
+                self.dirty |= self.sensors.on_click(col, row);
                 return;
             }
             Tab::Energy => {}
@@ -538,10 +575,60 @@ impl App {
         self.hidden = hidden;
     }
 
-    /// One frame of the current screen. `mini`: only the mini panel.
+    /// Tells the hardware thread what the screen needs, when that changes.
+    /// Call it after `seen`.
+    pub fn ask(&mut self, mini: bool) {
+        self.mini = mini;
+        let want = Want {
+            detail: self.on_screen() == Tab::Sensors && !self.hidden,
+        };
+        if want != self.want {
+            self.want = want;
+            let _ = self.ask.send(Request::Want(want));
+        }
+    }
+
+    /// The tab on screen; in the mini mode, the one whose view it shows.
+    fn on_screen(&self) -> Tab {
+        if self.mini {
+            self.nav.mini()
+        } else {
+            self.nav.tab()
+        }
+    }
+
+    /// The screen is missing something it just asked for.
+    fn expecting(&self) -> bool {
+        self.want.detail && self.hw.last.as_ref().is_some_and(|s| s.cores.is_empty())
+    }
+
+    /// Whether the passing of time alone changed the screen: the panel counts
+    /// a sample's seconds, and a reading that stops coming grows old. The
+    /// mini panel counts nothing.
+    fn aged(&self, now: i64) -> bool {
+        match self.on_screen() {
+            Tab::Energy => !self.mini && self.nav.current() == Screen::Live,
+            Tab::Home => self.home.outdated(&self.facts(now)),
+            Tab::Sensors => self.hw.stale(now).is_some(),
+            _ => false,
+        }
+    }
+
+    /// What Home shows of each destination.
+    fn facts(&self, now: i64) -> Facts {
+        let hw = self.hw.fresh(now);
+        Facts {
+            now: self.live.now(now),
+            cpu: hw.and_then(|s| s.cpu.load),
+            gpu: hw.and_then(|s| s.gpu.edge),
+        }
+    }
+
+    /// One frame of the current screen. `mini`: only its mini view.
     pub fn draw(&mut self, f: &mut Frame, now: DateTime<Utc>, mini: bool) {
         let screen = self.nav.current();
         let home = self.nav.tab() == Tab::Home;
+        let sensors = self.nav.tab() == Tab::Sensors;
         let area = f.area();
         // Every screen but Home and the mini panel has the tab bar, one row
         // more than the screen itself needs.
@@ -551,6 +638,7 @@ impl App {
         let min = match screen {
             _ if mini => (0, 0),
             _ if home => (home::MIN_W, home::MIN_H),
+            _ if sensors => (sensors::MIN_W, sensors::MIN_H + bar),
             Screen::Live => (live::MIN_W, live::MIN_H + bar),
             Screen::Calendar => (calendar::MIN_W, calendar::MIN_H + bar),
             Screen::Chart => (chart::MIN_W, chart::MIN_H + bar),
@@ -575,11 +663,15 @@ impl App {
             ..area
         };
         match screen {
+            _ if mini && self.nav.mini() == Tab::Sensors => {
+                self.sensors.render_mini(f, area, &ctx, &self.hw);
+            }
             _ if mini => self.live.render_mini(f, area, &ctx),
             _ if home => {
-                let fresh = self.live.now(now.timestamp());
-                self.home.render(f, area, &ctx, fresh);
+                let facts = self.facts(now.timestamp());
+                self.home.render(f, area, &ctx, &facts);
             }
+            _ if sensors => self.sensors.render(f, inner, &ctx, &self.hw, &self.live),
             Screen::Live => self.live.render(f, inner, &ctx),
             Screen::Calendar => self.calendar.render(f, inner, &ctx),
             Screen::Chart => self.chart.render(f, inner, &ctx),
@@ -592,6 +684,17 @@ impl App {
 
     /// Hand a worker event to the screens that use it.
     pub fn feed(&mut self, ev: ModuleEvent) {
+        if let ModuleEvent::Hardware(s) = ev {
+            let now = s.t;
+            self.hw.apply(*s);
+            let shown = match self.on_screen() {
+                Tab::Sensors => true,
+                Tab::Home => self.home.outdated(&self.facts(now)),
+                _ => false,
+            };
+            self.dirty |= shown && !self.hidden;
+            return;
+        }
         let screen = self.nav.current();
         let energy = self.nav.tab() == Tab::Energy;
         let mut changed = false;
@@ -638,7 +741,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
     let mut stash: Option<Event> = None;
 
     // Time until whatever moves on the screen needs its next frame, if
-    // anything does. The mini panel stays up during games, so it only draws
+    // anything does. The mini mode stays up during games, so it only draws
     // new data.
     macro_rules! wait {
         ($shown:expr) => {{
@@ -664,7 +767,8 @@ fn event_loop<B: Backend<Error = io::Error>>(
         let timeout = match wait!(shown) {
             _ if app.dirty => Duration::ZERO, // a draw is due: the first one, or after Esc
             Some(w) => w,
-            None => Duration::from_secs(1), // only to drain the worker
+            None if app.expecting() => Duration::from_millis(100),
+            None => Duration::from_secs(1), // only to drain the workers
         };
         let polled = match stash.take() {
             Some(e) => Some(e),
@@ -694,6 +798,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
         let seen = host.seen();
         let shown = app.focused || seen == Seen::Visible;
         app.seen(seen);
+        app.ask(host.mini());
         let want = tab == Tab::Home && !host.mini();
         if want != motion {
             motion = want;
@@ -726,7 +831,8 @@ fn event_loop<B: Backend<Error = io::Error>>(
         }
         let now = SystemClock.now();
         let panel = tab == Tab::Energy && screen == Screen::Live;
-        if shown && !host.mini() && panel && now.timestamp() != drawn_second {
+        let second = now.timestamp();
+        if shown && second != drawn_second && app.aged(second) {
             app.dirty = true;
         }
         if !app.dirty {

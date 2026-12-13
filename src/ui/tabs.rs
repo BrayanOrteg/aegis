@@ -101,7 +101,8 @@ mod tests {
         assert!(text.contains(" 0 Inicio "), "{text}");
         assert!(text.contains(" 4 Disco "), "{text}");
         let tabs: Vec<Tab> = hits.iter().map(|h| h.1).collect();
-        assert_eq!(tabs, [Tab::Home, Tab::Energy], "the others do not answer");
+        let on: Vec<Tab> = Tab::ALL.into_iter().filter(|t| t.available()).collect();
+        assert_eq!(tabs, on, "the others do not answer");
     }
 
     #[test]

@@ -90,12 +90,18 @@ impl Live {
                 self.buckets.clear();
                 true
             }
+            ModuleEvent::Hardware(_) => false, // not Energy's
         }
     }
 
     /// Advances the wave's ripple to `t` seconds (the app's animation clock).
     pub fn animate(&mut self, t: f64) {
         self.t = t;
+    }
+
+    /// The last 20 minutes of power, oldest first.
+    pub fn samples(&self) -> &[Sample] {
+        &self.samples
     }
 
     pub fn latest(&self) -> Option<&Sample> {

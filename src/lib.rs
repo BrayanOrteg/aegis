@@ -1,5 +1,6 @@
 pub mod app;
 pub mod data;
+pub mod hw;
 pub mod meter;
 pub mod modules;
 pub mod niri;

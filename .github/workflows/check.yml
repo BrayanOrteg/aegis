@@ -27,3 +27,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo test --locked
+      # What this Windows answers, for the log: its sensors are a VM's.
+      - run: cargo run --locked -- --sensors

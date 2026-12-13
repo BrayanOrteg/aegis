@@ -393,7 +393,7 @@ struct App {
     /// The cell the pointer was last reported on, so a move inside a cell
     /// sends nothing.
     pointer_cell: Option<(u16, u16)>,
-    /// Pixels of smooth scrolling (a touchpad) not yet a step.
+    /// What was scrolled and is not yet a step, in steps.
     scrolled: f64,
     /// The mini window's screen: x, y, width, height.
     screen: [i32; 4],
@@ -862,21 +862,16 @@ impl App {
         }
     }
 
-    /// One wheel step is one event; a touchpad's smooth scroll makes a step
-    /// every `STEP_PX` pixels.
+    /// One wheel step is one event.
     fn wheel(&mut self, at: (f64, f64), v: AxisScroll) {
-        const STEP_PX: f64 = 24.0;
-        let steps = if v.value120 != 0 {
-            v.value120 / 120
-        } else if v.discrete != 0 {
-            v.discrete
+        let steps = wheel_steps(&mut self.scrolled, v);
+        // the whole mini window turns, its margin too
+        let cell = if self.is_mini() {
+            Some((0, 0))
         } else {
-            self.scrolled += v.absolute;
-            let n = (self.scrolled / STEP_PX).trunc();
-            self.scrolled -= n * STEP_PX;
-            n as i32
+            self.cell_at(at)
         };
-        let Some((column, row)) = self.cell_at(at) else {
+        let Some((column, row)) = cell else {
             return;
         };
         let kind = if steps > 0 {
@@ -977,6 +972,27 @@ fn inset(y: i32, h: i32) -> i32 {
     }
     let (r, dy) = (f64::from(ROUND), f64::from(ROUND - from_end) - 0.5);
     (r - (r * r - dy * dy).sqrt()).round() as i32
+}
+
+/// Whole steps in a scroll; the rest waits in `left`. A wheel of high
+/// resolution tells a step in parts (a Logitech's, 15 of 120 at a time), and
+/// a touchpad in pixels.
+fn wheel_steps(left: &mut f64, v: AxisScroll) -> i32 {
+    const STEP_PX: f64 = 24.0;
+    let moved = if v.value120 != 0 {
+        f64::from(v.value120) / 120.0
+    } else if v.discrete != 0 {
+        f64::from(v.discrete)
+    } else {
+        v.absolute / STEP_PX
+    };
+    if moved * *left < 0.0 {
+        *left = 0.0; // it turned back
+    }
+    *left += moved;
+    let steps = left.trunc();
+    *left -= steps;
+    steps as i32
 }
 
 /// The mini window's corners and its thin neon edge: no compositor draws them
@@ -1356,6 +1372,27 @@ mod tests {
         assert_eq!(at(400.0, 599.0), Some(ResizeEdge::Bottom));
         assert_eq!(at(10.0, 1.0), Some(ResizeEdge::TopLeft));
         assert_eq!(at(799.0, 590.0), Some(ResizeEdge::BottomRight));
+    }
+
+    #[test]
+    fn a_wheel_step_may_come_in_parts() {
+        let mut left = 0.0;
+        let mut turn = |value120, absolute| {
+            let v = AxisScroll {
+                value120,
+                absolute,
+                ..AxisScroll::default()
+            };
+            wheel_steps(&mut left, v)
+        };
+        assert_eq!(turn(120, 15.0), 1, "a plain wheel");
+        assert_eq!(turn(-240, -30.0), -2);
+        let parts: Vec<i32> = (0..16).map(|_| turn(15, 1.9)).collect();
+        assert_eq!(parts.iter().sum::<i32>(), 2, "{parts:?}");
+        assert_eq!(parts[7], 1, "as soon as the step is whole");
+        assert_eq!((turn(105, 13.0), turn(-15, -1.9)), (0, 0));
+        assert_eq!(turn(-105, -13.0), -1, "back, from where it turned");
+        assert_eq!((turn(0, 20.0), turn(0, 20.0)), (0, 1), "a touchpad");
     }
 
     #[test]

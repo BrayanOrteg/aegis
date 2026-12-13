@@ -5,6 +5,38 @@
 //!
 //! It prints no names of people, programs or folders: processes are only
 //! counted.
+//!
+//! # What a real PC answered
+//!
+//! Ryzen 7 5700X, RX 9060 XT (GDDR6, 16 GB), TUF B550 board, Windows 11,
+//! without administrator rights. The GPU was read idle and under a WebGL
+//! load; every ADL figure below moved as expected with the load.
+//!
+//! | screen value | source | answered |
+//! |---|---|---|
+//! | CPU load, per thread | `% Processor Utility` (Task Manager's; may pass 100: clamp) | yes |
+//! | CPU clock, per thread | `Processor Frequency` × `% Processor Performance` / 100 | yes, up to ~4740 MHz |
+//! | CPU temperature | `Thermal Zone Information` | **no**: a desktop board has no ACPI thermal zone (`PDH_NO_DATA`); a Ryzen's own sensor needs a kernel driver and administrator rights. Draw `—` |
+//! | RAM, swap | `GlobalMemoryStatusEx`, `Paging File % Usage` | yes |
+//! | disk traffic | `PhysicalDisk(*)` bytes/sec, `_Total` | yes |
+//! | space | `data::space::system_volume` | yes |
+//! | GPU name | DXCore `DriverDescription` | yes |
+//! | GPU load | ADL sensor 19 | yes, 0–73 % in the test |
+//! | GPU core clock | ADL sensor 1 | yes. **0 MHz and ~40 mV are real**: the chip sleeps between frames when idle. Awake idle 30–200 MHz, load ~2600–2800 |
+//! | memory clock | ADL sensor 2 | yes, already as sold: 908 idle, 1739, 2502 top. **Do not double it** as Linux does for GDDR6 (2502 here ≈ Linux's 1258 × 2) |
+//! | memory load | ADL sensor 20 | yes |
+//! | memory peak | `ADL2_Adapter_MemoryInfo2_Get`: kind and MB/s at the top clock | `GDDR6`, 322304 MB/s. At the present clock: × sensor 2 / 2518 (322304 MB/s ÷ 128 bits) |
+//! | VRAM used / total | ADL `DedicatedVRAMUsage` (MB); DXCore `DedicatedAdapterMemory` | 1714 MB of 17043521536 B; `GPU Adapter Memory` counter agrees |
+//! | edge, hot spot, memory °C | ADL sensors 8, 27, 9 | yes |
+//! | fan | ADL sensor 14 (rpm), 15 (%) | yes; 0 below ~60 °C (the card stops its fans) |
+//! | voltage | ADL sensor 21 (mV) | yes, 450–910 awake |
+//! | power limit | ADL `OverdriveN_PowerLimit`, `Overdrive6_PowerControl`, `Overdrive8_Current_SettingX2` | **no**: not supported (-8) on RDNA 4. ADLX might; not tried. Draw `—` |
+//! | board power | ADL sensor 73 (W) | yes; the sampler already reads it |
+//!
+//! Sensors 40 and 41 are the PCIe link (here 3 and 16: probably gen 4, x16;
+//! Windows itself reports 5 and 16, perhaps the card's internal bridge). 38,
+//! 39 and 46–49 are SmartShift, always 0 on a desktop. 58 is not named in the
+//! headers.
 
 use crate::sensors::amd::Amd;
 use crate::sensors::detect::{self, Gpu, Vendor};
@@ -33,6 +65,8 @@ use windows_sys::Win32::System::Threading::{
 
 /// Rates are counted between two readings this far apart.
 const APART: Duration = Duration::from_secs(2);
+/// The counter exists, but nothing here has it: a desktop's thermal zones.
+const PDH_NO_DATA: u32 = 0x8000_07d5;
 /// Instances of one counter printed before the rest are only counted.
 const SHOWN: usize = 20;
 
@@ -73,6 +107,7 @@ pub fn report() -> String {
 
     for ((name, _), answer) in COUNTERS.iter().zip(counters(&COUNTERS.map(|c| c.1))) {
         let text = match answer {
+            Err(PDH_NO_DATA) => "none on this PC".into(),
             Err(code) => format!("no answer ({code:#010x})"),
             Ok(v) if *name == GPU_ENGINES => engines(&v),
             Ok(v) if *name == GPU_MEMORY => per_process(&v),
@@ -222,8 +257,9 @@ fn ram() -> Option<String> {
 /// Names of ADL's sensors (`ADL_PMLOG_*`), by number: those the screens use.
 fn adl_name(i: usize) -> &'static str {
     match i {
-        1 => "core clock, MHz",
-        2 => "memory clock, MHz",
+        1 => "core clock, MHz (0: asleep)",
+        2 => "memory clock, MHz, as sold",
+        3 => "SoC clock, MHz",
         8 => "edge, °C",
         9 => "memory, °C",
         14 => "fan, rpm",
@@ -231,8 +267,14 @@ fn adl_name(i: usize) -> &'static str {
         19 => "load, %",
         20 => "memory load, %",
         21 => "voltage, mV",
+        22 => "memory voltage, mV",
         23 => "chip power, W",
         27 => "hot spot, °C",
+        30 => "graphics power, W",
+        38 | 39 | 46..=49 => "SmartShift",
+        40 => "PCIe speed, code",
+        41 => "PCIe lanes",
+        44 => "fabric clock, MHz",
         73 => "board power, W",
         _ => "",
     }
@@ -253,6 +295,13 @@ fn adl(found: &[Gpu]) -> Vec<(String, String)> {
             .vram_mb
             .map_or("no answer".into(), |mb| format!("{mb} MB"));
         out.push(("ADL VRAM used".into(), vram));
+        let memory = card
+            .memory
+            .as_ref()
+            .map_or("no answer".into(), |(kind, mb_s)| {
+                format!("{kind}, {mb_s} MB/s at its top clock")
+            });
+        out.push(("ADL memory".into(), memory));
         for (i, value) in card.sensors {
             out.push((
                 format!("ADL sensor {i}"),

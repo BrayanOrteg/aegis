@@ -13,7 +13,7 @@ the keys `0` to `4`, move between them:
 | `0` | Inicio (Home) | the eye and the four destinations |
 | `1` | Energía | what the PC draws, and what it has used |
 | `2` | Sistema | not yet: dimmed |
-| `3` | Sensores | the CPU and the GPU, with their last ten minutes (Linux) |
+| `3` | Sensores | the CPU and the GPU, with their last ten minutes |
 | `4` | Disco | not yet: dimmed |
 
 Energy has three levels, each one deeper than the last:
@@ -146,22 +146,25 @@ Temperatures turn to a warning at 80 °C and critical at 90 °C, 10 °C more for
 the hottest spot and the memory. With several AMD GPUs it shows the one with
 the most memory; NVIDIA and Intel cards are not read yet.
 
-| value | read from |
-|---|---|
-| CPU load | `/proc/stat` |
-| CPU temperature | hwmon `k10temp`, `zenpower` or `coretemp` |
-| CPU clock (its fastest thread) and threads' clocks | `cpufreq` in `/sys/devices/system/cpu` |
-| RAM and swap | `/proc/meminfo` (used = total minus available) |
-| GPU | the `amdgpu` files in `/sys/class/drm` and their hwmon |
-| GPU name | `/usr/share/libdrm/amdgpu.ids` |
+| value | on Linux | on Windows |
+|---|---|---|
+| CPU load | `/proc/stat` | the `% Processor Utility` counter: Task Manager's, at most 100 % |
+| CPU temperature | hwmon `k10temp`, `zenpower` or `coretemp` | `—`: it needs a kernel driver |
+| CPU clock (its fastest thread) and threads' clocks | `cpufreq` in `/sys/devices/system/cpu` | the `% Processor Performance` counter × the nominal clock |
+| RAM and swap | `/proc/meminfo` (used = total minus available) | `GlobalMemoryStatusEx`, the `Paging File` counter |
+| GPU | the `amdgpu` files in `/sys/class/drm` and their hwmon | ADL, from AMD's driver; its power limit is `—` |
+| GPU name | `/usr/share/libdrm/amdgpu.ids` | DXCore |
 
-The memory clock is the one LACT shows: for GDDR6, twice the kernel's figure.
+The memory clock is the one LACT and AMD's own program show: for GDDR6,
+twice the Linux kernel's figure.
 Beside the VRAM is its bandwidth, `~148 de 322 GB/s`: how busy the card says
 its memory is, times what that memory can move at its present clock. It is an
 estimate, the card does not count the bytes.
 
 Every 2 s; the threads and the GPU's secondary values only while Sensors
-shows. `aegis --sensors` prints each value and the file it came from.
+shows. On Windows the GPU is read every 4 s while it does not, because its
+driver's answer costs more than all the rest: Home's temperature may be that
+old. `aegis --sensors` prints each value and where it came from.
 
 ## Colours
 
@@ -262,8 +265,7 @@ neither administrator rights nor extra drivers (`src/sensors/`):
 `aegis --sensors` prints what it found and how it reads it. It also asks
 Windows for what the other screens will read (loads, clocks, temperatures,
 memory, counts of processes). If yours is not in the last column, or
-something is missing, open an issue with that output. Tabs 2 to 4 are dimmed
-there.
+something is missing, open an issue with that output.
 
 ### The window on Windows
 
@@ -370,6 +372,12 @@ by the scheduler's own clock (`/proc/<pid>/task/*/schedstat`) it is 0.08 %,
 of which 0.06 % is reading the hardware every 2 s, mostly waiting for the
 GPU to answer. That is why the GPU is asked for half of its values only
 while Sensors shows.
+
+The script is for Linux. On Windows, by the process's CPU time with the
+window hidden (2026-12-13, Ryzen 7 5700X, RX 9060 XT): 0.10 % of a core over
+9.5 minutes, and 0.16 % over 5 with the PC busier; counting cycles, 0.11 %
+both times. Without the hardware it was about 0.05 %. A reading of the GPU
+is 0.7–1.7 ms there, hence its 4 s out of sight.
 
 ## Rules that bind every contributor
 

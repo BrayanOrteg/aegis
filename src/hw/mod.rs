@@ -139,7 +139,7 @@ pub enum Request {
 /// each reading as `ModuleEvent::Hardware`. It is apart from the one that
 /// reads the files so that a GPU that does not answer cannot stop the watts.
 /// It ends when the app does.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn spawn(tx: Sender<ModuleEvent>) -> Sender<Request> {
     let (ask, asked) = channel();
     std::thread::spawn(move || run(tx, &asked));
@@ -147,19 +147,22 @@ pub fn spawn(tx: Sender<ModuleEvent>) -> Sender<Request> {
 }
 
 /// No reader yet on this system: every value is missing.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn spawn(_: Sender<ModuleEvent>) -> Sender<Request> {
     channel().0
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn run(tx: Sender<ModuleEvent>, asked: &std::sync::mpsc::Receiver<Request>) {
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     /// A load over less time than this is noise.
     const SOON: Duration = Duration::from_millis(300);
 
+    #[cfg(target_os = "linux")]
     let mut reader = linux::Reader::new(std::path::Path::new("/"));
+    #[cfg(windows)]
+    let mut reader = windows::Reader::new();
     let mut want = Want::default();
     // The first reading has no loads: the second comes right after it.
     let mut wait = SOON;

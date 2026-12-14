@@ -12,7 +12,7 @@ the keys `0` to `4`, move between them:
 |---|---|---|
 | `0` | Inicio (Home) | the eye and the four destinations |
 | `1` | Energía | what the PC draws, and what it has used |
-| `2` | Sistema | not yet: dimmed |
+| `2` | Sistema | who uses the CPU, the GPU, the memory and the disk (Linux; dimmed on Windows) |
 | `3` | Sensores | the CPU and the GPU, with their last ten minutes |
 | `4` | Disco | not yet: dimmed |
 
@@ -51,13 +51,21 @@ nothing), `c` switches fixed ↔ dynamic colours, `r` re-reads the data now,
 On Sensores, `←` `→` go from the CPU to the GPU when both do not fit, and
 `r` also reads the hardware now.
 
+On Sistema, `←` `→` choose the box that orders the list, `↑` `↓` (and
+`PgUp` `PgDn` `Home` `End`) the app, `Enter` shows its processes or hides
+them, and `/` searches. While the search is being written every key is text,
+digits and `q` too: `Enter` keeps it, `Esc` clears it. `Esc` undoes the
+search, then the open app, then the box, and then goes Home.
+
 `l` and `p` belong to Energy and mean nothing elsewhere.
 
 The mouse clicks: the tabs, a destination on Home, Hoy / Semana / Mes on
 the panel, a day on the calendar (double click opens its chart), and the
 chart's tabs, arrows and curve (a click on the curve shows that hour). On
-Sensores, a click on the other part's name does the same as the arrow. The
-wheel moves Home's selection. No hover: the only motion followed is the
+Sensores, a click on the other part's name does the same as the arrow. On
+Sistema, a click on a box orders by it (again, stops), on an app selects it,
+twice opens it, and on `/ buscar` starts a search. The wheel moves the
+selection on Home and on Sistema. No hover: the only motion followed is the
 pointer's, by Home's eye, in the window, from one cell to another, while
 Home is up. Elsewhere, and in a terminal, motion would turn every pointer
 move into a redraw, and the eye follows the selection.
@@ -72,8 +80,8 @@ a list under a small eye; smaller still, the list alone (from 30×8). The
 sigil needs about 18×5 cells to read: with less, the pupil is a red disc.
 The eye is a pure drawing (`src/ui/eye.rs`), and its reds (`GEASS`,
 `GEASS_GLOW`) are its own, like the cat's orange. The figures are the watts,
-the GPU's temperature and the CPU's load; System's and Disk's stay dimmed
-until their screens exist.
+the GPU's temperature and the CPU's load; Disk's stays dimmed until its
+screen exists, and System's on Windows.
 
 ## Energy totals and money (COP)
 
@@ -170,6 +178,46 @@ shows. On Windows the GPU is read every 4 s while it does not, because its
 driver's answer costs more than all the rest: Home's temperature may be that
 old. `aegis --sensors` prints each value and where it came from.
 
+## Sistema
+
+Four boxes (CPU, GPU, RAM, disk) with their last ten minutes, over a list
+with one row per app. Full from 92×27; from 60×21 the boxes are one line.
+The last row is always "otros / sin acceso": each total minus the rows, never
+under zero, so a column adds up to what its box says.
+
+What is an app (`src/hw/apps.rs`); the first rule that applies wins:
+
+1. A job in a terminal: its process group, when it is not the shell's. Named
+   by its first process, or by the script when that is an interpreter.
+2. A Steam game: all that hangs from `reaper SteamLaunch`. Named by its
+   biggest process.
+3. A child of either goes with it, wherever it runs.
+4. The systemd unit: an app's scope (`app-niri-firefox-11754.scope` is
+   "firefox", all its windows) or a service, another user's too. One program
+   in two units is one row, a scope that names nothing goes with whoever
+   started it, and a generic name gives way to the program's ("brave", not
+   "Chromium").
+5. The rest, with the kernel, is "otros".
+
+| column | what it is |
+|---|---|
+| CPU % | of the whole CPU, not of a core; with the children that ended since the last reading |
+| Tiempo CPU | of the processes that are alive |
+| RAM aprox. | resident minus shared: shared memory, the kernel's and a model's mapped file are in "otros" or in the cache |
+| GPU % | its busiest engine (3D, compute, video, copy). Engines work at once, so the column may pass the box |
+| VRAM aprox. | resident minus shared, from `fdinfo`; only of the card on screen |
+| Leído/s, Escrito/s | what reached the disk, not what the cache served |
+
+`—` is what cannot be read: of another user's process, its GPU and its disk.
+Ollama as a system service is one: its CPU and RAM show, and its GPU is in
+"otros". llama.cpp with Vulkan, run by you, shows everything (seen on
+2026-12-14: 45 % of compute and 12.9 GiB).
+
+The processes are read every 2 s, only while System can be seen. Who uses
+the GPU is found by looking at every open file, every 10 s; a new process is
+looked at as it appears. The disk is asked of each process only with its box
+chosen.
+
 ## Colours
 
 The UI names roles (`src/theme`), never colours; `tests/no_color_literals.rs`
@@ -197,8 +245,9 @@ seen again. Where aegis cannot know (`Seen::Unknown`), it draws new data.
   the screen it was showing. It is at least 60×21 cells.
 - The first of the title bar's buttons is the mini mode: a small window,
   always on top. With the pointer on it, the wheel goes from one view to the
-  next: Energy (the watts and the wave) and Sensors (load, clock, temperature
-  and memory). It opens on the screen you were on, or on Energy from Home.
+  next: Energy (the watts and the wave), System (who uses the most CPU, GPU,
+  RAM and VRAM; Linux) and Sensors (load, clock, temperature and memory).
+  It opens on the screen you were on, or on Energy from Home.
   Drag it anywhere; double-click to go back.
 - Drag the title bar to move it, any side or corner to resize it. It remembers
   its size and place.
@@ -348,19 +397,25 @@ reading?". RAPL already includes aegis's own draw; the only question is how
 much it adds, and comparing CSV watts with aegis open vs closed cannot see it
 under this desktop's background drift. So it measures the cause: aegis's own
 CPU time in each view, drawing into a pty, 30 s per view, as % of one core.
-Each screen is reached with its key first. Measured 2026-12-11:
+Each screen is reached with its key first. Measured 2026-12-14:
 
 | view | 100×30 | 281×64 | limit |
 |---|---|---|---|
 | Home, eye still | 0.03 | 0.07 | 1 |
 | panel | 0.37 | 0.87 | 1 |
-| panel, out of sight | 0.03 | 0.07 | 0.1 |
-| calendar, day | 0.27 | 0.67 | 1 |
-| calendar, month | 0.03 | 0.70 | 1 |
-| chart | 0.07 | 0.17 | 1 |
-| Sensors | 0.07 | 0.17 | 1 |
+| panel, out of sight | 0.10 | 0.10 | 0.1 |
+| calendar, day | 0.23 | 0.70 | 1 |
+| calendar, month | 0.07 | 0.70 | 1 |
+| chart | 0.10 | 0.13 | 1 |
+| Sensors | 0.13 | 0.10 | 1 |
+| System | 0.60 | 0.63 | 2 |
+| System, the disk's box | 0.63 | 0.63 | 2 |
 
-PASS (RSS 6–8 MB). The calendar's cost is the cat; at 100×30 the month view
+PASS (RSS 6–9 MB). One clock tick in 30 s is 0.03 %, so the out of sight
+figures are three ticks. System was also measured with 16 compilers running
+at once, which start and end all the time: 0.75–0.85 %.
+
+The calendar's cost is the cat; at 100×30 the month view
 has no room for it. `Pacer` (`src/app.rs`) measures each frame of the
 panel's wave and of Home's eye and slows them to stay near 0.8 % of a core,
 between 20 and 12 fps; `AEGIS_FPS` (1–60) fixes the rate instead. A
@@ -369,7 +424,7 @@ in-process, a frame takes 0.10 ms at 112×35 (0.2 % at 20 fps) and 0.55 ms
 at 281×64 (1.1 % at 20 fps, which the pacer brings to 0.8 %), and only
 while it moves.
 
-`bash tools/selfcost.sh --app hidden` (or `shown`) measures the `aegis-app`
+`bash tools/selfcost.sh --app hidden` (or `shown`, or `system`) measures the `aegis-app`
 already running, for as long as `SECS`, without touching it. Hidden, it
 spent 0.03 % of a core (limit 0.1). That count misses the shortest wake-ups:
 by the scheduler's own clock (`/proc/<pid>/task/*/schedstat`) it is 0.08 %,
@@ -414,7 +469,7 @@ make check          # privacy gate + fmt + clippy -D warnings + cargo test
 make install        # binary + user timer + linger
 make install-meter  # deploy meter/ (sudo): the root sampler and its unit
 make meter-status   # deployed sampler == repo?
-make selfcost       # ~2 min, against the installed binary
+make selfcost       # ~5 min, against the installed binary
 ```
 
 ## Install

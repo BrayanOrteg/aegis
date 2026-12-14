@@ -45,3 +45,6 @@ pub const CAT_COAT: Color = rgb(0xff, 0x6a, 0x00);
 /// one does not. To be tuned with the author.
 pub const GEASS: Color = rgb(0xff, 0x14, 0x3c);
 pub const GEASS_GLOW: Color = rgb(0xa8, 0x10, 0x30);
+pub const GEASS_DEEP: Color = rgb(0x6a, 0x0c, 0x34);
+/// The shadow over the eye's lid.
+pub const GEASS_SHADE: Color = rgb(0x5a, 0x34, 0x86);

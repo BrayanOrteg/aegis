@@ -4,8 +4,10 @@
 //! The watts are not here: they come from the sampler's CSV, the one source
 //! of power for every screen.
 
+pub mod apps;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod proc;
 #[cfg(windows)]
 pub mod windows;
 

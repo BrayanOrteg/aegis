@@ -12,7 +12,7 @@
 
 use super::dots;
 use super::kit::Canvas;
-use crate::theme::{Role, Roles, palette};
+use crate::theme::palette;
 use ratatui::style::{Color, Style};
 
 type Pt = (f64, f64);
@@ -142,13 +142,14 @@ impl Part {
         Part::Sigil,
     ];
 
-    fn color(self, roles: Roles) -> Color {
+    /// Its own colours, not the theme's: the eye is the same in both modes.
+    fn color(self) -> Color {
         match self {
             Part::Shade => palette::GEASS_SHADE,
-            Part::White => roles.get(Role::Dim),
+            Part::White => palette::EYE_WHITE,
             Part::Deep => palette::GEASS_DEEP,
             Part::Iris => palette::GEASS_GLOW,
-            Part::Lid => roles.get(Role::Accent),
+            Part::Lid => palette::EYE_LID,
             Part::Sigil => palette::GEASS,
         }
     }
@@ -405,7 +406,7 @@ fn cached(shape: &Shape, w: i32, h: i32) -> std::rc::Rc<Cache> {
 
 /// Draw the eye centred in the `w`×`h` box at `(x, y)`. False, and nothing
 /// drawn, when it does not fit.
-pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), look: Look, roles: Roles) -> bool {
+pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), look: Look) -> bool {
     let Some(shape) = Shape::new(w, h, look) else {
         return false;
     };
@@ -422,7 +423,7 @@ pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), look: Look, role
                 all(dx, dy).filter(|&p| only.is_none_or(|o| o == p))
             });
             if let Some((glyph, part)) = cell {
-                let st = Style::default().fg(part.color(roles));
+                let st = Style::default().fg(part.color());
                 c.set(x + cx, y + cy, glyph, st);
             }
         }
@@ -518,7 +519,6 @@ impl Gaze {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::palette::FIXED;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
@@ -529,7 +529,6 @@ mod tests {
             &mut Canvas::new(&mut buf, area),
             (0, 0, i32::from(w), i32::from(h)),
             look,
-            FIXED,
         );
         (drawn, buf)
     }
@@ -610,7 +609,7 @@ mod tests {
         };
         assert!(red_x(&right) - red_x(&left) > 12.0);
         let lids = |b: &Buffer| -> Vec<bool> {
-            let lid = FIXED.get(Role::Accent);
+            let lid = palette::EYE_LID;
             b.content().iter().map(|c| c.fg == lid).collect()
         };
         assert_eq!(lids(&left), lids(&right));
@@ -623,11 +622,11 @@ mod tests {
             ..Look::default()
         };
         let (drawn, buf) = frame(60, 16, shut);
-        assert!(drawn && has(&buf, FIXED.get(Role::Accent)), "its lids");
+        assert!(drawn && has(&buf, palette::EYE_LID), "its lids");
         for red in [palette::GEASS, palette::GEASS_GLOW, palette::GEASS_DEEP] {
             assert!(!has(&buf, red));
         }
-        assert!(!has(&buf, FIXED.get(Role::Dim)));
+        assert!(!has(&buf, palette::EYE_WHITE));
     }
 
     #[test]

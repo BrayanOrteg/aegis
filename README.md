@@ -72,8 +72,8 @@ a list under a small eye; smaller still, the list alone (from 30×8). The
 sigil needs an eye of 23×7 cells to read: with less, the pupil is a red disc.
 The eye is Lelouch's: a heavy lid with its lashes, the fold over it in
 shadow, and a wide iris the lid cuts, dark so that the sigil is what shines.
-It is a pure drawing (`src/ui/eye.rs`), and its reds (`GEASS`, `GEASS_GLOW`,
-`GEASS_DEEP`) and its shadow are its own, like the cat's orange. The figures are the watts,
+It is a pure drawing (`src/ui/eye.rs`), and all its colors are its own, like
+the cat's orange: `c` does not change them. The figures are the watts,
 the GPU's temperature and the CPU's load; System's and Disk's stay dimmed
 until their screens exist.
 

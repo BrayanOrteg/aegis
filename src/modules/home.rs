@@ -428,6 +428,6 @@ impl Painter<'_> {
             f64::from(self.origin.0) + f64::from(ex) + f64::from(ew) / 2.0,
             f64::from(self.origin.1) + f64::from(y) + f64::from(h) / 2.0,
         );
-        eye::draw(&mut self.c, (ex, y, ew, h), look, self.roles);
+        eye::draw(&mut self.c, (ex, y, ew, h), look);
     }
 }

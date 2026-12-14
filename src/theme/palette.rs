@@ -46,5 +46,9 @@ pub const CAT_COAT: Color = rgb(0xff, 0x6a, 0x00);
 pub const GEASS: Color = rgb(0xff, 0x14, 0x3c);
 pub const GEASS_GLOW: Color = rgb(0xa8, 0x10, 0x30);
 pub const GEASS_DEEP: Color = rgb(0x6a, 0x0c, 0x34);
+/// The rest of the eye: the fixed palette's accent and dim, kept when the
+/// desktop's colours are on.
+pub const EYE_LID: Color = rgb(0xc0, 0x30, 0xff);
+pub const EYE_WHITE: Color = rgb(0x7a, 0x6e, 0x9e);
 /// The shadow over the eye's lid.
 pub const GEASS_SHADE: Color = rgb(0x5a, 0x34, 0x86);

@@ -4,6 +4,7 @@
 //! hwmon number, which changes between boots. The files stay open between
 //! readings: opening them costs more than reading them.
 
+use super::proc::{self, Proc};
 use super::{Core, Cpu, DiskIo, Gpu, MAX_GAP, Ram, Sample, Space, Want};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -88,6 +89,8 @@ impl Sensor {
 /// The GPU's files; the ones this card or driver lacks are `None`.
 #[derive(Debug, Default)]
 struct GpuFiles {
+    /// Its PCI address, as its clients know it.
+    pci: Option<String>,
     name: Option<String>,
     load: Option<Sensor>,
     core_mhz: Option<Sensor>,
@@ -137,6 +140,8 @@ pub struct Reader {
     scanned: Option<f64>,
     last: Option<Last>,
     space: Option<(f64, Option<Space>)>,
+    /// Only while they are asked for.
+    processes: Option<proc::linux::Reader>,
 }
 
 impl Reader {
@@ -157,6 +162,7 @@ impl Reader {
             scanned: None,
             last: None,
             space: None,
+            processes: None,
         }
     }
 
@@ -221,6 +227,26 @@ impl Reader {
         };
         self.last = Some(new);
         sample
+    }
+
+    /// The processes at `now`, after a `read` (it finds the GPU and counts
+    /// the CPUs). What is counted since the previous reading is missing from
+    /// the first one, and nothing is kept once they are not wanted.
+    pub fn processes(&mut self, now: f64, want: Want) -> Option<Vec<Proc>> {
+        if !want.processes {
+            self.processes = None;
+            return None;
+        }
+        let ask = proc::linux::Ask {
+            cpus: self.last.as_ref().map_or(1, |l| l.cores.len()),
+            gpu: self.gpu.as_ref().and_then(|g| g.pci.as_deref()),
+            io: want.io,
+        };
+        let proc = self.root.join("proc");
+        let reader = self
+            .processes
+            .get_or_insert_with(|| proc::linux::Reader::new(proc));
+        Some(reader.read(now, ask))
     }
 
     fn cores(&mut self, new: &Last, load: impl Fn(usize) -> Option<f64>) -> Vec<Core> {
@@ -563,6 +589,11 @@ fn gpu_files(drm: &Path, root: &Path) -> Option<GpuFiles> {
     let plain = |name: &str, scale| file(hwmon.as_ref()?.join(name), scale);
     let (kind, bus_bits) = vram(&card, root).map_or((None, 0), |(k, b)| (Some(k), b));
     Some(GpuFiles {
+        // `card1/device` is a link to `…/0000:09:00.0`
+        pci: fs::canonicalize(&card)
+            .ok()
+            .and_then(|p| Some(p.file_name()?.to_str()?.to_string()))
+            .filter(|name| name.contains(':')),
         name: gpu_name(&card, root),
         load: file(card.join("gpu_busy_percent"), 1.0),
         core_mhz: input("freq", "sclk", 1e-6),

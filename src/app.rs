@@ -136,6 +136,9 @@ pub enum ModuleEvent {
     HistoryUnavailable,
     /// One reading of the hardware, every `hw::EVERY` seconds.
     Hardware(Box<hw::Sample>),
+    /// The apps and what each uses, after a reading, while they are asked
+    /// for (`hw::Want::processes`).
+    Processes(Vec<hw::apps::App>),
 }
 
 /// What the event loop runs in: a terminal, or a window (`win`, `wayland`).
@@ -581,6 +584,7 @@ impl App {
         self.mini = mini;
         let want = Want {
             detail: self.on_screen() == Tab::Sensors && !self.hidden,
+            ..Want::default()
         };
         if want != self.want {
             self.want = want;

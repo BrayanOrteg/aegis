@@ -1,6 +1,9 @@
 //! One process, as every system describes it. A value that cannot be read is
 //! `None`, never 0: another user's GPU, for one.
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+
 use super::DiskIo;
 
 /// A part of the GPU with its own clock of busy time.

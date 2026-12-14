@@ -18,7 +18,7 @@ insta = "1.49.0"
 tempfile = "3.27.0"
 
 [target.'cfg(not(windows))'.dependencies]
-rustix = { version = "1.1", features = ["fs"] }
+rustix = { version = "1.1", features = ["fs", "param"] }
 
 [target.'cfg(windows)'.dependencies]
 iana-time-zone = "0.1.65"

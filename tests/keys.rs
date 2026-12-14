@@ -267,7 +267,6 @@ fn a_reading_is_drawn_only_where_it_shows() {
 
 /// What only Sensors shows is read only while Sensors can be seen, and `r`
 /// reads everything now.
-#[cfg(target_os = "linux")]
 #[test]
 fn the_hardware_thread_is_told_what_the_screen_needs() {
     let (mut a, asked) = app_and_hardware();
@@ -314,7 +313,6 @@ fn wheel(down: bool) -> Event {
     })
 }
 
-#[cfg(target_os = "linux")]
 fn mini_frame(a: &mut App) -> String {
     let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 4)).unwrap();
     t.draw(|f| a.draw(f, chrono::Utc::now(), true)).unwrap();
@@ -322,7 +320,6 @@ fn mini_frame(a: &mut App) -> String {
 }
 
 /// The mini mode: the wheel goes from view to view and stops at the ends.
-#[cfg(target_os = "linux")]
 #[test]
 fn the_wheel_turns_the_mini_views() {
     let mut a = app();
@@ -366,7 +363,6 @@ fn the_wheel_changes_no_tab_in_the_full_window() {
 
 /// The other part is one arrow away only when both do not fit, and Esc goes
 /// Home.
-#[cfg(target_os = "linux")]
 #[test]
 fn sensors_uses_the_arrows_only_when_one_part_shows() {
     use aegis::modules::sensors::Part;

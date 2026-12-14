@@ -48,8 +48,6 @@ fn draw(home: &Home, w: u16, h: u16) -> String {
         .join("\n")
 }
 
-/// On Linux, the system with the most screens: elsewhere more are dimmed.
-#[cfg(target_os = "linux")]
 #[test]
 fn snapshots() {
     let home = Home::default();

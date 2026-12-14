@@ -139,7 +139,7 @@ pub enum Request {
 /// each reading as `ModuleEvent::Hardware`. It is apart from the one that
 /// reads the files so that a GPU that does not answer cannot stop the watts.
 /// It ends when the app does.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn spawn(tx: Sender<ModuleEvent>) -> Sender<Request> {
     let (ask, asked) = channel();
     std::thread::spawn(move || run(tx, &asked));
@@ -147,19 +147,22 @@ pub fn spawn(tx: Sender<ModuleEvent>) -> Sender<Request> {
 }
 
 /// No reader yet on this system: every value is missing.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn spawn(_: Sender<ModuleEvent>) -> Sender<Request> {
     channel().0
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn run(tx: Sender<ModuleEvent>, asked: &std::sync::mpsc::Receiver<Request>) {
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     /// A load over less time than this is noise.
     const SOON: Duration = Duration::from_millis(300);
 
+    #[cfg(target_os = "linux")]
     let mut reader = linux::Reader::new(std::path::Path::new("/"));
+    #[cfg(windows)]
+    let mut reader = windows::Reader::new();
     let mut want = Want::default();
     // The first reading has no loads: the second comes right after it.
     let mut wait = SOON;
@@ -186,6 +189,20 @@ fn run(tx: Sender<ModuleEvent>, asked: &std::sync::mpsc::Receiver<Request>) {
         }
         wait = Duration::from_secs_f64(EVERY);
     }
+}
+
+/// `AMD Ryzen 7 5700X 8-Core Processor` → `Ryzen 7 5700X`
+fn short_cpu_name(full: &str) -> Option<String> {
+    let mut name = full.to_string();
+    for noise in ["(R)", "(TM)", "AMD ", "Intel ", "CPU "] {
+        name = name.replace(noise, "");
+    }
+    let name = name.split(" @ ").next()?;
+    let words: Vec<&str> = name
+        .split_whitespace()
+        .filter(|w| !w.ends_with("-Core") && *w != "Processor")
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 /// The values that keep their last ten minutes.
@@ -363,6 +380,20 @@ mod tests {
         let last: Vec<_> = h.series(Series::CpuLoad).skip(h.len() - 2).collect();
         assert_eq!(last, [(738, Some(369.0)), (740, None)]);
         assert!(std::mem::size_of::<Point>() * KEPT < 20_000);
+    }
+
+    #[test]
+    fn a_cpu_name_without_its_noise() {
+        let short = |s| short_cpu_name(s);
+        assert_eq!(
+            short("AMD Ryzen 7 5700X 8-Core Processor").as_deref(),
+            Some("Ryzen 7 5700X")
+        );
+        assert_eq!(
+            short("Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz").as_deref(),
+            Some("Core i7-9750H")
+        );
+        assert_eq!(short(""), None);
     }
 
     #[test]

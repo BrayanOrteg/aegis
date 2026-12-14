@@ -117,8 +117,8 @@ fn values(counter: PDH_HCOUNTER) -> Result<BTreeMap<String, i64>, Lost> {
     }
 }
 
-/// For `aegis --sensors`.
-pub fn name() -> String {
+/// For `aegis --sensors` and the Sensors screen.
+pub fn name() -> Option<String> {
     let mut buf = [0u16; 128];
     let mut bytes = size_of_val(&buf) as u32;
     let err = unsafe {
@@ -133,10 +133,10 @@ pub fn name() -> String {
         )
     };
     if err != 0 {
-        return "unknown CPU".into();
+        return None;
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    String::from_utf16_lossy(&buf[..end]).trim().to_string()
+    Some(String::from_utf16_lossy(&buf[..end]).trim().to_string())
 }
 
 #[cfg(test)]

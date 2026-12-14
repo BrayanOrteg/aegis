@@ -211,9 +211,9 @@ struct Painter<'a> {
     stale: Option<i64>,
 }
 
-const DASH: &str = "—";
+pub(super) const DASH: &str = "—";
 
-fn show(v: Option<f64>, unit: &str) -> String {
+pub(super) fn show(v: Option<f64>, unit: &str) -> String {
     v.map_or(DASH.into(), |v| format!("{v:.0} {unit}"))
 }
 
@@ -221,21 +221,40 @@ fn ghz(mhz: Option<f64>) -> String {
     mhz.map_or(DASH.into(), |m| format!("{:.2} GHz", m / 1000.0))
 }
 
-fn percent(used: Option<u64>, total: Option<u64>) -> Option<f64> {
+pub(super) fn percent(used: Option<u64>, total: Option<u64>) -> Option<f64> {
     let total = total.filter(|&t| t > 0)?;
     Some(100.0 * used? as f64 / total as f64)
 }
 
-fn gib(b: u64) -> String {
+pub(super) fn gib(b: u64) -> String {
     format!("{:.1}", b as f64 / f64::from(1 << 30))
 }
 
 /// `6.8 / 31.2 GiB`; a missing part reads `—`.
-fn of_total(used: Option<u64>, total: Option<u64>) -> String {
+pub(super) fn of_total(used: Option<u64>, total: Option<u64>) -> String {
     let part = |v: Option<u64>| v.map_or(DASH.into(), gib);
     match (used, total) {
         (None, None) => DASH.into(),
         _ => format!("{} / {} GiB", part(used), part(total)),
+    }
+}
+
+/// Columns of height 0–1 of `h` cells, from `(x, y)` at the bottom left.
+pub(super) fn draw_curve(
+    c: &mut Canvas,
+    roles: Roles,
+    curve: &[Option<(f64, Role)>],
+    (x, y): (i32, i32),
+    h: i32,
+) {
+    for (k, col) in curve.iter().enumerate() {
+        let Some((level, role)) = *col else { continue };
+        let st = Style::default().fg(roles.get(role));
+        // a measured zero is still a dot; a gap is blank
+        let height = (level.clamp(0.0, 1.0) * f64::from(h)).max(0.3);
+        for (i, ch) in halftone::column_lit(height).enumerate() {
+            c.set(x + k as i32, y - i as i32, ch, st);
+        }
     }
 }
 
@@ -345,15 +364,7 @@ impl Painter<'_> {
             self.text(nx, y, &m.note, Role::Dim);
         }
         let h = h - 1;
-        for (k, col) in m.curve.iter().enumerate() {
-            let Some((level, role)) = *col else { continue };
-            let st = self.st(role);
-            // a measured zero is still a dot; a gap is blank
-            let height = (level.clamp(0.0, 1.0) * f64::from(h)).max(0.3);
-            for (i, ch) in halftone::column_lit(height).enumerate() {
-                self.c.set(x + k as i32, y + h - i as i32, ch, st);
-            }
-        }
+        draw_curve(&mut self.c, self.roles, &m.curve, (x, y + h), h);
     }
 
     /// The curve of a series: `level` gives each value's height and colour.

@@ -13,6 +13,7 @@ use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
 use crate::modules::home::{self, Facts, Home};
 use crate::modules::sensors::{self, Sensors};
+use crate::modules::system::{self, System};
 use crate::screen::{Clicks, Nav, Range, Screen, Tab};
 use crate::tariff::{Price, Tariff};
 use crate::theme::{Theme, dms};
@@ -260,6 +261,7 @@ pub struct App {
     pub chart: Chart,
     pub home: Home,
     pub sensors: Sensors,
+    pub system: System,
     pub hw: Hardware,
     pub theme: Theme,
     pub tariff: Tariff,
@@ -305,6 +307,7 @@ impl App {
             chart: Chart::default(),
             home: Home::default(),
             sensors: Sensors::default(),
+            system: System::default(),
             hw: Hardware::default(),
             theme,
             tariff,
@@ -360,6 +363,14 @@ impl App {
                     _ => {}
                 }
             }
+            Event::Mouse(m) if self.nav.tab() == Tab::System => {
+                let action = match m.kind {
+                    MouseEventKind::ScrollDown => self.system.on_wheel(true),
+                    MouseEventKind::ScrollUp => self.system.on_wheel(false),
+                    _ => Action::None,
+                };
+                self.dirty |= action == Action::Redraw;
+            }
             Event::Resize(_, _) => self.dirty = true,
             Event::FocusLost => {
                 self.focused = false;
@@ -386,6 +397,7 @@ impl App {
                 self.home_go(go)
             }
             Tab::Sensors if self.sensors.on_key(k.code) => Action::Redraw,
+            Tab::System => self.system.on_key(k),
             _ => Action::Ignored,
         };
         let go_on = match action {
@@ -534,8 +546,12 @@ impl App {
                 self.dirty |= self.sensors.on_click(col, row);
                 return;
             }
+            Tab::System => {
+                self.dirty |= self.system.on_click(col, row, double);
+                return;
+            }
             Tab::Energy => {}
-            _ => return,
+            Tab::Disk => return,
         }
         self.dirty = true;
         match self.nav.current() {
@@ -582,11 +598,18 @@ impl App {
     /// Call it after `seen`.
     pub fn ask(&mut self, mini: bool) {
         self.mini = mini;
-        let want = Want {
-            detail: self.on_screen() == Tab::Sensors && !self.hidden,
-            ..Want::default()
+        let want = match self.on_screen() {
+            _ if self.hidden => Want::default(),
+            Tab::System => self.system.want(),
+            tab => Want {
+                detail: tab == Tab::Sensors,
+                ..Want::default()
+            },
         };
         if want != self.want {
+            if self.want.processes && !want.processes {
+                self.system.forget();
+            }
             self.want = want;
             let _ = self.ask.send(Request::Want(want));
         }
@@ -603,7 +626,8 @@ impl App {
 
     /// The screen is missing something it just asked for.
     fn expecting(&self) -> bool {
-        self.want.detail && self.hw.last.as_ref().is_some_and(|s| s.cores.is_empty())
+        let no_detail = || self.hw.last.as_ref().is_some_and(|s| s.cores.is_empty());
+        self.want.detail && no_detail() || self.want.processes && self.system.waiting()
     }
 
     /// Whether the passing of time alone changed the screen: the panel counts
@@ -613,7 +637,7 @@ impl App {
         match self.on_screen() {
             Tab::Energy => !self.mini && self.nav.current() == Screen::Live,
             Tab::Home => self.home.outdated(&self.facts(now)),
-            Tab::Sensors => self.hw.stale(now).is_some(),
+            Tab::Sensors | Tab::System => self.hw.stale(now).is_some(),
             _ => false,
         }
     }
@@ -633,6 +657,7 @@ impl App {
         let screen = self.nav.current();
         let home = self.nav.tab() == Tab::Home;
         let sensors = self.nav.tab() == Tab::Sensors;
+        let system = self.nav.tab() == Tab::System;
         let area = f.area();
         // Every screen but Home and the mini panel has the tab bar, one row
         // more than the screen itself needs.
@@ -643,6 +668,7 @@ impl App {
             _ if mini => (0, 0),
             _ if home => (home::MIN_W, home::MIN_H),
             _ if sensors => (sensors::MIN_W, sensors::MIN_H + bar),
+            _ if system => (system::MIN_W, system::MIN_H + bar),
             Screen::Live => (live::MIN_W, live::MIN_H + bar),
             Screen::Calendar => (calendar::MIN_W, calendar::MIN_H + bar),
             Screen::Chart => (chart::MIN_W, chart::MIN_H + bar),
@@ -670,12 +696,16 @@ impl App {
             _ if mini && self.nav.mini() == Tab::Sensors => {
                 self.sensors.render_mini(f, area, &ctx, &self.hw);
             }
+            _ if mini && self.nav.mini() == Tab::System => {
+                self.system.render_mini(f, area, &ctx, &self.hw);
+            }
             _ if mini => self.live.render_mini(f, area, &ctx),
             _ if home => {
                 let facts = self.facts(now.timestamp());
                 self.home.render(f, area, &ctx, &facts);
             }
             _ if sensors => self.sensors.render(f, inner, &ctx, &self.hw, &self.live),
+            _ if system => self.system.render(f, inner, &ctx, &self.hw),
             Screen::Live => self.live.render(f, inner, &ctx),
             Screen::Calendar => self.calendar.render(f, inner, &ctx),
             Screen::Chart => self.chart.render(f, inner, &ctx),
@@ -694,9 +724,18 @@ impl App {
             let shown = match self.on_screen() {
                 Tab::Sensors => true,
                 Tab::Home => self.home.outdated(&self.facts(now)),
+                // System draws once, with the apps that come right after
                 _ => false,
             };
             self.dirty |= shown && !self.hidden;
+            return;
+        }
+        if let ModuleEvent::Processes(apps) = ev {
+            // one that was on its way when the screen changed is not wanted
+            if self.want.processes {
+                self.system.apply(apps);
+                self.dirty |= !self.hidden;
+            }
             return;
         }
         let screen = self.nav.current();

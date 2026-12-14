@@ -5,6 +5,7 @@ pub mod dots;
 pub mod es;
 pub mod eye;
 pub mod halftone;
+pub mod input;
 pub mod kit;
 pub mod tabs;
 pub mod wave;

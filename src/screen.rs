@@ -62,15 +62,16 @@ impl Tab {
     pub fn available(self) -> bool {
         match self {
             Tab::Home | Tab::Energy => true,
+            Tab::System => cfg!(target_os = "linux"),
             Tab::Sensors => cfg!(any(target_os = "linux", windows)),
-            Tab::System | Tab::Disk => false,
+            Tab::Disk => false,
         }
     }
 
     /// Whether it has a view for the mini mode. Home has none: there the
     /// wheel already goes from one to another.
     pub fn mini(self) -> bool {
-        matches!(self, Tab::Energy | Tab::Sensors)
+        matches!(self, Tab::Energy | Tab::System | Tab::Sensors)
     }
 
     pub fn from_key(code: KeyCode) -> Option<Tab> {

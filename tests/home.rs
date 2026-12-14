@@ -48,6 +48,8 @@ fn draw(home: &Home, w: u16, h: u16) -> String {
         .join("\n")
 }
 
+/// Only on Linux: elsewhere System is still "pronto".
+#[cfg(target_os = "linux")]
 #[test]
 fn snapshots() {
     let home = Home::default();

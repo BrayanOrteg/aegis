@@ -774,7 +774,7 @@ mod tests {
     #[test]
     fn the_font_has_every_letter() {
         let s = Surface::new(1.0);
-        for c in "áéíóúñÚ¿×–—…‹›←↑→↓≈⏎▲▼$%~@/[]()".chars() {
+        for c in "áéíóúñÚ¿×–—…‹›←↑→↓≈⏎▲▼▏$%~@/[]()".chars() {
             for f in &s.fonts {
                 assert_ne!(f.lookup_glyph_index(c), 0, "{c}");
             }

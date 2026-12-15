@@ -1,53 +1,105 @@
-//! Home's eye: lids, an iris and, in place of the pupil, the Geass sigil.
+//! Home's eye: Lelouch's, with the Geass lit. A heavy upper lid that falls
+//! toward the nose, lashes at the outer corner, the fold above it in shadow,
+//! and a wide iris the lid cuts, with the sigil around its pupil.
 //! Sampled on braille dots (`dots`), like the cat, so it moves by less than
 //! a cell.
 //!
 //! A pure drawing: it knows a size, where it looks and how open it is, and
 //! nothing about data or navigation, so its design can be redone alone.
 //! `Gaze` moves the look toward a target over time.
+//!
+//! Lengths are in units of half the eye's width, from its centre, `y` down.
 
 use super::dots;
 use super::kit::Canvas;
-use crate::theme::{Role, Roles, palette};
+use crate::theme::palette;
 use ratatui::style::{Color, Style};
 
 type Pt = (f64, f64);
 
-/// The sigil's outline, in pixels of the author's picture (794×447, `y`
-/// down). It is centred and scaled by one factor on both axes, so it is
-/// never squashed.
-const SIGIL: [Pt; 18] = [
-    (118.0, 80.0),
-    (230.0, 160.0),
-    (345.0, 212.0),
-    (358.0, 228.0),
-    (348.0, 283.0),
-    (397.0, 323.0),
-    (446.0, 283.0),
-    (437.0, 228.0),
-    (450.0, 212.0),
-    (570.0, 155.0),
-    (687.0, 75.0),
-    (600.0, 165.0),
-    (483.0, 237.0),
-    (492.0, 293.0),
-    (397.0, 368.0),
-    (302.0, 293.0),
-    (313.0, 237.0),
-    (200.0, 165.0),
+/// The sigil's right half: from the notch over the pupil, out to the wing's
+/// tip, down to the point below the ring and up to the pupil. The left half
+/// mirrors it. In units of half its width, from the pupil's centre.
+const SIGIL: [Pt; 13] = [
+    (0.13, -0.20),
+    (0.20, -0.30),
+    (0.44, -0.36),
+    (0.72, -0.48),
+    (1.00, -0.70),
+    (0.80, -0.34),
+    (0.60, -0.15),
+    (0.37, -0.04),
+    (0.41, 0.16),
+    (0.32, 0.33),
+    (0.13, 0.46),
+    (0.00, 0.64),
+    (0.00, 0.19),
 ];
-/// The sigil's bounding box in those pixels.
-const SIGIL_BOX: (Pt, Pt) = ((118.0, 75.0), (687.0, 368.0));
-/// Smallest sigil that still reads as one, in dots (18×5 cells, tried on
-/// braille). Smaller, the pupil is a red disc.
-const SIGIL_MIN: Pt = (36.0, 20.0);
+/// The pupil: the hole the sigil goes round.
+const PUPIL: f64 = 0.20;
+/// Half the width of the smallest sigil that still reads as one, in dots.
+/// Smaller, the pupil is a red disc.
+const SIGIL_MIN: f64 = 9.0;
 
-/// The eye's height over its width.
-const ASPECT: f64 = 0.5;
-/// The iris's radius over the eye's half height.
-const IRIS: f64 = 0.86;
-/// The sigil's width over the iris's radius: its wing tips reach the ring.
-const SIGIL_W: f64 = 1.85;
+/// The lids' edges, from the inner corner to the outer one.
+const UPPER: [Pt; 8] = [
+    (-1.00, 0.18),
+    (-0.85, 0.03),
+    (-0.60, -0.15),
+    (-0.25, -0.31),
+    (0.12, -0.38),
+    (0.50, -0.37),
+    (0.81, -0.24),
+    (1.00, -0.02),
+];
+const LOWER: [Pt; 8] = [
+    (-1.00, 0.18),
+    (-0.80, 0.28),
+    (-0.50, 0.37),
+    (-0.10, 0.42),
+    (0.30, 0.40),
+    (0.65, 0.31),
+    (0.87, 0.18),
+    (1.00, -0.02),
+];
+/// The upper lid's line: thin at the nose, heavy at the outer corner.
+const LID: [Pt; 5] = [
+    (-1.00, 0.02),
+    (-0.60, 0.06),
+    (0.00, 0.10),
+    (0.60, 0.13),
+    (1.00, 0.10),
+];
+/// The fold's height over the upper lid's edge.
+const FOLD: [Pt; 5] = [
+    (-0.80, 0.10),
+    (-0.40, 0.17),
+    (0.10, 0.21),
+    (0.60, 0.23),
+    (0.95, 0.20),
+];
+/// Lashes: where each leaves its lid, half its width there, and how far its
+/// tip is from that.
+const LASHES: [(f64, f64, Pt); 4] = [
+    (0.46, 0.12, (0.30, -0.22)),
+    (0.68, 0.12, (0.38, -0.25)),
+    (0.86, 0.11, (0.36, -0.20)),
+    (0.93, 0.10, (0.29, -0.08)),
+];
+const LOWER_LASHES: [(f64, f64, Pt); 2] = [(0.58, 0.07, (0.18, 0.12)), (0.76, 0.07, (0.20, 0.08))];
+
+/// What the drawing spans: its lashes and fold included.
+const SPAN: (Pt, Pt) = ((-1.04, -0.70), (1.22, 0.52));
+/// The iris's radius, and the sigil's half width over it.
+const IRIS: f64 = 0.50;
+const SIGIL_W: f64 = 0.90;
+/// The iris's resting place: a little toward the nose, under the lid.
+const REST: Pt = (-0.02, -0.01);
+/// Fibres around the iris.
+const FIBRES: f64 = 26.0;
+/// Half the eye's width from which it has lashes, a fold and a shadow, in
+/// dots. Under it they are noise.
+const DETAIL: f64 = 34.0;
 /// Smallest eye drawn, in cells.
 pub const MIN: (i32, i32) = (12, 4);
 
@@ -70,37 +122,79 @@ impl Default for Look {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
-    Lid,
+    /// The shadow between the lid and its fold.
+    Shade,
+    White,
+    /// The iris's dark fibres, and its lit ones and ring.
+    Deep,
     Iris,
+    Lid,
     Sigil,
 }
 
 impl Part {
-    /// Later wins a tie: the sigil over the ring, the ring over the lid.
-    const ALL: [Part; 3] = [Part::Lid, Part::Iris, Part::Sigil];
+    const ALL: [Part; 6] = [
+        Part::Shade,
+        Part::White,
+        Part::Deep,
+        Part::Iris,
+        Part::Lid,
+        Part::Sigil,
+    ];
 
-    fn color(self, roles: Roles) -> Color {
+    /// Its own colours, not the theme's: the eye is the same in both modes.
+    fn color(self) -> Color {
         match self {
-            Part::Lid => roles.get(Role::Accent),
+            Part::Shade => palette::GEASS_SHADE,
+            Part::White => palette::EYE_WHITE,
+            Part::Deep => palette::GEASS_DEEP,
             Part::Iris => palette::GEASS_GLOW,
+            Part::Lid => palette::EYE_LID,
             Part::Sigil => palette::GEASS,
         }
     }
 }
 
-/// The eye's shape for a box of `w`×`h` cells, in dots from the box's
-/// corner.
+/// The curve through `pts` at `x`, smooth.
+fn curve(pts: &[Pt], x: f64) -> f64 {
+    let n = pts.len();
+    let x = x.clamp(pts[0].0, pts[n - 1].0);
+    let i = pts[1..n - 1].iter().take_while(|p| p.0 <= x).count();
+    let slope = |k: usize| {
+        let (a, b) = (pts[k.saturating_sub(1)], pts[(k + 1).min(n - 1)]);
+        (b.1 - a.1) / (b.0 - a.0)
+    };
+    let (p, q) = (pts[i], pts[i + 1]);
+    let d = q.0 - p.0;
+    let t = (x - p.0) / d;
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * p.1
+        + (t3 - 2.0 * t2 + t) * d * slope(i)
+        + (3.0 * t2 - 2.0 * t3) * q.1
+        + (t3 - t2) * d * slope(i + 1)
+}
+
+/// Whether a dot of a tone `level` (0–1) is lit: an ordered dither.
+fn dither(x: i32, y: i32, level: f64) -> bool {
+    const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    let t = BAYER[y.rem_euclid(4) as usize][x.rem_euclid(4) as usize];
+    level > (f64::from(t) + 0.5) / 16.0
+}
+
+/// The eye's shape for a box of `w`×`h` cells.
 struct Shape {
+    /// The eye's centre, in dots from the box's corner.
     c: Pt,
-    rx: f64,
-    ry: f64,
-    /// Half the width of the lid's line.
-    line: f64,
-    iris: Pt,
+    /// Dots per unit: half the eye's width.
+    k: f64,
+    /// The dot the iris is centred on.
+    iris: (i32, i32),
+    /// The iris's radius, in dots.
     ri: f64,
-    /// Dots per picture pixel, or `None` for a plain pupil.
+    /// Half the sigil's width in dots, or `None` for a plain pupil.
     sigil: Option<f64>,
     open: f64,
+    lashes: Vec<[Pt; 3]>,
 }
 
 impl Shape {
@@ -109,80 +203,135 @@ impl Shape {
             return None;
         }
         let (dw, dh) = (f64::from(w * 2), f64::from(h * 4));
-        let rx = (dw / 2.0 - 1.0).min((dh / 2.0 - 1.0) / ASPECT);
-        let ry = rx * ASPECT;
-        let ri = ry * IRIS;
-        let (gx, gy) = (look.gaze.0.clamp(-1.0, 1.0), look.gaze.1.clamp(-1.0, 1.0));
-        let c = (dw / 2.0, dh / 2.0);
-        // on a dot's centre, so the iris is the same dots wherever it looks
-        let iris = (
-            (c.0 + gx * (rx - ri) * 0.8).floor() + 0.5,
-            (c.1 + gy * ry * 0.3).floor() + 0.5,
+        let ((x0, y0), (x1, y1)) = SPAN;
+        let k = (dw / (x1 - x0)).min(dh / (y1 - y0));
+        let c = (
+            dw / 2.0 - k * (x0 + x1) / 2.0,
+            dh / 2.0 - k * (y0 + y1) / 2.0,
         );
-        let ((x0, y0), (x1, y1)) = SIGIL_BOX;
-        let k = ri * SIGIL_W / (x1 - x0);
-        let fits = (x1 - x0) * k >= SIGIL_MIN.0 && (y1 - y0) * k >= SIGIL_MIN.1;
-        Some(Shape {
+        let ri = k * IRIS;
+        let (gx, gy) = (look.gaze.0.clamp(-1.0, 1.0), look.gaze.1.clamp(-1.0, 1.0));
+        // on a whole dot, so the iris is the same dots wherever it looks
+        let iris = (
+            (c.0 + k * (REST.0 + gx * 0.30)).floor() as i32,
+            (c.1 + k * (REST.1 + gy * 0.11)).floor() as i32,
+        );
+        let sigil = ri * SIGIL_W;
+        let mut shape = Shape {
             c,
-            rx,
-            ry,
-            line: (rx / 45.0).max(0.7),
+            k,
             iris,
             ri,
-            sigil: fits.then_some(k),
+            sigil: (sigil >= SIGIL_MIN).then_some(sigil),
             open: look.open.clamp(0.0, 1.0),
-        })
-    }
-
-    /// How far the lids are from the middle line at `x`: a lens.
-    fn lid(&self, x: f64) -> Option<f64> {
-        let u = (x - self.c.0) / self.rx;
-        (u.abs() <= 1.0).then_some(self.ry * self.open * (1.0 - u * u))
-    }
-
-    fn lens(&self, p: Pt) -> Lens {
-        let Some(half) = self.lid(p.0) else {
-            return Lens::Out;
+            lashes: Vec::new(),
         };
-        let dy = (p.1 - self.c.1).abs();
-        // the lids, and a closed eye's single line
-        if (dy - half).abs() <= self.line {
-            Lens::Line
-        } else if dy > half {
-            Lens::Out
-        } else {
-            Lens::In
+        if k >= DETAIL {
+            let upper = LASHES.iter().map(|l| (l, shape.upper(l.0) - 0.02));
+            let lower = LOWER_LASHES.iter().map(|l| (l, curve(&LOWER, l.0)));
+            shape.lashes = upper
+                .chain(lower)
+                .map(|(&(x, half, tip), y)| [(x - half, y), (x + half, y), (x + tip.0, y + tip.1)])
+                .collect();
         }
+        Some(shape)
+    }
+
+    /// The upper lid's edge: it falls onto the lower one as the eye shuts.
+    fn upper(&self, x: f64) -> f64 {
+        let low = curve(&LOWER, x);
+        low + (curve(&UPPER, x) - low) * self.open
+    }
+
+    /// The lids, the lashes, the shadow and the white at dot `(dx, dy)`.
+    fn lens(&self, dx: i32, dy: i32) -> Lens {
+        let x = (f64::from(dx) + 0.5 - self.c.0) / self.k;
+        let y = (f64::from(dy) + 0.5 - self.c.1) / self.k;
+        let dot = 1.0 / self.k;
+        if self.lashes.iter().any(|l| inside(l, (x, y))) {
+            return Lens::Ink(Part::Lid);
+        }
+        if !(-1.0..=1.0).contains(&x) {
+            return Lens::Out;
+        }
+        let (up, low) = (self.upper(x), curve(&LOWER, x));
+        if y <= up && y >= up - curve(&LID, x).max(1.2 * dot) {
+            return Lens::Ink(Part::Lid);
+        }
+        if y > up && y < low {
+            // the lid's shadow falls on the white under it
+            let under = ((y - up) / 0.22).min(1.0);
+            let edge = ((1.0 - x.abs()) / 0.25).min(1.0);
+            let lit = dither(dx, dy, 0.15 + 0.75 * under * edge);
+            // one dark dot between the white and the lids
+            let apart = y - up > dot && low - y > dot;
+            return Lens::In(lit && apart);
+        }
+        if y >= low && y <= low + (0.018f64).max(1.1 * dot) {
+            return Lens::Ink(Part::Lid);
+        }
+        if self.k >= DETAIL && (FOLD[0].0..=FOLD[4].0).contains(&x) && y < up {
+            let fold = curve(&UPPER, x) - curve(&FOLD, x);
+            if (y - fold).abs() <= 0.7 * dot {
+                return Lens::Ink(Part::Shade);
+            }
+            if y > fold && dither(dx, dy, 0.20 + 0.60 * (y - fold) / (up - fold)) {
+                return Lens::Ink(Part::Shade);
+            }
+        }
+        Lens::Out
     }
 
     /// The iris at `(ix, iy)` dots from its centre.
-    fn iris_ink(&self, ix: f64, iy: f64) -> Option<Part> {
-        let r = (ix * ix + iy * iy).sqrt();
-        if r > self.ri {
-            return None;
+    fn iris_ink(&self, ix: i32, iy: i32) -> Iris {
+        let (x, y) = (f64::from(ix), f64::from(iy));
+        let r = x.hypot(y) / self.ri;
+        if r > 1.0 {
+            return Iris::Out;
         }
-        let ring = (self.ri * 0.16).max(1.2);
-        if r >= self.ri - ring {
-            return Some(Part::Iris);
+        let gap = 1.5 / self.ri;
+        let ring = (0.07f64).max(1.2 / self.ri);
+        if r > 1.0 - gap {
+            return Iris::In(None); // the white does not touch it
         }
-        match self.sigil {
-            Some(k) => {
-                let ((x0, y0), (x1, y1)) = SIGIL_BOX;
-                let px = (x0 + x1) / 2.0 + ix / k;
-                let py = (y0 + y1) / 2.0 + iy / k;
-                inside(&SIGIL, (px, py)).then_some(Part::Sigil)
-            }
-            None => (r <= self.ri * 0.42).then_some(Part::Sigil),
+        if r > 1.0 - gap - ring {
+            return Iris::In(Some(Part::Iris));
         }
+        let Some(half) = self.sigil else {
+            return Iris::In((r <= 0.45).then_some(Part::Sigil));
+        };
+        let p = (x.abs() / half, y / half);
+        if in_sigil(p) {
+            return Iris::In(Some(Part::Sigil));
+        }
+        // dark in the pupil and round the sigil, so it is what shines
+        if p.0.hypot(p.1) < PUPIL || distance(&SIGIL, p) * half < 2.0 {
+            return Iris::In(None);
+        }
+        // fibres from the ring toward the pupil, each its own length; the
+        // lower ones catch the light
+        let turn = (y.atan2(x) / std::f64::consts::TAU + 0.5) * FIBRES;
+        let long = (turn.floor() * 2.4).sin().abs();
+        let on = self.k >= DETAIL && (turn.fract() - 0.5).abs() < 0.27 && r > 0.40 + 0.35 * long;
+        let lit = on && y > 0.0 && r > 0.72;
+        let part = if lit { Part::Iris } else { Part::Deep };
+        Iris::In(dither(ix, iy, if on { 1.0 } else { 0.2 }).then_some(part))
     }
 }
 
-/// What the lids leave at a dot.
+/// What is at a dot, the iris aside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lens {
     Out,
-    Line,
-    In,
+    Ink(Part),
+    /// Between the lids: the iris, or the white, lit or not.
+    In(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Iris {
+    Out,
+    In(Option<Part>),
 }
 
 /// The parts of a frame that only change with the size: the lids at every
@@ -195,7 +344,7 @@ struct Cache {
     lens: Vec<Lens>,
     /// The iris's half side in dots, and its square of parts.
     r: i32,
-    iris: Vec<Option<Part>>,
+    iris: Vec<Iris>,
 }
 
 impl Cache {
@@ -203,12 +352,12 @@ impl Cache {
         let (dw, dh) = (key.0 * 2, key.1 * 4);
         let lens = (0..dh)
             .flat_map(|y| (0..dw).map(move |x| (x, y)))
-            .map(|(x, y)| shape.lens((f64::from(x) + 0.5, f64::from(y) + 0.5)))
+            .map(|(x, y)| shape.lens(x, y))
             .collect();
         let r = shape.ri.ceil() as i32;
         let iris = (-r..=r)
             .flat_map(|y| (-r..=r).map(move |x| (x, y)))
-            .map(|(x, y)| shape.iris_ink(f64::from(x), f64::from(y)))
+            .map(|(x, y)| shape.iris_ink(x, y))
             .collect();
         Cache {
             key,
@@ -221,17 +370,19 @@ impl Cache {
 
     /// The part at dot `(x, y)` with the iris centred on dot `(ix, iy)`.
     fn ink(&self, x: i32, y: i32, (ix, iy): (i32, i32)) -> Option<Part> {
-        match self.lens[(y * self.dw + x) as usize] {
-            Lens::Out => None,
-            Lens::Line => Some(Part::Lid),
-            Lens::In => {
-                let (ox, oy) = (x - ix, y - iy);
-                if ox.abs() > self.r || oy.abs() > self.r {
-                    return None;
-                }
-                let side = 2 * self.r + 1;
-                self.iris[((oy + self.r) * side + ox + self.r) as usize]
-            }
+        let white = match self.lens[(y * self.dw + x) as usize] {
+            Lens::Out => return None,
+            Lens::Ink(part) => return Some(part),
+            Lens::In(lit) => lit.then_some(Part::White),
+        };
+        let (ox, oy) = (x - ix, y - iy);
+        if ox.abs() > self.r || oy.abs() > self.r {
+            return white;
+        }
+        let side = 2 * self.r + 1;
+        match self.iris[((oy + self.r) * side + ox + self.r) as usize] {
+            Iris::Out => white,
+            Iris::In(part) => part,
         }
     }
 }
@@ -255,17 +406,24 @@ fn cached(shape: &Shape, w: i32, h: i32) -> std::rc::Rc<Cache> {
 
 /// Draw the eye centred in the `w`×`h` box at `(x, y)`. False, and nothing
 /// drawn, when it does not fit.
-pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), look: Look, roles: Roles) -> bool {
+pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), look: Look) -> bool {
     let Some(shape) = Shape::new(w, h, look) else {
         return false;
     };
     let cache = cached(&shape, w, h);
-    let iris = (shape.iris.0.floor() as i32, shape.iris.1.floor() as i32);
     for cy in 0..h {
         for cx in 0..w {
-            let cell = dots::cell(cx, cy, &Part::ALL, |dx, dy| cache.ink(dx, dy, iris));
+            // A cell has one colour: where the sigil or a lid is, the rest is
+            // left out, so their edges stay
+            // sharp. The lid is in front.
+            let all = |dx, dy| cache.ink(dx, dy, shape.iris);
+            let has = |part| (0..8).any(|i| all(cx * 2 + i % 2, cy * 4 + i / 2) == Some(part));
+            let only = [Part::Lid, Part::Sigil].into_iter().find(|&p| has(p));
+            let cell = dots::cell(cx, cy, &Part::ALL, |dx, dy| {
+                all(dx, dy).filter(|&p| only.is_none_or(|o| o == p))
+            });
             if let Some((glyph, part)) = cell {
-                let st = Style::default().fg(part.color(roles));
+                let st = Style::default().fg(part.color());
                 c.set(x + cx, y + cy, glyph, st);
             }
         }
@@ -276,6 +434,24 @@ pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), look: Look, role
 /// Whether the eye at `w`×`h` cells carries the sigil, not a plain pupil.
 pub fn has_sigil(w: i32, h: i32) -> bool {
     Shape::new(w, h, Look::default()).is_some_and(|s| s.sigil.is_some())
+}
+
+/// Whether `(x, y)` is in the sigil: a wing, or the ring.
+fn in_sigil((x, y): Pt) -> bool {
+    x.hypot(y) >= PUPIL && inside(&SIGIL, (x.abs(), y))
+}
+
+/// How far `(x, y)` is from the open line `pts`.
+fn distance(pts: &[Pt], (x, y): Pt) -> f64 {
+    pts.windows(2)
+        .map(|s| {
+            let ((ax, ay), (bx, by)) = (s[0], s[1]);
+            let (dx, dy) = (bx - ax, by - ay);
+            let t = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
+            let t = t.clamp(0.0, 1.0);
+            (x - ax - t * dx).hypot(y - ay - t * dy)
+        })
+        .fold(f64::MAX, f64::min)
 }
 
 /// Even–odd rule.
@@ -343,7 +519,6 @@ impl Gaze {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::palette::FIXED;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
@@ -354,7 +529,6 @@ mod tests {
             &mut Canvas::new(&mut buf, area),
             (0, 0, i32::from(w), i32::from(h)),
             look,
-            FIXED,
         );
         (drawn, buf)
     }
@@ -366,13 +540,37 @@ mod tests {
     #[test]
     fn the_sigil_needs_room_and_a_disc_takes_its_place() {
         assert!(has_sigil(60, 16));
-        assert!(!has_sigil(30, 8));
-        let (drawn, buf) = frame(30, 8, Look::default());
-        assert!(drawn);
-        assert!(has(&buf, palette::GEASS), "a red pupil");
-        let (drawn, buf) = frame(60, 16, Look::default());
-        assert!(drawn);
-        assert!(has(&buf, palette::GEASS) && has(&buf, palette::GEASS_GLOW));
+        assert!(
+            has_sigil(30, 16),
+            "between the boxes of the smallest big Home"
+        );
+        assert!(has_sigil(23, 7) && !has_sigil(22, 7) && !has_sigil(23, 6));
+        for (w, h) in [(20, 5), (60, 16)] {
+            let (drawn, buf) = frame(w, h, Look::default());
+            assert!(drawn);
+            assert!(has(&buf, palette::GEASS) && has(&buf, palette::GEASS_GLOW));
+        }
+    }
+
+    #[test]
+    fn a_cell_of_the_sigil_is_only_the_sigil() {
+        let shape = Shape::new(60, 16, Look::default()).unwrap();
+        let cache = cached(&shape, 60, 16);
+        let (_, buf) = frame(60, 16, Look::default());
+        for (x, y) in (0..16).flat_map(|y| (0..60).map(move |x| (x, y))) {
+            if buf[(x, y)].fg != palette::GEASS {
+                continue;
+            }
+            let (cx, cy) = (i32::from(x), i32::from(y));
+            let dots = (0..8)
+                .filter(|i| {
+                    let at = (cx * 2 + i % 2, cy * 4 + i / 2);
+                    cache.ink(at.0, at.1, shape.iris) == Some(Part::Sigil)
+                })
+                .count() as u32;
+            let glyph = buf[(x, y)].symbol().chars().next().unwrap() as u32;
+            assert_eq!((glyph - 0x2800).count_ones(), dots);
+        }
     }
 
     #[test]
@@ -409,29 +607,47 @@ mod tests {
                 .collect();
             xs.iter().map(|&x| f64::from(x)).sum::<f64>() / xs.len() as f64
         };
-        assert!(red_x(&left) < 25.0 && red_x(&right) > 35.0);
+        assert!(red_x(&right) - red_x(&left) > 12.0);
+        let lids = |b: &Buffer| -> Vec<bool> {
+            let lid = palette::EYE_LID;
+            b.content().iter().map(|c| c.fg == lid).collect()
+        };
+        assert_eq!(lids(&left), lids(&right));
     }
 
     #[test]
-    fn a_shut_eye_is_one_line() {
-        let (_, buf) = frame(
-            60,
-            16,
-            Look {
-                gaze: (0.0, 0.0),
-                open: 0.0,
-            },
-        );
-        assert!(!has(&buf, palette::GEASS));
-        let rows = (0..16).filter(|&y| (0..60).any(|x| buf[(x, y)].symbol() != " "));
-        assert!(rows.count() <= 2);
+    fn a_shut_eye_shows_no_iris_and_no_white() {
+        let shut = Look {
+            open: 0.0,
+            ..Look::default()
+        };
+        let (drawn, buf) = frame(60, 16, shut);
+        assert!(drawn && has(&buf, palette::EYE_LID), "its lids");
+        for red in [palette::GEASS, palette::GEASS_GLOW, palette::GEASS_DEEP] {
+            assert!(!has(&buf, red));
+        }
+        assert!(!has(&buf, palette::EYE_WHITE));
     }
 
     #[test]
-    fn the_sigil_outline_is_closed_and_hollow_in_the_middle() {
-        assert!(inside(&SIGIL, (397.0, 340.0)), "the bottom of the ring");
-        assert!(!inside(&SIGIL, (397.0, 280.0)), "its hole");
-        assert!(inside(&SIGIL, (160.0, 112.0)), "a wing");
+    fn the_sigil_goes_round_the_pupil() {
+        assert!(in_sigil((0.0, 0.45)), "the point below");
+        assert!(in_sigil((0.80, -0.50)), "a wing");
+        assert!(in_sigil((-0.80, -0.50)), "the other");
+        assert!(!in_sigil((0.0, -0.30)), "open over the pupil");
+        let shape = Shape::new(60, 16, Look::default()).unwrap();
+        assert_eq!(shape.iris_ink(0, 0), Iris::In(None), "a dark pupil");
+    }
+
+    #[test]
+    fn the_lids_meet_at_both_corners() {
+        for x in [-1.0, 1.0] {
+            assert_eq!(curve(&UPPER, x), curve(&LOWER, x));
+        }
+        for i in -9..=9 {
+            let x = f64::from(i) / 10.0;
+            assert!(curve(&UPPER, x) < curve(&LOWER, x), "at {x}");
+        }
     }
 
     #[test]

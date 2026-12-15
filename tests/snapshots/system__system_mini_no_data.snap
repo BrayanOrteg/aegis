@@ -1,0 +1,8 @@
+---
+source: tests/system.rs
+expression: "shot(&System::default())"
+---
+CPU                          —
+GPU                          —
+RAM                          —
+VRAM                         —

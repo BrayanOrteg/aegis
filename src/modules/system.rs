@@ -1,0 +1,999 @@
+//! System: who uses the PC. Four boxes (CPU, GPU, RAM, disk) over a list
+//! with one row per app; a box filters the list by what it shows.
+//!
+//! The rows come from the hardware thread (`hw::apps`) every 2 s while this
+//! screen can be seen. The selection follows the app, not its place, and
+//! nothing here moves by itself.
+
+use super::sensors::{DASH, draw_curve, gib, heat, of_total, percent, show};
+use crate::app::{Action, FrameCtx};
+use crate::hw::apps::{App, Key};
+use crate::hw::proc::{Engine, Proc};
+use crate::hw::{self, DiskIo, Hardware, Sample, Series, Want};
+use crate::modules::energy::live;
+use crate::theme::{Role, Roles};
+use crate::ui::input::Input;
+use crate::ui::kit::{Canvas, Line};
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Modifier, Style};
+use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
+
+/// Smallest area drawn (the tab bar takes one more row).
+pub const MIN_W: u16 = 60;
+pub const MIN_H: u16 = 20;
+/// From this size the boxes have their curves; smaller, they are one line.
+pub const FULL: (u16, u16) = (92, 26);
+/// The list grows no wider: the eye would lose the row on its way to the
+/// numbers.
+const LIST_W: i32 = 120;
+
+/// What the list is about, on its box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Filter {
+    /// Everything, by CPU.
+    #[default]
+    None,
+    Cpu,
+    Gpu,
+    Ram,
+    Disk,
+}
+
+impl Filter {
+    /// In the order of the arrows.
+    const ALL: [Filter; 5] = [
+        Filter::None,
+        Filter::Cpu,
+        Filter::Gpu,
+        Filter::Ram,
+        Filter::Disk,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Filter::None | Filter::Cpu => "CPU",
+            Filter::Gpu => "GPU",
+            Filter::Ram => "RAM",
+            Filter::Disk => "Disco",
+        }
+    }
+}
+
+/// A row: an app, or one of its processes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Place {
+    app: Key,
+    pid: Option<i32>,
+}
+
+/// Where the last frame put things, for the mouse and the page keys.
+#[derive(Debug, Default)]
+struct Layout {
+    boxes: Vec<(Rect, Filter)>,
+    search: Option<Rect>,
+    rows: Vec<(Rect, Place)>,
+    /// Rows that fit.
+    page: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct System {
+    pub filter: Filter,
+    /// `None` until the first reading since the screen was opened.
+    apps: Option<Vec<App>>,
+    search: Input,
+    /// The search takes every key.
+    typing: bool,
+    /// `None` is the first row, whatever it is.
+    selected: Option<Place>,
+    /// The app whose processes show.
+    open: Option<Key>,
+    /// The selection's place in the list, for when what it was on ends.
+    at: Cell<usize>,
+    /// The first row on screen.
+    top: Cell<usize>,
+    layout: RefCell<Layout>,
+}
+
+/// What a row is made of.
+#[derive(Clone, Copy)]
+struct Row<'a> {
+    app: &'a App,
+    proc: Option<&'a Proc>,
+}
+
+impl Row<'_> {
+    fn place(&self) -> Place {
+        Place {
+            app: self.app.key.clone(),
+            pid: self.proc.map(|p| p.pid),
+        }
+    }
+
+    fn cpu(&self) -> Option<f64> {
+        self.proc.map_or(self.app.cpu, |p| p.cpu)
+    }
+
+    fn time(&self) -> Option<f64> {
+        self.proc.map_or(self.app.time, |p| Some(p.time))
+    }
+
+    fn mem(&self) -> Option<u64> {
+        self.proc.map_or(self.app.mem, |p| p.mem)
+    }
+
+    fn gpu(&self) -> Option<f64> {
+        let Some(p) = self.proc else {
+            return self.app.gpu;
+        };
+        p.gpu?.engines?.into_iter().reduce(f64::max)
+    }
+
+    fn engine(&self) -> Option<Engine> {
+        let Some(p) = self.proc else {
+            return self.app.engine;
+        };
+        let engines = p.gpu?.engines?;
+        let busy = Engine::ALL.into_iter().zip(engines);
+        busy.filter(|e| e.1 > 0.0)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|e| e.0)
+    }
+
+    fn vram(&self) -> Option<u64> {
+        self.proc.map_or(self.app.vram, |p| Some(p.gpu?.vram))
+    }
+
+    fn io(&self) -> Option<DiskIo> {
+        self.proc.map_or(self.app.io, |p| p.io)
+    }
+
+    /// What it is ordered by, as precise as it reads: two idle apps must not
+    /// swap places every 2 s for what nobody sees.
+    fn weight(&self, filter: Filter) -> (Option<i64>, u64) {
+        let tenths = |v: Option<f64>| v.map(|v| (v * 10.0).round() as i64);
+        let mem = self.mem().unwrap_or(0);
+        match filter {
+            Filter::None | Filter::Cpu => (tenths(self.cpu()), mem),
+            Filter::Gpu => (tenths(self.gpu()), self.vram().unwrap_or(0)),
+            Filter::Ram => (self.mem().map(|b| ((b + (1 << 19)) >> 20) as i64), 0),
+            Filter::Disk => (self.io().map(|d| ((d.read + d.written) / 1e3) as i64), mem),
+        }
+    }
+}
+
+fn heaviest_first(a: &Row, b: &Row, filter: Filter) -> Ordering {
+    b.weight(filter)
+        .cmp(&a.weight(filter))
+        .then_with(|| a.app.name.cmp(&b.app.name))
+        .then_with(|| a.app.key.cmp(&b.app.key))
+        .then_with(|| a.proc.map(|p| p.pid).cmp(&b.proc.map(|p| p.pid)))
+}
+
+impl System {
+    /// What this screen needs read.
+    pub fn want(&self) -> Want {
+        Want {
+            processes: true,
+            io: self.filter == Filter::Disk,
+            ..Want::default()
+        }
+    }
+
+    /// A new list. What was selected may have ended: the row that took its
+    /// place is selected.
+    pub fn apply(&mut self, apps: Vec<App>) {
+        self.apps = Some(apps);
+        let Some(place) = &self.selected else {
+            return;
+        };
+        let rows = self.rows();
+        let alive = rows.iter().any(|r| r.place() == *place);
+        if !alive {
+            let app = rows.iter().find(|r| r.app.key == place.app);
+            let next = app.or_else(|| rows.get(self.at.get().min(rows.len().saturating_sub(1))));
+            self.selected = next.map(Row::place);
+        }
+    }
+
+    /// Out of sight: what it had is old by the time it is seen again.
+    pub fn forget(&mut self) {
+        self.apps = None;
+    }
+
+    /// It was just opened and has nothing to show yet.
+    pub fn waiting(&self) -> bool {
+        self.apps.is_none()
+    }
+
+    /// The rows in order: the apps that match the search, the open one's
+    /// processes under it, and "otros" at the end.
+    fn rows(&self) -> Vec<Row<'_>> {
+        let Some(apps) = &self.apps else {
+            return Vec::new();
+        };
+        let text = self.search.text().trim().to_lowercase();
+        let found = |name: &str| name.to_lowercase().contains(&text);
+        let mut list: Vec<Row> = apps
+            .iter()
+            .filter(|a| match a.key {
+                Key::Rest => text.is_empty(),
+                _ => found(&a.name) || a.procs.iter().any(|p| found(&p.name)),
+            })
+            .map(|app| Row { app, proc: None })
+            .collect();
+        list.sort_by(|a, b| {
+            let last = |r: &Row| r.app.key == Key::Rest;
+            last(a)
+                .cmp(&last(b))
+                .then_with(|| heaviest_first(a, b, self.filter))
+        });
+        if let Some(i) = list
+            .iter()
+            .position(|r| Some(&r.app.key) == self.open.as_ref())
+        {
+            let app = list[i].app;
+            let mut procs: Vec<Row> = app
+                .procs
+                .iter()
+                .map(|p| Row { app, proc: Some(p) })
+                .collect();
+            procs.sort_by(|a, b| heaviest_first(a, b, self.filter));
+            list.splice(i + 1..i + 1, procs);
+        }
+        list
+    }
+
+    /// The selection's place in `rows`.
+    fn index(&self, rows: &[Row]) -> usize {
+        self.selected
+            .as_ref()
+            .and_then(|p| rows.iter().position(|r| r.place() == *p))
+            .unwrap_or(0)
+    }
+
+    pub fn on_key(&mut self, k: KeyEvent) -> Action {
+        let page = self.layout.borrow().page.max(1) as isize;
+        match k.code {
+            KeyCode::Up => return self.step(-1),
+            KeyCode::Down => return self.step(1),
+            KeyCode::PageUp => return self.step(-page),
+            KeyCode::PageDown => return self.step(page),
+            _ => {}
+        }
+        if self.typing {
+            return self.type_key(k);
+        }
+        match k.code {
+            KeyCode::Char('/') => {
+                self.typing = true;
+                Action::Redraw
+            }
+            KeyCode::Left => self.turn(-1),
+            KeyCode::Right => self.turn(1),
+            KeyCode::Home => self.step(isize::MIN),
+            KeyCode::End => self.step(isize::MAX),
+            KeyCode::Enter => self.unfold(),
+            KeyCode::Esc | KeyCode::Backspace => self.undo(),
+            _ => Action::Ignored,
+        }
+    }
+
+    /// The search takes every key, so that a `q` or a `4` is text.
+    fn type_key(&mut self, k: KeyEvent) -> Action {
+        match k.code {
+            KeyCode::Esc => {
+                self.typing = false;
+                self.search.clear();
+            }
+            KeyCode::Enter => self.typing = false,
+            _ if self.search.on_key(k) => {}
+            _ => return Action::None,
+        }
+        if k.code != KeyCode::Enter {
+            self.selected = None;
+        }
+        Action::Redraw
+    }
+
+    /// Esc undoes one thing: the search, the open app, the filter. With
+    /// nothing to undo it is not used, and the app goes Home.
+    fn undo(&mut self) -> Action {
+        match self.undoes() {
+            Undo::Search => {
+                self.search.clear();
+                self.selected = None;
+            }
+            Undo::Open => {
+                // its processes go; the selection stays on the app
+                if let Some(p) = &mut self.selected
+                    && Some(&p.app) == self.open.as_ref()
+                {
+                    p.pid = None;
+                }
+                self.open = None;
+            }
+            Undo::Filter => self.set_filter(Filter::None),
+            Undo::Nothing => return Action::Ignored,
+        }
+        Action::Redraw
+    }
+
+    fn undoes(&self) -> Undo {
+        if self.typing || !self.search.is_empty() {
+            Undo::Search
+        } else if self.open.is_some() {
+            Undo::Open
+        } else if self.filter != Filter::None {
+            Undo::Filter
+        } else {
+            Undo::Nothing
+        }
+    }
+
+    /// Another box, and its heaviest app first.
+    fn set_filter(&mut self, filter: Filter) {
+        self.filter = filter;
+        self.selected = None;
+    }
+
+    fn turn(&mut self, by: isize) -> Action {
+        let at = Filter::ALL.iter().position(|&f| f == self.filter);
+        let to = at.unwrap_or(0).checked_add_signed(by);
+        match to.and_then(|i| Filter::ALL.get(i)) {
+            Some(&f) => {
+                self.set_filter(f);
+                Action::Redraw
+            }
+            None => Action::None,
+        }
+    }
+
+    fn step(&mut self, by: isize) -> Action {
+        let rows = self.rows();
+        let Some(last) = rows.len().checked_sub(1) else {
+            return Action::None;
+        };
+        let to = self.index(&rows).saturating_add_signed(by).min(last);
+        let place = rows[to].place();
+        self.at.set(to);
+        self.selected = Some(place);
+        Action::Redraw
+    }
+
+    /// Shows the processes of the selected app, or hides them.
+    fn unfold(&mut self) -> Action {
+        let rows = self.rows();
+        let Some(row) = rows.get(self.index(&rows)) else {
+            return Action::None;
+        };
+        let key = row.app.key.clone();
+        self.selected = Some(Place {
+            app: key.clone(),
+            pid: None,
+        });
+        self.open = (self.open.as_ref() != Some(&key)).then_some(key);
+        Action::Redraw
+    }
+
+    pub fn on_wheel(&mut self, down: bool) -> Action {
+        self.step(if down { 1 } else { -1 })
+    }
+
+    /// A click on a box filters by it, or stops; on a row, selects it; twice,
+    /// it is Enter. Returns whether anything was there.
+    pub fn on_click(&mut self, col: u16, row: u16, double: bool) -> bool {
+        let at = Position::new(col, row);
+        let layout = self.layout.borrow();
+        let on_box = layout.boxes.iter().find(|b| b.0.contains(at)).map(|b| b.1);
+        let on_row = layout.rows.iter().find(|r| r.0.contains(at));
+        let on_row = on_row.map(|r| r.1.clone());
+        let on_search = layout.search.is_some_and(|r| r.contains(at));
+        drop(layout);
+        if let Some(filter) = on_box {
+            self.set_filter(if filter == self.filter {
+                Filter::None
+            } else {
+                filter
+            });
+        } else if on_search {
+            self.typing = true;
+        } else if on_row.is_some() {
+            if double {
+                // what the first click chose, even if it moved since
+                self.unfold();
+            } else {
+                self.selected = on_row;
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// The always-on-top window: who uses the most of each thing.
+    pub fn render_mini(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, hw: &Hardware) {
+        let roles = ctx.theme.roles();
+        let old = hw.stale(ctx.now.timestamp()).is_some();
+        let mut c = Canvas::new(f.buffer_mut(), area);
+        let st = |r: Role| Style::default().fg(roles.get(r));
+        let apps = self.apps.as_deref().unwrap_or_default();
+        let top = |of: fn(&App) -> Option<f64>| {
+            apps.iter()
+                .filter(|a| a.key != Key::Rest)
+                .filter_map(|a| Some((a, of(a)?)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+        };
+        let load = |v: f64| format!("{v:.0} %");
+        let memory = |v: f64| size(v as u64);
+        type Line<'a> = (
+            &'a str,
+            Option<(&'a App, f64)>,
+            f64,
+            fn(f64) -> String,
+            Role,
+        );
+        let lines: [Line; 4] = [
+            ("CPU", top(|a| a.cpu), 0.5, load, Role::Ok),
+            ("GPU", top(|a| a.gpu), 0.5, load, Role::Ok),
+            (
+                "RAM",
+                top(|a| Some(a.mem? as f64)),
+                1e6,
+                memory,
+                Role::Highlight,
+            ),
+            (
+                "VRAM",
+                top(|a| Some(a.vram? as f64)),
+                1e6,
+                memory,
+                Role::Highlight,
+            ),
+        ];
+        for (y, (label, top, least, text, role)) in (0..).zip(lines) {
+            c.text(0, y, label, st(Role::Dim));
+            // nobody uses it
+            let Some((app, v)) = top.filter(|t| t.1 >= least) else {
+                c.text(29, y, DASH, st(Role::Dim));
+                continue;
+            };
+            let value = text(v);
+            let end = 30 - value.chars().count() as i32;
+            let (name, role) = if old {
+                (Role::Dim, Role::Dim)
+            } else {
+                (Role::Fg, role)
+            };
+            c.text(5, y, &fit(&app.name, (end - 6) as usize), st(name));
+            let bold = st(role).add_modifier(Modifier::BOLD);
+            c.text(end, y, &value, bold);
+        }
+    }
+
+    pub fn render(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, hw: &Hardware) {
+        let (w, h) = (i32::from(area.width), i32::from(area.height));
+        let mut p = Painter {
+            c: Canvas::new(f.buffer_mut(), area),
+            roles: ctx.theme.roles(),
+            area,
+            hw,
+            now: ctx.now.timestamp(),
+            old: hw.stale(ctx.now.timestamp()),
+            layout: Layout::default(),
+        };
+        p.frame(w, h, &live::clock(ctx));
+        let full = area.width >= FULL.0 && area.height >= FULL.1;
+        let mut y = 1;
+        y += if full {
+            p.boxes(self, w, 4 + ((h - 22) / 4).clamp(2, 5))
+        } else {
+            p.summary(self, w)
+        };
+        let rows = self.rows();
+        let lw = (w - 4).min(LIST_W);
+        p.title(self, &rows, y, lw);
+        p.list(self, &rows, y + 1, lw, (h - y - 3).max(0));
+        p.keys(self, w, h);
+        *self.layout.borrow_mut() = p.layout;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Undo {
+    Search,
+    Open,
+    Filter,
+    Nothing,
+}
+
+/// A column: its title, its width, and its text for a row.
+struct Column {
+    title: &'static str,
+    w: i32,
+    text: fn(&Row, &Sample) -> String,
+    role: Role,
+}
+
+const fn column(
+    title: &'static str,
+    w: i32,
+    role: Role,
+    text: fn(&Row, &Sample) -> String,
+) -> Column {
+    Column {
+        title,
+        w,
+        text,
+        role,
+    }
+}
+
+const CPU: Column = column("CPU %", 8, Role::Ok, |r, _| tenths(r.cpu()));
+const GPU: Column = column("GPU %", 8, Role::Ok, |r, _| tenths(r.gpu()));
+const RAM: Column = column("RAM aprox.", 12, Role::Highlight, |r, _| bytes(r.mem()));
+const VRAM: Column = column("VRAM aprox.", 13, Role::Highlight, |r, _| bytes(r.vram()));
+const COUNT: Column = column("Procesos", 10, Role::Fg, |r, _| {
+    match (r.proc, &r.app.key) {
+        (Some(_), _) => String::new(),
+        (_, Key::Rest) => DASH.into(),
+        _ => r.app.procs.len().to_string(),
+    }
+});
+const TIME: Column = column("Tiempo CPU", 14, Role::Fg, |r, _| {
+    r.time().map_or(DASH.into(), duration)
+});
+const ENGINE: Column = column("Motor", 10, Role::Fg, |r, _| {
+    let name = r.engine().map(|e| match e {
+        Engine::Graphics => "3D",
+        Engine::Compute => "cómputo",
+        Engine::Video => "vídeo",
+        Engine::Copy => "copia",
+    });
+    // without an engine: it does nothing, or nobody can tell
+    name.unwrap_or(if r.gpu() == Some(0.0) { "" } else { DASH })
+        .into()
+});
+const SHARE: Column = column("% del total", 13, Role::Fg, |r, s| {
+    tenths(percent(r.mem(), s.ram.total))
+});
+const READ: Column = column("Leído/s", 12, Role::Info, |r, _| {
+    r.io().map_or(DASH.into(), |d| rate(d.read))
+});
+const WRITTEN: Column = column("Escrito/s", 12, Role::Info, |r, _| {
+    r.io().map_or(DASH.into(), |d| rate(d.written))
+});
+
+fn columns(f: Filter) -> [Option<Column>; 3] {
+    match f {
+        Filter::None => [Some(CPU), Some(RAM), Some(GPU)],
+        Filter::Cpu => [Some(CPU), Some(COUNT), Some(TIME)],
+        Filter::Gpu => [Some(GPU), Some(VRAM), Some(ENGINE)],
+        Filter::Ram => [Some(RAM), Some(SHARE), Some(COUNT)],
+        Filter::Disk => [Some(READ), Some(WRITTEN), None],
+    }
+}
+
+fn tenths(v: Option<f64>) -> String {
+    v.map_or(DASH.into(), |v| format!("{v:.1}"))
+}
+
+fn bytes(b: Option<u64>) -> String {
+    b.map_or(DASH.into(), size)
+}
+
+/// `3.5 GiB`, `141 MiB`.
+fn size(b: u64) -> String {
+    const MIB: f64 = (1 << 20) as f64;
+    let mib = b as f64 / MIB;
+    if mib < 1000.0 {
+        format!("{mib:.0} MiB")
+    } else {
+        format!("{} GiB", gib(b))
+    }
+}
+
+/// `0`, `12 kB/s`, `3.4 MB/s`.
+fn rate(per_s: f64) -> String {
+    match per_s {
+        v if v < 500.0 => "0".into(),
+        v if v < 1e6 => format!("{:.0} kB/s", v / 1e3),
+        v if v < 1e9 => format!("{:.1} MB/s", v / 1e6),
+        v => format!("{:.2} GB/s", v / 1e9),
+    }
+}
+
+/// `12 s`, `4 min 5 s`, `3 h 20 min`.
+fn duration(s: f64) -> String {
+    let s = s as u64;
+    match (s / 3600, s / 60 % 60, s % 60) {
+        (0, 0, s) => format!("{s} s"),
+        (0, m, s) => format!("{m} min {s} s"),
+        (h, m, _) => format!("{h} h {m} min"),
+    }
+}
+
+/// `text` in `n` cells, with `…` when it is cut.
+fn fit(text: &str, n: usize) -> String {
+    if text.chars().count() <= n {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(n.saturating_sub(1)).collect();
+    cut + "…"
+}
+
+struct Painter<'a> {
+    c: Canvas<'a>,
+    roles: Roles,
+    area: Rect,
+    hw: &'a Hardware,
+    now: i64,
+    /// Seconds since the hardware last answered, when that is too long ago.
+    old: Option<i64>,
+    layout: Layout,
+}
+
+impl Painter<'_> {
+    fn st(&self, r: Role) -> Style {
+        Style::default().fg(self.roles.get(r))
+    }
+
+    fn text(&mut self, x: i32, y: i32, s: &str, r: Role) -> i32 {
+        let st = self.st(r);
+        self.c.text(x, y, s, st);
+        x + s.chars().count() as i32
+    }
+
+    fn text_b(&mut self, x: i32, y: i32, s: &str, r: Role) -> i32 {
+        let st = self.st(r).add_modifier(Modifier::BOLD);
+        self.c.text(x, y, s, st);
+        x + s.chars().count() as i32
+    }
+
+    fn rect(&self, x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rect::new(
+            self.area.x + x as u16,
+            self.area.y + y as u16,
+            w.max(0) as u16,
+            h as u16,
+        )
+    }
+
+    /// A value's role; dimmed when the reading is old or missing.
+    fn fresh(&self, text: &str, r: Role) -> Role {
+        if self.old.is_some() || text == DASH {
+            Role::Dim
+        } else {
+            r
+        }
+    }
+
+    fn frame(&mut self, w: i32, h: i32, clock: &str) {
+        let border = self.st(Role::Border);
+        self.c.boxed(0, 0, w, h, Line::Round, border);
+        self.text_b(2, 0, " aegis ", Role::Accent);
+        let right = format!(" {clock} ");
+        self.text(w - 2 - right.chars().count() as i32, 0, &right, Role::Dim);
+    }
+
+    /// The four boxes, `h` rows tall; returns `h`.
+    fn boxes(&mut self, s: &System, w: i32, h: i32) -> i32 {
+        let empty = Sample::default();
+        let hw = self.hw;
+        let last = hw.last.as_ref().unwrap_or(&empty);
+        let (io, gpu) = (last.disk_io, &last.gpu);
+        let moved = |v: Option<f64>| v.map_or(DASH.into(), rate);
+        let temp = |t: Option<f64>| (show(t, "°C"), t.map_or(Role::Dim, |t| heat(t, false)));
+        let ram = percent(last.ram.used, last.ram.total);
+        let swap = last.ram.swap.map_or(DASH.into(), gib);
+        let free = last
+            .space
+            .map(|v| format!(" {} libres ", size(v.available)));
+        let count: usize = s.apps.iter().flatten().map(|a| a.procs.len()).sum();
+        let procs = match count {
+            0 => String::new(),
+            n => format!("{n} procesos"),
+        };
+
+        let gap = 1;
+        let bw = (w - 4 - 3 * gap) / 4;
+        for (i, filter) in (0..).zip(&Filter::ALL[1..]) {
+            let x = 2 + i * (bw + gap);
+            // the last one takes what does not divide evenly
+            let bw = if i == 3 { w - 2 - x } else { bw };
+            let (ix, iw) = (x + 2, bw - 4);
+            let on = *filter == s.filter;
+            let edge = self.st(if on { Role::Accent } else { Role::Border });
+            let line = if on { Line::Heavy } else { Line::Round };
+            self.c.boxed(x, 1, bw, h, line, edge);
+            let name = format!(" {} ", filter.name());
+            self.text_b(x + 2, 1, &name, if on { Role::Accent } else { Role::Fg });
+            let rect = self.rect(x, 1, bw, h);
+            self.layout.boxes.push((rect, *filter));
+
+            // two lines, each with a value at the left and another at the right
+            let none = || (String::new(), Role::Dim);
+            let (first, right, second) = match filter {
+                Filter::Gpu => (
+                    (show(gpu.load, "%"), Role::Ok),
+                    temp(gpu.edge),
+                    (of_total(gpu.vram_used, gpu.vram_total), Role::Highlight),
+                ),
+                Filter::Ram => (
+                    (of_total(last.ram.used, last.ram.total), Role::Highlight),
+                    none(),
+                    (format!("{} · swap {swap}", show(ram, "%")), Role::Dim),
+                ),
+                Filter::Disk => (
+                    (format!("lee {}", moved(io.map(|d| d.read))), Role::Info),
+                    none(),
+                    (
+                        format!("escribe {}", moved(io.map(|d| d.written))),
+                        Role::Info,
+                    ),
+                ),
+                Filter::None | Filter::Cpu => (
+                    (show(last.cpu.load, "%"), Role::Ok),
+                    temp(last.cpu.temp),
+                    (procs.clone(), Role::Dim),
+                ),
+            };
+            let role = self.fresh(&first.0, first.1);
+            self.text_b(ix, 2, &first.0, role);
+            let role = self.fresh(&right.0, right.1);
+            let rx = ix + iw - right.0.chars().count() as i32;
+            self.text_b(rx, 2, &right.0, role);
+            let role = self.fresh(&second.0, second.1);
+            self.text(ix, 3, &second.0, role);
+            if *filter == Filter::Disk
+                && let Some(free) = &free
+            {
+                let fx = x + bw - 2 - free.chars().count() as i32;
+                self.text(fx, h, free, Role::Dim);
+            }
+
+            let curve = self.curve(*filter, last, iw.max(0) as usize);
+            draw_curve(&mut self.c, self.roles, &curve, (ix, h - 1), h - 4);
+        }
+        h
+    }
+
+    /// The last ten minutes of what a box shows.
+    fn curve(&self, f: Filter, last: &Sample, n: usize) -> Vec<Option<(f64, Role)>> {
+        let peak = |s: Series, least: f64| {
+            let values = self.hw.history.series(s).filter_map(|p| p.1);
+            values.fold(least, f64::max)
+        };
+        let (series, top, role) = match f {
+            Filter::None | Filter::Cpu => (Series::CpuLoad, 100.0, Role::Ok),
+            Filter::Gpu => (Series::GpuLoad, 100.0, Role::Ok),
+            Filter::Ram => {
+                let all = last.ram.total.map_or(f64::MAX, |b| b as f64);
+                (Series::Ram, all, Role::Highlight)
+            }
+            // no disk says how fast it can be: these minutes' most
+            Filter::Disk => (Series::DiskIo, peak(Series::DiskIo, 10e6), Role::Info),
+        };
+        let span = hw::KEPT as f64 * hw::EVERY;
+        let points = self.hw.history.series(series);
+        hw::columns(points, self.now, span, n, hw::MAX_GAP)
+            .into_iter()
+            .map(|v| v.map(|v| (v / top, role)))
+            .collect()
+    }
+
+    /// The boxes in one line, where they do not fit; returns its height.
+    fn summary(&mut self, s: &System, w: i32) -> i32 {
+        let empty = Sample::default();
+        let hw = self.hw;
+        let last = hw.last.as_ref().unwrap_or(&empty);
+        let degrees = |t: Option<f64>| t.map_or(DASH.into(), |t| format!("{t:.0}°"));
+        let cpu = format!("{} {}", show(last.cpu.load, "%"), degrees(last.cpu.temp));
+        let gpu = format!("{} {}", show(last.gpu.load, "%"), degrees(last.gpu.edge));
+        let ram = show(percent(last.ram.used, last.ram.total), "%");
+        let free = last.space.map_or(DASH.into(), |v| size(v.available));
+        let values = [
+            (cpu, Role::Ok),
+            (gpu, Role::Ok),
+            (ram, Role::Highlight),
+            (free, Role::Info),
+        ];
+        // columns of a fixed width, so a longer number moves nothing
+        let cw = (w - 4) / 4;
+        for (i, (filter, (value, role))) in (0..).zip(Filter::ALL[1..].iter().zip(values)) {
+            let x = 2 + i * cw;
+            let on = *filter == s.filter;
+            let mut name = self.st(if on { Role::Accent } else { Role::Dim });
+            if on {
+                name = name.add_modifier(Modifier::BOLD | Modifier::REVERSED);
+            }
+            self.c.text(x, 1, filter.name(), name);
+            let vx = x + filter.name().chars().count() as i32 + 1;
+            let role = self.fresh(&value, role);
+            self.text(vx, 1, &value, role);
+            let rect = self.rect(x, 1, cw, 1);
+            self.layout.boxes.push((rect, *filter));
+        }
+        1
+    }
+
+    /// What the list is, how old when it is, and the search.
+    fn title(&mut self, s: &System, rows: &[Row], y: i32, w: i32) {
+        if let Some(age) = self.old {
+            let text = format!("no responde · último dato hace {age} s");
+            self.text(2, y, &text, Role::Warn);
+        } else if s.waiting() {
+            self.text(2, y, "leyendo los procesos…", Role::Dim);
+        } else {
+            let x = self.text_b(2, y, "Apps", Role::Fg);
+            let apps = rows.iter().filter(|r| r.proc.is_none());
+            let n = apps.filter(|r| r.app.key != Key::Rest).count();
+            let by = match s.filter {
+                Filter::Disk => "disco",
+                f => f.name(),
+            };
+            self.text(x, y, &format!(" por {by} · {n}"), Role::Dim);
+        }
+        let (text, role) = if s.typing {
+            // the end of a long one, where it is being written
+            let text = s.search.text();
+            let n = text.chars().count();
+            let tail: String = text.chars().skip(n.saturating_sub(20)).collect();
+            (format!("/ {tail}▏"), Role::Accent)
+        } else if s.search.is_empty() {
+            ("/ buscar".into(), Role::Dim)
+        } else {
+            (format!("/ {}", fit(s.search.text(), 20)), Role::Accent)
+        };
+        let n = text.chars().count() as i32;
+        let x = 1 + w - n; // over the last column's end
+        self.text(x, y, &text, role);
+        self.layout.search = Some(self.rect(x, y, n, 1));
+    }
+
+    /// The columns' titles at `y`, and under them the rows that fit in
+    /// `room`, the selected one always among them.
+    fn list(&mut self, s: &System, rows: &[Row], y: i32, w: i32, room: i32) {
+        let empty = Sample::default();
+        let hw = self.hw;
+        let last = hw.last.as_ref().unwrap_or(&empty);
+        let columns: Vec<Column> = columns(s.filter).into_iter().flatten().collect();
+        let name_w = w - columns.iter().map(|c| c.w).sum::<i32>();
+        self.text(3, y, "App", Role::Dim);
+        let mut end = 2 + name_w;
+        for (i, c) in columns.iter().enumerate() {
+            end += c.w;
+            let x = end - 1 - c.title.chars().count() as i32;
+            // the first is what orders the list
+            let role = if i == 0 { Role::Fg } else { Role::Dim };
+            self.text(x, y, c.title, role);
+        }
+
+        // "otros" keeps the last line, however long the list is.
+        let room = room.max(0) as usize;
+        let pinned = rows.last().is_some_and(|r| r.app.key == Key::Rest);
+        let long = rows.len() - usize::from(pinned);
+        let page = room.saturating_sub(usize::from(pinned));
+        self.layout.page = page;
+        let at = s.index(rows);
+        s.at.set(at);
+        let end = long.saturating_sub(page);
+        let top = match s.top.get().min(end) {
+            _ if at >= long => end, // past them all, on "otros"
+            top => top.min(at).max((at + 1).saturating_sub(page)),
+        };
+        s.top.set(top);
+        let shown = (top..long).take(page);
+        let rest = pinned.then_some(long).filter(|_| room > 0);
+        for (line, i) in (0..).zip(shown.chain(rest)) {
+            let row = &rows[i];
+            let ry = y + 1 + line;
+            let on = i == at;
+            let rest = i == long;
+            let name = match row.proc {
+                Some(p) => format!("  {} {}", p.pid, p.name),
+                None => row.app.name.clone(),
+            };
+            let role = if rest || row.proc.is_some() {
+                Role::Dim
+            } else {
+                Role::Fg
+            };
+            let name = fit(&name, (name_w - 2).max(0) as usize);
+            if on {
+                // the window draws no background: a mark, and its own colour
+                self.text_b(2, ry, "›", Role::Accent);
+            }
+            self.cell(3, ry, &name, role, on);
+            let mut end = 2 + name_w;
+            for (k, c) in columns.iter().enumerate() {
+                end += c.w;
+                let text = (c.text)(row, last);
+                let idle = matches!(text.as_str(), "0.0" | "0" | "0 MiB" | DASH);
+                let role = match () {
+                    _ if idle => Role::Off,
+                    _ if rest || self.old.is_some() => Role::Dim,
+                    _ if k == 0 || row.proc.is_none() => c.role,
+                    _ => Role::Dim,
+                };
+                self.cell(end - 1 - text.chars().count() as i32, ry, &text, role, on);
+            }
+            let rect = self.rect(2, ry, w, 1);
+            self.layout.rows.push((rect, row.place()));
+        }
+        if rows.is_empty() && !s.waiting() {
+            self.text(3, y + 1, "ninguna app con ese nombre", Role::Dim);
+        }
+    }
+
+    /// Text of a row; in the selection's colour when it is the selected one.
+    fn cell(&mut self, x: i32, y: i32, text: &str, role: Role, on: bool) {
+        let st = if on {
+            self.st(Role::Accent).add_modifier(Modifier::BOLD)
+        } else {
+            self.st(role)
+        };
+        self.c.text(x, y, text, st);
+    }
+
+    /// The bottom edge: the keys, with what Esc would do now, and which rows
+    /// show when they do not all fit.
+    fn keys(&mut self, s: &System, w: i32, h: i32) {
+        let esc = match s.undoes() {
+            Undo::Search => "esc borrar búsqueda",
+            Undo::Open => "esc plegar",
+            Undo::Filter => "esc quitar filtro",
+            Undo::Nothing => "esc inicio",
+        };
+        let options = if s.typing {
+            vec![format!(" ⏎ aceptar · ↑↓ elegir · {esc} ")]
+        } else {
+            let enter = match s.undoes() {
+                Undo::Open => "",
+                _ => "⏎ desplegar · ",
+            };
+            vec![
+                format!(" ←→ filtrar · ↑↓ elegir · {enter}/ buscar · r leer · {esc} · q salir "),
+                format!(" ←→ filtrar · {enter}/ buscar · {esc} · q salir "),
+                format!(" ←→ filtrar · / buscar · {esc} "),
+                format!(" / buscar · {esc} "),
+            ]
+        };
+        let rows = s.rows();
+        let long = rows.iter().filter(|r| r.app.key != Key::Rest).count();
+        let (top, page) = (s.top.get(), self.layout.page);
+        let shown = if long > page && page > 0 {
+            format!(" {}–{} de {long} ", top + 1, (top + page).min(long))
+        } else {
+            String::new()
+        };
+        let n = shown.chars().count() as i32;
+        self.text(w - 2 - n, h - 1, &shown, Role::Dim);
+        let fits = |t: &&String| (t.chars().count() as i32) <= w - 4 - n;
+        if let Some(text) = options.iter().find(fits) {
+            self.text(2, h - 1, text, Role::Dim);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_read_short() {
+        assert_eq!(size(141 << 20), "141 MiB");
+        assert_eq!(size(3578 << 20), "3.5 GiB");
+        assert_eq!(size(1010 << 20), "1.0 GiB");
+        assert_eq!(rate(0.0), "0");
+        assert_eq!(rate(12_300.0), "12 kB/s");
+        assert_eq!(rate(3.44e6), "3.4 MB/s");
+        assert_eq!(duration(12.9), "12 s");
+        assert_eq!(duration(245.0), "4 min 5 s");
+        assert_eq!(duration(12_000.0), "3 h 20 min");
+        assert_eq!(fit("gpu-screen-recorder", 10), "gpu-scree…");
+    }
+}

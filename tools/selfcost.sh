@@ -11,23 +11,26 @@
 # every frame, in each view. Deterministic, ~3 min, no quiet box needed.
 #
 # Criterion, per view: < 0.1 % of one core when hidden or unfocused (it must
-# idle), < 1 % on every visible screen. A fully busy core on this CPU is
+# idle), < 1 % on every visible screen, < 2 % on System. A fully busy core on this CPU is
 # ~10-15 W, so 1 % bounds the effect near 0.15 W, an order below the plan's
 # 2 W. LIMIT overrides every per-view limit. Not counted: the terminal that
 # renders the bytes (reported as bytes/s).
 #
-# --app [hidden|shown]: measure an already running aegis-app, found via
+# VIEWS="system sys-disk" measures only those.
+#
+# --app [hidden|shown|system]: measure an already running aegis-app, found via
 # aegis-app.service, instead of starting one; it sends no keys or signals.
 set -u
 BIN=${BIN:-$HOME/.local/bin/aegis}
 SECS=${SECS:-30}
 LIMIT=${LIMIT:-}
+export VIEWS=${VIEWS:-}
 COLS=${COLS:-100}
 ROWS=${ROWS:-30}
 
 if [ "${1:-}" = --app ]; then
   label=${2:-shown}
-  case $label in hidden|shown) ;; *) echo "ABORT: --app takes 'hidden' or 'shown', not '$label'"; exit 2 ;; esac
+  case $label in hidden|shown|system) ;; *) echo "ABORT: --app takes 'hidden', 'shown' or 'system', not '$label'"; exit 2 ;; esac
   pid=$(systemctl --user show -p MainPID --value aegis-app.service 2>/dev/null)
   case $pid in
     ''|0|*[!0-9]*) echo "ABORT: aegis-app.service is not running (MainPID='${pid:-empty}')"; exit 2 ;;
@@ -36,7 +39,7 @@ if [ "${1:-}" = --app ]; then
 import os, sys, time
 pid, label, secs = int(sys.argv[1]), sys.argv[2], float(sys.argv[3])
 override = float(sys.argv[4]) if sys.argv[4] else None
-lim = override if override is not None else (0.1 if label == 'hidden' else 1.0)
+lim = override if override is not None else {'hidden': 0.1, 'shown': 1.0, 'system': 2.0}[label]
 tck = os.sysconf('SC_CLK_TCK')
 
 def cpu():
@@ -46,7 +49,7 @@ def cpu():
 def rss():
     return int(next(l.split()[1] for l in open(f'/proc/{pid}/status') if l.startswith('VmRSS'))) / 1024
 
-where = 'hidden' if label == 'hidden' else 'on the screen you want measured'
+where = {'hidden': 'hidden', 'shown': 'on the screen you want measured', 'system': 'on System'}[label]
 print(f"pid {pid}: keep the window {where} for the whole {secs:.0f}s run; no keys are sent.")
 try:
     t0, c0 = time.time(), cpu()
@@ -82,6 +85,8 @@ views = (
     ('cal-month', (b'1m',), 1.0),
     ('chart', (b'1a',), 1.0),
     ('sensors', (b'3',), 1.0),
+    ('system', (b'2',), 2.0),             # it reads every process
+    ('sys-disk', (b'2\x1b[C\x1b[C\x1b[C\x1b[C',), 2.0),  # and its disk traffic
 )
 
 def arm(keys):
@@ -118,6 +123,8 @@ def arm(keys):
         drain(time.time() + 0.2)
     return 100 * (c1 - c0) / (t1 - t0), n / (t1 - t0), int(rss) / 1024
 
+only = os.environ['VIEWS'].split()
+views = [v for v in views if not only or v[0] in only]
 print(f"{cols}x{rows}")
 print(f"{'view':<10}{'core %':>8}{'term B/s':>10}{'RSS MB':>8}{'limit':>7}  ok")
 rows_out = []

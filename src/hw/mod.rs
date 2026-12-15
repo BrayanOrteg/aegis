@@ -4,8 +4,10 @@
 //! The watts are not here: they come from the sampler's CSV, the one source
 //! of power for every screen.
 
+pub mod apps;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod proc;
 #[cfg(windows)]
 pub mod windows;
 
@@ -124,6 +126,10 @@ pub struct Want {
     /// What only Sensors shows: the threads, and the GPU's hottest spot,
     /// memory temperature, clock and load, fan, voltage and power limit.
     pub detail: bool,
+    /// The processes, as apps.
+    pub processes: bool,
+    /// With the processes, what each does with the disk.
+    pub io: bool,
 }
 
 /// What the app asks of the hardware thread.
@@ -136,7 +142,8 @@ pub enum Request {
 }
 
 /// Starts the thread that reads the hardware, whatever the screen, and sends
-/// each reading as `ModuleEvent::Hardware`. It is apart from the one that
+/// each reading as `ModuleEvent::Hardware`, and the apps after it while they
+/// are wanted, as `ModuleEvent::Processes`. It is apart from the one that
 /// reads the files so that a GPU that does not answer cannot stop the watts.
 /// It ends when the app does.
 #[cfg(any(target_os = "linux", windows))]
@@ -169,8 +176,16 @@ fn run(tx: Sender<ModuleEvent>, asked: &std::sync::mpsc::Receiver<Request>) {
     loop {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let sample = reader.read(now.unwrap_or_default().as_secs_f64(), want);
+        let totals = apps::Totals::from(&sample);
         if tx.send(ModuleEvent::Hardware(Box::new(sample))).is_err() {
             return;
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        if let Some(procs) = reader.processes(now.unwrap_or_default().as_secs_f64(), want) {
+            let apps = apps::group(&procs, &totals);
+            if tx.send(ModuleEvent::Processes(apps)).is_err() {
+                return;
+            }
         }
         let done = Instant::now();
         loop {
@@ -178,7 +193,8 @@ fn run(tx: Sender<ModuleEvent>, asked: &std::sync::mpsc::Receiver<Request>) {
             match asked.recv_timeout(left) {
                 Ok(Request::Refresh) => wait = SOON,
                 Ok(Request::Want(w)) => {
-                    if w.detail && !want.detail {
+                    let new = |f: fn(&Want) -> bool| f(&w) && !f(&want);
+                    if new(|w| w.detail) || new(|w| w.processes) || new(|w| w.io) {
                         wait = SOON;
                     }
                     want = w;

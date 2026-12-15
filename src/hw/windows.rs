@@ -146,6 +146,11 @@ impl Reader {
         }
     }
 
+    /// Not read yet on Windows: its System tab is dimmed.
+    pub fn processes(&mut self, _now: f64, _want: Want) -> Option<Vec<super::proc::Proc>> {
+        None
+    }
+
     fn gpu(&mut self, now: f64, detail: bool) -> Gpu {
         let Some(card) = &self.gpu else {
             return Gpu::default();
@@ -841,7 +846,10 @@ mod tests {
     #[test]
     fn the_reader_reads_this_pc() {
         let mut reader = Reader::new();
-        let detail = Want { detail: true };
+        let detail = Want {
+            detail: true,
+            ..Want::default()
+        };
         let first = reader.read(1000.0, detail);
         assert_eq!(first.t, 1000);
         assert_eq!((first.cpu.load, first.disk_io), (None, None), "no rates");

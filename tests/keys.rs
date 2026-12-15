@@ -271,7 +271,12 @@ fn a_reading_is_drawn_only_where_it_shows() {
 fn the_hardware_thread_is_told_what_the_screen_needs() {
     let (mut a, asked) = app_and_hardware();
     let mut h = Fake::new();
-    let detail = |detail| Request::Want(hw::Want { detail });
+    let detail = |detail| {
+        Request::Want(hw::Want {
+            detail,
+            ..hw::Want::default()
+        })
+    };
     a.ask(false);
     assert!(asked.try_recv().is_err(), "Home needs nothing more");
     a.on_event(key(KeyCode::Char('3')), &mut h);
@@ -285,9 +290,10 @@ fn the_hardware_thread_is_told_what_the_screen_needs() {
     a.ask(true);
     assert!(asked.try_recv().is_err(), "its mini view needs the same");
     a.on_event(wheel(false), &mut h);
+    a.on_event(wheel(false), &mut h);
     a.ask(true);
     assert_eq!(asked.try_recv(), Ok(detail(false)), "Energy's mini view");
-    a.on_event(wheel(true), &mut h);
+    to_sensors(&mut a, &mut h);
     a.ask(false);
     a.on_event(Event::FocusLost, &mut h);
     a.seen(Seen::Hidden);
@@ -313,6 +319,13 @@ fn wheel(down: bool) -> Event {
     })
 }
 
+/// From Energy's mini view to Sensors', past System where it exists.
+fn to_sensors(a: &mut App, h: &mut Fake) {
+    while a.nav.tab() != Tab::Sensors {
+        a.on_event(wheel(true), h);
+    }
+}
+
 fn mini_frame(a: &mut App) -> String {
     let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 4)).unwrap();
     t.draw(|f| a.draw(f, chrono::Utc::now(), true)).unwrap();
@@ -333,6 +346,12 @@ fn the_wheel_turns_the_mini_views() {
 
     a.on_event(wheel(true), &mut h);
     assert!(a.dirty);
+    if Tab::System.available() {
+        assert_eq!(a.nav.tab(), Tab::System);
+        a.ask(true);
+        assert!(mini_frame(&mut a).contains("—"), "nothing read yet");
+    }
+    to_sensors(&mut a, &mut h);
     assert_eq!(a.nav.tab(), Tab::Sensors, "where the full window opens");
     assert!(mini_frame(&mut a).contains("VRAM"));
     a.dirty = false;
@@ -342,6 +361,7 @@ fn the_wheel_turns_the_mini_views() {
     a.on_event(wheel(true), &mut h);
     assert!(!a.dirty, "nothing after Sensors");
 
+    a.on_event(wheel(false), &mut h);
     a.on_event(wheel(false), &mut h);
     assert_eq!(a.nav.tab(), Tab::Energy);
     assert!(mini_frame(&mut a).contains('●'));
@@ -395,4 +415,98 @@ fn sensors_uses_the_arrows_only_when_one_part_shows() {
     assert_eq!(a.sensors.part, Part::Gpu, "a click on its name");
     a.on_event(key(KeyCode::Esc), &mut h);
     assert_eq!(a.nav.tab(), Tab::Home);
+}
+
+#[cfg(target_os = "linux")]
+fn apps() -> ModuleEvent {
+    ModuleEvent::Processes(hw::apps::group(&[], &hw::apps::Totals::default()))
+}
+
+/// What is written in the search is text: no digit changes the tab, no `q`
+/// hides the window, no `c` or `p` changes the colours or the price.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_search_takes_every_key() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('2')), &mut h);
+    assert_eq!(a.nav.tab(), Tab::System);
+    let (mode, price) = (a.theme.mode(), a.price);
+    for word in ["python3", "placquer", "01234 l r q"] {
+        a.on_event(key(KeyCode::Char('/')), &mut h);
+        for c in word.chars() {
+            a.on_event(key(KeyCode::Char(c)), &mut h);
+        }
+        let shown = frame(&mut a, 92, 27).join("\n");
+        assert!(shown.contains(&format!("/ {word}▏")), "{shown}");
+        a.on_event(key(KeyCode::Backspace), &mut h);
+        assert_eq!(a.nav.tab(), Tab::System, "Backspace deletes a letter");
+        a.on_event(key(KeyCode::Esc), &mut h);
+        assert_eq!(a.nav.tab(), Tab::System, "Esc clears the search");
+    }
+    assert_eq!((h.quits, a.theme.mode(), a.price), (0, mode, price));
+
+    a.on_event(key(KeyCode::Char('q')), &mut h);
+    assert_eq!(h.quits, 1, "out of the search, q is q");
+    a.on_event(key(KeyCode::Esc), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Home);
+}
+
+/// The processes are read only while System can be seen; what was read is
+/// old by the time it is back.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_processes_are_read_only_for_system() {
+    let (mut a, asked) = app_and_hardware();
+    let mut h = Fake::new();
+    let want = |processes, io| {
+        Request::Want(hw::Want {
+            processes,
+            io,
+            ..hw::Want::default()
+        })
+    };
+    a.on_event(key(KeyCode::Char('2')), &mut h);
+    a.ask(false);
+    assert_eq!(asked.try_recv(), Ok(want(true, false)));
+    a.dirty = false;
+    a.feed(reading(10.0));
+    assert!(!a.dirty, "it draws once, with the apps that come next");
+    a.feed(apps());
+    assert!(a.dirty && !a.system.waiting());
+
+    a.on_event(key(KeyCode::Left), &mut h);
+    (0..4).for_each(|_| {
+        a.on_event(key(KeyCode::Right), &mut h);
+    });
+    a.ask(false);
+    assert_eq!(asked.try_recv(), Ok(want(true, true)), "the disk's box");
+
+    a.on_event(Event::FocusLost, &mut h);
+    a.seen(Seen::Hidden);
+    a.ask(false);
+    assert_eq!(asked.try_recv(), Ok(want(false, false)), "hidden");
+    assert!(a.system.waiting());
+    a.dirty = false;
+    a.feed(apps());
+    assert!(!a.dirty && a.system.waiting(), "one that came late");
+}
+
+/// The tab and its figure on Home answer, and the wheel chooses an app.
+#[cfg(target_os = "linux")]
+#[test]
+fn system_keeps_its_place() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('2')), &mut h);
+    a.on_event(key(KeyCode::Right), &mut h);
+    a.on_event(key(KeyCode::Char('3')), &mut h);
+    a.on_event(key(KeyCode::Char('2')), &mut h);
+    assert_eq!(a.system.filter, aegis::modules::system::Filter::Cpu);
+    a.ask(false);
+    a.feed(apps());
+    a.dirty = false;
+    a.on_event(wheel(true), &mut h);
+    assert!(a.dirty);
+    assert_eq!(a.nav.tab(), Tab::System);
 }

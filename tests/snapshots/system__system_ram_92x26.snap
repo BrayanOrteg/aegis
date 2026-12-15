@@ -1,0 +1,30 @@
+---
+source: tests/system.rs
+expression: "shot(&s, 92, 26)"
+---
+╭─ aegis ───────────────────────────────────────────────────────────── dom 13 dic · 20:36 ─╮
+│ ╭─ CPU ─────────────╮ ╭─ GPU ─────────────╮ ┏━ RAM ━━━━━━━━━━━━━┓ ╭─ Disco ────────────╮ │
+│ │ 45 %        85 °C │ │ 99 %        62 °C │ ┃ 12.0 / 32.0 GiB   ┃ │ lee 12.0 MB/s      │ │
+│ │ 26 procesos       │ │ 7.0 / 16.0 GiB    │ ┃ 38 % · swap 0.5   ┃ │ escribe 340 kB/s   │ │
+│ │                   │ │         ···•••●●● │ ┃                   ┃ │          ···•••●●● │ │
+│ │ ······••••••●●●●● │ │ ··•••●●●●●●●●●●•• │ ┃ ●●●●●●●●●●●●●●●●● ┃ │ ··•••●●●●●●●●●●●•• │ │
+│ ╰───────────────────╯ ╰───────────────────╯ ┗━━━━━━━━━━━━━━━━━━━┛ ╰── 61.0 GiB libres ─╯ │
+│ Apps por RAM · 24                                                              / buscar  │
+│  App                                                  RAM aprox.  % del total  Procesos  │
+│ ›RDR2.exe                                                3.5 GiB         10.9         1  │
+│  firefox                                                 2.3 GiB          7.3         3  │
+│  niri                                                     23 MiB          0.1         1  │
+│  ollama                                                   14 MiB          0.0         1  │
+│  small00                                                   5 MiB          0.0         1  │
+│  small01                                                   5 MiB          0.0         1  │
+│  small02                                                   5 MiB          0.0         1  │
+│  small03                                                   5 MiB          0.0         1  │
+│  small04                                                   5 MiB          0.0         1  │
+│  small05                                                   5 MiB          0.0         1  │
+│  small06                                                   5 MiB          0.0         1  │
+│  small07                                                   5 MiB          0.0         1  │
+│  small08                                                   5 MiB          0.0         1  │
+│  small09                                                   5 MiB          0.0         1  │
+│  small10                                                   5 MiB          0.0         1  │
+│  otros / sin acceso                                      6.0 GiB         18.9         —  │
+╰─ ←→ filtrar · ⏎ desplegar · / buscar · esc quitar filtro · q salir ───────── 1–15 de 24 ─╯

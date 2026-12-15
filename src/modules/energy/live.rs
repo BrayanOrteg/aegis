@@ -90,7 +90,8 @@ impl Live {
                 self.buckets.clear();
                 true
             }
-            ModuleEvent::Hardware(_) => false, // not Energy's
+            // not Energy's
+            ModuleEvent::Hardware(_) | ModuleEvent::Processes(_) => false,
         }
     }
 

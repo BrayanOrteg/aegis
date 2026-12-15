@@ -67,7 +67,11 @@ fn write_diskstats(root: &Path, read: u64, written: u64) {
 }
 
 /// What the Sensors screen asks for.
-const DETAIL: Want = Want { detail: true };
+const DETAIL: Want = Want {
+    detail: true,
+    processes: false,
+    io: false,
+};
 
 const BASE_CORES: [&str; 16] = ["100 5 50 800 4 3 2 0 0 0"; 16];
 

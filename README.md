@@ -77,9 +77,11 @@ after 3 s without either it goes back to its resting look. It moves at most
 20 frames a second, paced like the panel's wave, and draws nothing while
 still. From 84×24 the eye sits between the destinations; smaller, they are
 a list under a small eye; smaller still, the list alone (from 30×8). The
-sigil needs about 18×5 cells to read: with less, the pupil is a red disc.
-The eye is a pure drawing (`src/ui/eye.rs`), and its reds (`GEASS`,
-`GEASS_GLOW`) are its own, like the cat's orange. The figures are the watts,
+sigil needs an eye of 23×7 cells to read: with less, the pupil is a red disc.
+The eye is Lelouch's: a heavy lid with its lashes, the fold over it in
+shadow, and a wide iris the lid cuts, dark so that the sigil is what shines.
+It is a pure drawing (`src/ui/eye.rs`), and all its colors are its own, like
+the cat's orange: `c` does not change them. The figures are the watts,
 the GPU's temperature and the CPU's load; Disk's stays dimmed until its
 screen exists, and System's on Windows.
 

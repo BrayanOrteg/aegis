@@ -193,3 +193,42 @@ fn the_eye_stops_growing_with_the_window() {
         "the boxes stay by the eye, not at the edge: {start}"
     );
 }
+
+#[test]
+fn the_desktops_colours_do_not_reach_the_eye() {
+    use aegis::theme::{Mode, Role};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dms-colors.json");
+    let desktop =
+        r##"{"mode":"dark","colors":{"dark":{"background":"#123456","primary":"#ABCDEF"}}}"##;
+    std::fs::write(&path, desktop).unwrap();
+    let mut theme = Theme::load(&path);
+    let cells = |theme: &Theme| {
+        let tariff = Tariff::default();
+        let ctx = FrameCtx {
+            theme,
+            tariff: &tariff,
+            now: Utc.with_ymd_and_hms(2026, 12, 9, 18, 30, 0).unwrap(),
+            tz: chrono_tz::UTC,
+            price: Price::default(),
+        };
+        let mut term = Terminal::new(TestBackend::new(112, 35)).unwrap();
+        let home = Home::default();
+        term.draw(|f| home.render(f, f.area(), &ctx, &facts()))
+            .unwrap();
+        let buf = term.backend().buffer().clone();
+        let eye = |c: &&ratatui::buffer::Cell| ("⠁"..="⣿").contains(&c.symbol());
+        buf.content()
+            .iter()
+            .filter(eye)
+            .map(|c| c.fg)
+            .collect::<Vec<_>>()
+    };
+    theme.start_fixed();
+    let (fixed, accent) = (cells(&theme), theme.roles().get(Role::Accent));
+    theme.toggle();
+    assert_eq!(theme.mode(), Mode::Dynamic);
+    assert_ne!(theme.roles().get(Role::Accent), accent);
+    assert!(!fixed.is_empty());
+    assert_eq!(cells(&theme), fixed);
+}

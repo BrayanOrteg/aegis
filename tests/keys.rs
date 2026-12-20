@@ -659,3 +659,38 @@ fn the_outcome_reads_the_list_again() {
             .contains("firefox se cerró")
     );
 }
+
+fn right_click(x: u16, y: u16) -> Event {
+    Event::Mouse(ratatui::crossterm::event::MouseEvent {
+        kind: ratatui::crossterm::event::MouseEventKind::Down(
+            ratatui::crossterm::event::MouseButton::Right,
+        ),
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+/// A right click reaches System's rows, and nothing anywhere else.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_right_click_asks_about_the_app_under_it() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('2')), &mut h);
+    a.ask(false);
+    a.feed(firefox());
+    let rows = frame(&mut a, 92, 27);
+    let y = rows.iter().position(|r| r.contains("firefox")).unwrap() as u16;
+    a.on_event(right_click(5, y), &mut h);
+    assert!(a.system.asking());
+    a.on_event(key(KeyCode::Esc), &mut h);
+
+    a.ask(true);
+    a.on_event(right_click(5, 1), &mut h);
+    assert!(!a.system.asking(), "the mini mode has no rows");
+    a.ask(false);
+    a.on_event(key(KeyCode::Char('1')), &mut h);
+    a.on_event(right_click(5, y), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Energy);
+}

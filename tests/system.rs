@@ -496,3 +496,42 @@ fn the_rest_cannot_be_closed() {
         "in the search it is text"
     );
 }
+
+/// The mouse alone: a right click on a row asks about its app, and one that
+/// did not answer is offered to be forced. `x cerrar` in the bottom line is `x`.
+#[test]
+fn the_mouse_closes_too() {
+    let mut s = system();
+    let place = |s: &System, what: &str| {
+        let shot = shot(s, 92, 26);
+        let (y, line) = shot
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(what))
+            .unwrap();
+        let x = line[..line.find(what).unwrap()].chars().count();
+        (x as u16, y as u16)
+    };
+    let (x, y) = place(&s, "niri");
+    assert!(s.on_right_click(x, y));
+    assert!(s.asking());
+    assert!(shot(&s, 92, 26).contains("¿Cerrar niri?"));
+    assert!(!s.on_right_click(x, y), "the dialog is up");
+    let (bx, by) = place(&s, "Cerrar  ");
+    s.on_click(bx, by, false);
+    let order = s.order().expect("its button");
+    assert_eq!(order.key, Key::Unit("niri".into()));
+    s.closed(&order.key, Outcome::Alive);
+
+    let (x, y) = place(&s, "niri · no responde");
+    s.on_right_click(x, y);
+    assert!(shot(&s, 92, 26).contains("¿Forzar el cierre de niri?"));
+    s.on_click(0, 0, false);
+    assert!(!s.asking(), "a click out of it");
+
+    let (x, y) = place(&s, "x cerrar");
+    assert!(s.on_click(x + 2, y, false));
+    assert!(s.asking(), "the selected one");
+    s.on_click(0, 0, false);
+    assert!(!s.on_right_click(0, 25), "nothing there");
+}

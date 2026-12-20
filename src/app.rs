@@ -353,6 +353,14 @@ impl App {
             Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
                 self.on_click(m.column, m.row);
             }
+            // System's only: close the app under the pointer
+            Event::Mouse(m)
+                if m.kind == MouseEventKind::Down(MouseButton::Right)
+                    && !self.mini
+                    && self.nav.tab() == Tab::System =>
+            {
+                self.dirty |= self.system.on_right_click(m.column, m.row);
+            }
             // The mini mode has no keys: the wheel is all it answers to.
             Event::Mouse(m) if self.mini => match m.kind {
                 MouseEventKind::ScrollDown => self.dirty |= self.nav.turn(true),

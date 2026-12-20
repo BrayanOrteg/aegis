@@ -79,6 +79,8 @@ struct Place {
 struct Layout {
     boxes: Vec<(Rect, Filter)>,
     search: Option<Rect>,
+    /// "x cerrar" in the bottom line.
+    close: Option<Rect>,
     rows: Vec<(Rect, Place)>,
     /// Rows that fit.
     page: usize,
@@ -566,6 +568,25 @@ impl System {
         Action::Redraw
     }
 
+    /// A right click on a row asks whether to close its app, as `x` does.
+    /// Returns whether anything was there.
+    pub fn on_right_click(&mut self, col: u16, row: u16) -> bool {
+        if self.asking() {
+            return false;
+        }
+        let at = Position::new(col, row);
+        let layout = self.layout.borrow();
+        let place = layout.rows.iter().find(|r| r.0.contains(at));
+        let Some(place) = place.map(|r| r.1.clone()) else {
+            return false;
+        };
+        drop(layout);
+        self.notice = None;
+        self.selected = Some(place);
+        self.ask();
+        true
+    }
+
     pub fn on_wheel(&mut self, down: bool) -> Action {
         if self.asking() {
             return Action::None;
@@ -587,6 +608,7 @@ impl System {
         let on_row = layout.rows.iter().find(|r| r.0.contains(at));
         let on_row = on_row.map(|r| r.1.clone());
         let on_search = layout.search.is_some_and(|r| r.contains(at));
+        let on_close = layout.close.is_some_and(|r| r.contains(at));
         drop(layout);
         if let Some(filter) = on_box {
             self.set_filter(if filter == self.filter {
@@ -596,6 +618,9 @@ impl System {
             });
         } else if on_search {
             self.typing = true;
+        } else if on_close {
+            self.notice = None;
+            self.ask();
         } else if on_row.is_some() {
             if double {
                 // what the first click chose, even if it moved since
@@ -1246,6 +1271,11 @@ impl Painter<'_> {
         let fits = |t: &&String| (t.chars().count() as i32) <= w - 4 - n;
         if let Some(text) = options.iter().find(fits) {
             self.text(2, h - 1, text, Role::Dim);
+            let close = text.find("x cerrar").map(|at| {
+                let x = 2 + text[..at].chars().count() as i32;
+                self.rect(x, h - 1, "x cerrar".chars().count() as i32, 1)
+            });
+            self.layout.close = close.filter(|_| !s.typing);
         }
     }
 }

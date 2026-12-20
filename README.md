@@ -57,8 +57,8 @@ them, and `/` searches. While the search is being written every key is text,
 digits and `q` too: `Enter` keeps it, `Esc` clears it. `Esc` undoes the
 search, then the open app, then the box, and then goes Home. `x` closes the
 app, after asking ("Closing an app", below). In its dialog `←` `→` or `Tab`
-choose, `Enter` accepts, `Esc` or a click out of it is a no, and no other key
-does anything.
+choose, `Enter` or a click on a button answers, `Esc` or a click out of it is
+a no, and no other key does anything.
 
 `l` and `p` belong to Energy and mean nothing elsewhere.
 
@@ -67,7 +67,9 @@ the panel, a day on the calendar (double click opens its chart), and the
 chart's tabs, arrows and curve (a click on the curve shows that hour). On
 Sensores, a click on the other part's name does the same as the arrow. On
 Sistema, a click on a box orders by it (again, stops), on an app selects it,
-twice opens it, and on `/ buscar` starts a search. The wheel moves the
+twice opens it, and on `/ buscar` starts a search. A right click on an app,
+or a click on `x cerrar` in the bottom line, is `x`: it asks whether to close
+it, or to force it when it did not answer. The wheel moves the
 selection on Home and on Sistema. No hover: the only motion followed is the
 pointer's, by Home's eye, in the window, from one cell to another, while
 Home is up. Elsewhere, and in a terminal, motion would turn every pointer

@@ -67,6 +67,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const LEFT: u32 = 0x110;
+const RIGHT: u32 = 0x111;
 /// The strip along the window's edge that resizes it, and its corners.
 const GRIP: f64 = 6.0;
 const CORNER: f64 = 18.0;
@@ -1178,6 +1179,18 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Press { button, serial, .. } if button == LEFT => {
                     self.on_press(e.position, serial);
+                }
+                // only for the screens: the mini mode and the title bar have
+                // no use for it
+                PointerEventKind::Press { button, .. } if button == RIGHT => {
+                    if let Some((column, row)) = self.cell_at(e.position) {
+                        self.send(Event::Mouse(MouseEvent {
+                            kind: MouseEventKind::Down(MouseButton::Right),
+                            column,
+                            row,
+                            modifiers: KeyModifiers::NONE,
+                        }));
+                    }
                 }
                 PointerEventKind::Release { button, .. } if button == LEFT => {
                     self.drop_mini();

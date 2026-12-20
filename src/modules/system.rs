@@ -19,6 +19,7 @@ use crate::theme::{Role, Roles};
 use crate::ui::dialog::{Answer, Dialog};
 use crate::ui::input::Input;
 use crate::ui::kit::{Canvas, Line, fit};
+use crate::ui::menu::{Item, Menu, Pick};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Position, Rect};
@@ -86,6 +87,14 @@ struct Layout {
     page: usize,
 }
 
+/// What a row's menu offers. More may come; each one is an item here and a
+/// branch in `System::act`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Close,
+    Force,
+}
+
 /// The question on screen, and what it is about.
 #[derive(Debug)]
 struct Question {
@@ -134,7 +143,9 @@ pub struct System {
     top: Cell<usize>,
     layout: RefCell<Layout>,
     question: Option<Question>,
-    /// The list that came while the question was open.
+    /// What can be done with the selected app, from a right click.
+    menu: Option<Menu<Act>>,
+    /// The list that came while the question or the menu was open.
     next: Option<Vec<App>>,
     closing: Vec<Closing>,
     notice: Option<Notice>,
@@ -230,7 +241,7 @@ impl System {
     /// A new list. What was selected may have ended: the row that took its
     /// place is selected. Under a question it waits.
     pub fn apply(&mut self, apps: Vec<App>) {
-        if self.question.is_some() {
+        if self.asking() {
             self.next = Some(apps);
             return;
         }
@@ -263,14 +274,20 @@ impl System {
     /// Nobody can see the question any more: it is a no.
     pub fn cancel(&mut self) {
         self.question = None;
+        self.menu = None;
+        self.release();
+    }
+
+    /// The list goes on, with what came while it was held.
+    fn release(&mut self) {
         if let Some(apps) = self.next.take() {
             self.apply(apps);
         }
     }
 
-    /// The question takes every key and click.
+    /// The question or the menu takes every key and click.
     pub fn asking(&self) -> bool {
-        self.question.is_some()
+        self.question.is_some() || self.menu.is_some()
     }
 
     /// What was just confirmed, once.
@@ -342,7 +359,7 @@ impl System {
         };
         let apps = self.apps.as_deref().unwrap_or_default();
         if let Err(why) = close::check(app, apps, &self.context) {
-            return self.say(refusal(why).into(), Role::Warn);
+            return self.say(format!("no se cierra: {}", refusal(why)), Role::Warn);
         }
         let closing = self.closing.iter().find(|c| same(app, &c.app, &c.of));
         let force = closing.is_some_and(|c| c.stuck);
@@ -379,9 +396,7 @@ impl System {
         }
         let question = self.question.take();
         // the app as it is now, not as it was when it was asked
-        if let Some(apps) = self.next.take() {
-            self.apply(apps);
-        }
+        self.release();
         let Some(q) = question.filter(|_| answer == Answer::Yes) else {
             return;
         };
@@ -391,7 +406,7 @@ impl System {
             return;
         };
         if let Err(why) = close::check(app, apps, &self.context) {
-            self.say(refusal(why).into(), Role::Warn);
+            self.say(format!("no se cierra: {}", refusal(why)), Role::Warn);
             return;
         }
         let order = if q.force {
@@ -430,7 +445,55 @@ impl System {
         self.say(text, role);
     }
 
+    /// What the selected app's menu offers now: one item for closing, the
+    /// one that `x` would do, dimmed with its reason when it cannot.
+    fn actions(&self) -> Vec<Item<Act>> {
+        let rows = self.rows();
+        let Some(app) = rows.get(self.index(&rows)).map(|r| r.app) else {
+            return Vec::new();
+        };
+        let apps = self.apps.as_deref().unwrap_or_default();
+        let closing = self.closing.iter().find(|c| same(app, &c.app, &c.of));
+        let close = match closing {
+            Some(c) if c.stuck => Item::new("Forzar cierre", Act::Force),
+            Some(_) => Item::new("Cerrar", Act::Close).off("ya se le pidió que cierre".into()),
+            None => Item::new("Cerrar", Act::Close),
+        };
+        let close = match close::check(app, apps, &self.context) {
+            Err(why) => close.off(refusal(why).into()),
+            Ok(()) => close,
+        };
+        vec![close]
+    }
+
+    fn act(&mut self, act: Act) {
+        match act {
+            // `x` knows which of the two it is
+            Act::Close | Act::Force => {
+                self.ask();
+            }
+        }
+    }
+
+    fn pick(&mut self, pick: Pick<Act>) {
+        if pick == Pick::Open {
+            return;
+        }
+        self.menu = None;
+        if let Pick::Chose(act) = pick {
+            self.act(act); // on the list as it was when the menu opened
+        }
+        if self.question.is_none() {
+            self.release();
+        }
+    }
+
     pub fn on_key(&mut self, k: KeyEvent) -> Action {
+        if let Some(m) = &mut self.menu {
+            let pick = m.on_key(k);
+            self.pick(pick);
+            return Action::Redraw;
+        }
         if let Some(q) = &mut self.question {
             let answer = q.dialog.on_key(k);
             self.answer(answer);
@@ -568,10 +631,11 @@ impl System {
         Action::Redraw
     }
 
-    /// A right click on a row asks whether to close its app, as `x` does.
-    /// Returns whether anything was there.
+    /// A right click on a row selects it and opens its menu there; on
+    /// another row while one is open, moves it. Returns whether anything was
+    /// there.
     pub fn on_right_click(&mut self, col: u16, row: u16) -> bool {
-        if self.asking() {
+        if self.question.is_some() {
             return false;
         }
         let at = Position::new(col, row);
@@ -583,7 +647,7 @@ impl System {
         drop(layout);
         self.notice = None;
         self.selected = Some(place);
-        self.ask();
+        self.menu = Some(Menu::new(self.actions(), at));
         true
     }
 
@@ -597,6 +661,11 @@ impl System {
     /// A click on a box filters by it, or stops; on a row, selects it; twice,
     /// it is Enter. Returns whether anything was there.
     pub fn on_click(&mut self, col: u16, row: u16, double: bool) -> bool {
+        if let Some(m) = &mut self.menu {
+            let pick = m.on_click(col, row);
+            self.pick(pick);
+            return true;
+        }
         if let Some(q) = &mut self.question {
             let answer = q.dialog.on_click(col, row);
             self.answer(answer);
@@ -719,6 +788,9 @@ impl System {
         p.list(self, &rows, y + 1, lw, (h - y - 3).max(0));
         p.keys(self, w, h);
         *self.layout.borrow_mut() = p.layout;
+        if let Some(m) = &self.menu {
+            m.draw(f.buffer_mut(), area, ctx.theme.roles());
+        }
         if let Some(q) = &self.question {
             q.dialog.draw(f.buffer_mut(), area, ctx.theme.roles());
         }
@@ -733,11 +805,11 @@ fn same(app: &App, key: &Key, of: &[Id]) -> bool {
 
 fn refusal(why: Reason) -> &'static str {
     match why {
-        Reason::Rest => "no se cierra: no es una app",
-        Reason::Aegis => "no se cierra: aegis corre ahí",
-        Reason::Session => "no se cierra: es parte de la sesión",
-        Reason::XServer => "no se cierra: las apps X11 dependen de él",
-        Reason::OtherUser => "no se cierra: es de otro usuario",
+        Reason::Rest => "no es una app",
+        Reason::Aegis => "aegis corre ahí",
+        Reason::Session => "es parte de la sesión",
+        Reason::XServer => "las apps X11 dependen de él",
+        Reason::OtherUser => "es de otro usuario",
     }
 }
 
@@ -1240,7 +1312,9 @@ impl Painter<'_> {
             Undo::Filter => "esc quitar filtro",
             Undo::Nothing => "esc inicio",
         };
-        let options = if s.asking() {
+        let options = if s.menu.is_some() {
+            vec![" ↑↓ elegir · ⏎ aceptar · esc cerrar el menú ".to_string()]
+        } else if s.asking() {
             vec![" ←→ elegir · ⏎ aceptar · esc no cerrar ".to_string()]
         } else if s.typing {
             vec![format!(" ⏎ aceptar · ↑↓ elegir · {esc} ")]

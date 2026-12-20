@@ -497,8 +497,9 @@ fn the_rest_cannot_be_closed() {
     );
 }
 
-/// The mouse alone: a right click on a row asks about its app, and one that
-/// did not answer is offered to be forced. `x cerrar` in the bottom line is `x`.
+/// The mouse alone: a right click on a row opens its menu, whose item is
+/// what `x` would do, and one that did not answer is offered to be forced.
+/// `x cerrar` in the bottom line is `x`.
 #[test]
 fn the_mouse_closes_too() {
     let mut s = system();
@@ -514,17 +515,32 @@ fn the_mouse_closes_too() {
     };
     let (x, y) = place(&s, "niri");
     assert!(s.on_right_click(x, y));
-    assert!(s.asking());
-    assert!(shot(&s, 92, 26).contains("¿Cerrar niri?"));
-    assert!(!s.on_right_click(x, y), "the dialog is up");
+    assert!(s.asking() && selected(&s) == "niri");
+    insta::assert_snapshot!("system_menu_92x26", shot(&s, 92, 26));
+    let (mx, my) = place(&s, "Cerrar ");
+    s.on_click(mx, my, false);
+    assert!(
+        shot(&s, 92, 26).contains("¿Cerrar niri?"),
+        "the same question"
+    );
     let (bx, by) = place(&s, "Cerrar  ");
     s.on_click(bx, by, false);
     let order = s.order().expect("its button");
     assert_eq!(order.key, Key::Unit("niri".into()));
-    s.closed(&order.key, Outcome::Alive);
 
+    let (x, y) = place(&s, "niri · cerrando…");
+    s.on_right_click(x, y);
+    assert!(shot(&s, 92, 26).contains("ya se le pidió que cierre"));
+    press(&mut s, KeyCode::Enter);
+    assert!(s.asking() && s.order().is_none(), "it cannot be chosen");
+    press(&mut s, KeyCode::Esc);
+    assert!(!s.asking());
+
+    s.closed(&order.key, Outcome::Alive);
     let (x, y) = place(&s, "niri · no responde");
     s.on_right_click(x, y);
+    assert!(shot(&s, 92, 26).contains("Forzar cierre"));
+    press(&mut s, KeyCode::Enter);
     assert!(shot(&s, 92, 26).contains("¿Forzar el cierre de niri?"));
     s.on_click(0, 0, false);
     assert!(!s.asking(), "a click out of it");
@@ -534,4 +550,44 @@ fn the_mouse_closes_too() {
     assert!(s.asking(), "the selected one");
     s.on_click(0, 0, false);
     assert!(!s.on_right_click(0, 25), "nothing there");
+}
+
+/// The list waits under the menu, and goes on when it closes.
+#[test]
+fn the_menu_holds_the_list_still() {
+    let mut s = system();
+    let shot92 = |s: &System| shot(s, 92, 26);
+    let y = shot92(&s)
+        .lines()
+        .position(|l| l.contains("firefox"))
+        .unwrap() as u16;
+    s.on_right_click(5, y);
+    let left: Vec<Proc> = procs().into_iter().filter(|p| p.pid != 20).collect();
+    s.apply(apps(&left));
+    assert!(shot92(&s).contains("RDR2.exe"));
+    let y2 = shot92(&s)
+        .lines()
+        .position(|l| l.contains("small03"))
+        .unwrap() as u16;
+    assert!(s.on_right_click(5, y2), "another row moves it");
+    assert_eq!(selected(&s), "small03");
+    s.on_click(0, 0, false);
+    assert!(!s.asking() && !shot92(&s).contains("RDR2.exe"));
+}
+
+/// Another user's app: its item says why, and cannot be chosen.
+#[test]
+fn an_item_that_cannot_be_done_says_why() {
+    let mut s = System::default();
+    s.context.uid = 1000;
+    s.apply(apps(&procs()));
+    let y = shot(&s, 92, 26)
+        .lines()
+        .position(|l| l.contains("ollama"))
+        .unwrap() as u16;
+    s.on_right_click(5, y);
+    let shown = shot(&s, 92, 26);
+    assert!(shown.contains("es de otro usuario"), "{shown}");
+    press(&mut s, KeyCode::Enter);
+    assert_eq!(s.order(), None);
 }

@@ -1,6 +1,7 @@
 //! Drawing primitives shared by the three screens.
 
 pub mod cat;
+pub mod dialog;
 pub mod dots;
 pub mod es;
 pub mod eye;

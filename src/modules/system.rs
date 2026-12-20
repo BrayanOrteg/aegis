@@ -204,6 +204,11 @@ impl System {
         self.apps = None;
     }
 
+    /// Another tab: what was written stays, and the keys are keys again.
+    pub fn leave(&mut self) {
+        self.typing = false;
+    }
+
     /// It was just opened and has nothing to show yet.
     pub fn waiting(&self) -> bool {
         self.apps.is_none()

@@ -7,7 +7,7 @@
 # compared CSV watts focused vs unfocused, but on this desktop background drift
 # (12.5 W between chunks) is thousands of times larger than the effect, so that
 # comparison cannot resolve it. This measures the cause directly: the CPU time
-# aegis spends (utime+stime from /proc) while it draws into a pty that consumes
+# aegis spends (its CPU clock, in ns) while it draws into a pty that consumes
 # every frame, in each view. Deterministic, ~3 min, no quiet box needed.
 #
 # Criterion, per view: < 0.1 % of one core when hidden or unfocused (it must
@@ -40,11 +40,14 @@ import os, sys, time
 pid, label, secs = int(sys.argv[1]), sys.argv[2], float(sys.argv[3])
 override = float(sys.argv[4]) if sys.argv[4] else None
 lim = override if override is not None else {'hidden': 0.1, 'shown': 1.0, 'system': 2.0}[label]
-tck = os.sysconf('SC_CLK_TCK')
+def clock(pid):
+    """The process's CPU clock, to the ns. /proc's utime+stime count clock ticks
+    (10 ms): one tick in 30 s is 0.03 %, a third of the hidden limit."""
+    return (~pid << 3) | 2  # MAKE_PROCESS_CPUCLOCK(pid, CPUCLOCK_SCHED)
+
 
 def cpu():
-    f = open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()
-    return (int(f[11]) + int(f[12])) / tck
+    return time.clock_gettime(clock(pid))
 
 def rss():
     return int(next(l.split()[1] for l in open(f'/proc/{pid}/status') if l.startswith('VmRSS'))) / 1024
@@ -75,7 +78,11 @@ import os, pty, fcntl, termios, struct, select, sys, time
 binp, secs = sys.argv[1], float(sys.argv[2])
 override = float(sys.argv[3]) if sys.argv[3] else None
 cols, rows = int(sys.argv[4]), int(sys.argv[5])
-tck = os.sysconf('SC_CLK_TCK')
+def clock(pid):
+    """The process's CPU clock, to the ns. /proc's utime+stime count clock ticks
+    (10 ms): one tick in 30 s is 0.03 %, a third of the hidden limit."""
+    return (~pid << 3) | 2  # MAKE_PROCESS_CPUCLOCK(pid, CPUCLOCK_SCHED)
+
 # name, keys written before sampling, own limit in % of one core
 views = (
     ('home', (), 1.0),                    # it starts on Home, no key needed
@@ -98,8 +105,7 @@ def arm(keys):
         os.execv(binp, ['aegis'])
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
     def cpu():
-        f = open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()
-        return (int(f[11]) + int(f[12])) / tck
+        return time.clock_gettime(clock(pid))
     def drain(until):
         n = 0
         while time.time() < until:

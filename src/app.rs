@@ -533,6 +533,8 @@ impl App {
         let double = self.clicks.press(Instant::now(), col, row);
         let at = ratatui::layout::Position::new(col, row);
         if let Some(&(_, tab)) = self.tabs.iter().find(|(r, _)| r.contains(at)) {
+            // the only way out of System while its search takes the keys
+            self.system.leave();
             self.dirty |= self.nav.go(tab);
             return;
         }

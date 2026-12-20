@@ -452,6 +452,40 @@ fn the_search_takes_every_key() {
     assert_eq!(a.nav.tab(), Tab::Home);
 }
 
+fn click(x: u16, y: u16) -> Event {
+    Event::Mouse(ratatui::crossterm::event::MouseEvent {
+        kind: ratatui::crossterm::event::MouseEventKind::Down(
+            ratatui::crossterm::event::MouseButton::Left,
+        ),
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+/// Leaving with a click on another tab ends the search, not what it found:
+/// back on System, the keys are keys again.
+#[cfg(target_os = "linux")]
+#[test]
+fn another_tab_ends_the_search() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('2')), &mut h);
+    a.on_event(key(KeyCode::Char('/')), &mut h);
+    a.on_event(key(KeyCode::Char('x')), &mut h);
+    let rows = frame(&mut a, 92, 27);
+    let x = rows[1].find(" 3 Sensores ").unwrap();
+    let x = rows[1][..x].chars().count() as u16 + 2;
+    a.on_event(click(x, 1), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Sensors);
+    a.on_event(key(KeyCode::Char('2')), &mut h);
+    assert_eq!(a.nav.tab(), Tab::System);
+    let shown = frame(&mut a, 92, 27).join("\n");
+    assert!(shown.contains("/ x") && !shown.contains("/ x▏"), "{shown}");
+    a.on_event(key(KeyCode::Char('q')), &mut h);
+    assert_eq!(h.quits, 1, "q is q");
+}
+
 /// The processes are read only while System can be seen; what was read is
 /// old by the time it is back.
 #[cfg(target_os = "linux")]

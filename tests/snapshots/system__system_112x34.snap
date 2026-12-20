@@ -35,4 +35,4 @@ expression: "shot(&s, 112, 34)"
 │  small16                                                                            0.0       5 MiB     0.0  │
 │  small17                                                                            0.0       5 MiB     0.0  │
 │  otros / sin acceso                                                                 7.2     6.0 GiB     3.0  │
-╰─ ←→ filtrar · ↑↓ elegir · ⏎ desplegar · / buscar · r leer · esc inicio · q salir ─────────────── 1–22 de 24 ─╯
+╰─ ←→ filtrar · ↑↓ elegir · ⏎ desplegar · x cerrar · / buscar · r leer · esc inicio · q salir ──── 1–22 de 24 ─╯

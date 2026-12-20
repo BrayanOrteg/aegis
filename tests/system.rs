@@ -2,7 +2,8 @@
 //! and the selection. Drawn from made-up apps and a fixed clock.
 
 use aegis::app::{Action, FrameCtx};
-use aegis::hw::apps::{App, Totals, group};
+use aegis::hw::apps::{App, Key, Totals, group};
+use aegis::hw::close::{Id, Outcome};
 use aegis::hw::proc::{GpuUse, Proc};
 use aegis::hw::{Cpu, DiskIo, Gpu, Hardware, KEPT, Ram, Sample, Space};
 use aegis::modules::system::{Filter, System};
@@ -377,4 +378,121 @@ fn the_mini_view() {
         0.0,
     )]));
     insta::assert_snapshot!("system_mini_widest", shot(&s));
+}
+
+/// Chooses `name` from the search, and leaves the list whole.
+fn choose(s: &mut System, name: &str) {
+    (0..40).for_each(|_| {
+        if selected(s) != name {
+            press(s, KeyCode::Down);
+        }
+    });
+    assert_eq!(selected(s), name);
+}
+
+/// The dialog opens on "No", says what closes, and holds the list still.
+#[test]
+fn closing_asks_first() {
+    let mut s = system();
+    choose(&mut s, "firefox");
+    assert_eq!(press(&mut s, KeyCode::Char('x')), Action::Redraw);
+    assert!(s.asking());
+    insta::assert_snapshot!("system_close_92x26", shot(&s, 92, 26));
+
+    let left: Vec<Proc> = procs().into_iter().filter(|p| p.pid != 20).collect();
+    s.apply(apps(&left));
+    assert!(shot(&s, 92, 26).contains("RDR2.exe"), "held still");
+    assert_eq!(s.on_wheel(true), Action::None);
+    press(&mut s, KeyCode::Enter);
+    assert!(!s.asking() && s.order().is_none(), "it was a no");
+    assert!(
+        !shot(&s, 92, 26).contains("RDR2.exe"),
+        "and the list goes on"
+    );
+}
+
+/// Yes: its root is asked, the row says so, and one that stays may be forced
+/// after another question.
+#[test]
+fn one_that_does_not_answer_can_be_forced() {
+    let mut s = system();
+    choose(&mut s, "firefox");
+    let yes = |s: &mut System| {
+        press(s, KeyCode::Char('x'));
+        press(s, KeyCode::Right);
+        press(s, KeyCode::Enter);
+        s.order()
+    };
+    let order = yes(&mut s).expect("confirmed");
+    assert_eq!((order.force, order.all.len()), (false, 3));
+    assert!(shot(&s, 92, 26).contains("firefox · cerrando…"));
+    press(&mut s, KeyCode::Char('x'));
+    assert!(!s.asking(), "once is enough");
+    assert!(shot(&s, 92, 26).contains("ya se le pidió a firefox que cierre"));
+
+    s.closed(&order.key, Outcome::Alive);
+    let stuck = shot(&s, 60, 20);
+    assert!(stuck.contains("firefox · no responde"), "{stuck}");
+    press(&mut s, KeyCode::Char('x'));
+    insta::assert_snapshot!("system_force_60x20", shot(&s, 60, 20));
+    press(&mut s, KeyCode::Esc);
+
+    // it started one more since: that one ends too
+    let mut more = procs();
+    more.push(proc(13, "firefox", 0.0, 10, 0.0, 0, 0.0));
+    s.apply(apps(&more));
+    let order = yes(&mut s).expect("confirmed");
+    assert_eq!((order.force, order.to.len()), (true, 4));
+    s.closed(&order.key, Outcome::Closed);
+    assert!(shot(&s, 92, 26).contains("firefox se cerró"));
+    press(&mut s, KeyCode::Down);
+    assert!(shot(&s, 92, 26).contains("Apps por CPU"), "a key clears it");
+}
+
+/// It ended, and another with its name came, while the question was open.
+#[test]
+fn a_later_app_with_the_same_name_is_not_closed() {
+    let mut s = system();
+    choose(&mut s, "firefox");
+    press(&mut s, KeyCode::Char('x'));
+    press(&mut s, KeyCode::Tab);
+    let mut later = procs();
+    later[..3].iter_mut().for_each(|p| p.start += 1000);
+    s.apply(apps(&later));
+    press(&mut s, KeyCode::Enter);
+    assert_eq!(s.order(), None);
+    assert!(shot(&s, 92, 26).contains("ya no estaba abierta"));
+}
+
+/// What was not forced and ended late is not "no responde" for ever.
+#[test]
+fn one_that_ends_late_is_forgotten() {
+    let mut s = system();
+    choose(&mut s, "firefox");
+    press(&mut s, KeyCode::Char('x'));
+    press(&mut s, KeyCode::Tab);
+    press(&mut s, KeyCode::Enter);
+    let order = s.order().unwrap();
+    let first = Id { pid: 10, start: 10 };
+    assert!(order.to.contains(&first) && order.key == Key::Unit("firefox".into()));
+    s.closed(&order.key, Outcome::Alive);
+    let without: Vec<Proc> = procs().into_iter().skip(3).collect();
+    s.apply(apps(&without));
+    s.apply(apps(&procs()));
+    assert!(!shot(&s, 92, 26).contains("firefox · no responde"));
+}
+
+#[test]
+fn the_rest_cannot_be_closed() {
+    let mut s = system();
+    press(&mut s, KeyCode::End);
+    press(&mut s, KeyCode::Char('x'));
+    assert!(!s.asking());
+    assert!(shot(&s, 60, 20).contains("no se cierra: no es una app"));
+    press(&mut s, KeyCode::Char('/'));
+    press(&mut s, KeyCode::Char('x'));
+    assert!(
+        shot(&s, 60, 20).contains("/ x▏"),
+        "in the search it is text"
+    );
 }

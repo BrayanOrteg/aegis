@@ -27,4 +27,4 @@ expression: "shot(&s, 92, 26)"
 │  small09                                                   5 MiB          0.0         1  │
 │  small10                                                   5 MiB          0.0         1  │
 │  otros / sin acceso                                      6.0 GiB         18.9         —  │
-╰─ ←→ filtrar · ⏎ desplegar · / buscar · esc quitar filtro · q salir ───────── 1–15 de 24 ─╯
+╰─ ←→ filtrar · x cerrar · / buscar · esc quitar filtro ────────────────────── 1–15 de 24 ─╯

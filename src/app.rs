@@ -7,7 +7,7 @@ use crate::data::bucket::Bucket;
 use crate::data::clock::{Clock, SystemClock, local_tz};
 use crate::data::csv::{self, Sample};
 use crate::data::store::{LoadError, Store};
-use crate::hw::{self, Hardware, Request, Want};
+use crate::hw::{self, Hardware, Request, Want, close};
 use crate::modules::energy::calendar::{self, Calendar, Go, Span};
 use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
@@ -211,11 +211,13 @@ pub fn run_in<B: Backend<Error = io::Error>>(
     let (kick_tx, kick_rx) = channel::<()>();
     let store = Store { dir: data_dir };
     let ask = hw::spawn(tx.clone());
+    let close = close::spawn(tx.clone());
     std::thread::spawn(move || worker(csv_path, store, tx, kick_rx));
 
     let mut theme = Theme::load(dms::default_path());
     theme.start_fixed();
-    let mut app = App::new(theme, tariff, bands, local_tz(), kick_tx, ask);
+    let mut app = App::new(theme, tariff, bands, local_tz(), kick_tx, ask, close);
+    app.system.context = close::Context::here();
     event_loop(terminal, host, &mut app, rx)
 }
 
@@ -286,6 +288,8 @@ pub struct App {
     ask: Sender<Request>,
     /// What it was last told.
     want: Want,
+    /// Closes an app (`hw::close`).
+    close: Sender<close::Order>,
     /// The animation clock's origin.
     clock: Instant,
 }
@@ -298,6 +302,7 @@ impl App {
         tz: Tz,
         kick: Sender<()>,
         ask: Sender<Request>,
+        close: Sender<close::Order>,
     ) -> App {
         let mut live = Live::default();
         live.tz = tz;
@@ -324,6 +329,7 @@ impl App {
             kick,
             ask,
             want: Want::default(),
+            close,
             clock: Instant::now(),
         }
     }
@@ -388,8 +394,9 @@ impl App {
         true
     }
 
-    /// The first layer that uses a key takes it: the screen, then the
-    /// globals (`0`–`4`, Esc, Backspace, `c`, `r`, `q`).
+    /// The first layer that uses a key takes it: the screen (its dialog, then
+    /// its text field, then the rest), then the globals (`0`–`4`, Esc,
+    /// Backspace, `c`, `r`, `q`).
     fn on_key(&mut self, k: KeyEvent, host: &mut impl Host) -> bool {
         let screen = self.nav.current();
         let action = match self.nav.tab() {
@@ -399,7 +406,7 @@ impl App {
                 self.home_go(go)
             }
             Tab::Sensors if self.sensors.on_key(k.code) => Action::Redraw,
-            Tab::System => self.system.on_key(k),
+            Tab::System => self.system_key(k),
             _ => Action::Ignored,
         };
         let go_on = match action {
@@ -412,6 +419,19 @@ impl App {
         }
         self.after(screen);
         go_on
+    }
+
+    fn system_key(&mut self, k: KeyEvent) -> Action {
+        let action = self.system.on_key(k);
+        self.close_app();
+        action
+    }
+
+    /// Sends what System's dialog just confirmed.
+    fn close_app(&mut self) {
+        if let Some(order) = self.system.order() {
+            let _ = self.close.send(order);
+        }
     }
 
     /// Energy's keys; `Ignored` for any other.
@@ -534,6 +554,13 @@ impl App {
         let today = self.today();
         let double = self.clicks.press(Instant::now(), col, row);
         let at = ratatui::layout::Position::new(col, row);
+        // the dialog is over everything, the tabs too
+        if self.system.asking() {
+            self.system.on_click(col, row, double);
+            self.close_app();
+            self.dirty = true;
+            return;
+        }
         if let Some(&(_, tab)) = self.tabs.iter().find(|(r, _)| r.contains(at)) {
             // the only way out of System while its search takes the keys
             self.system.leave();
@@ -595,6 +622,9 @@ impl App {
         if self.hidden && !hidden {
             self.dirty = true;
         }
+        if hidden {
+            self.system.cancel();
+        }
         self.hidden = hidden;
     }
 
@@ -602,6 +632,9 @@ impl App {
     /// Call it after `seen`.
     pub fn ask(&mut self, mini: bool) {
         self.mini = mini;
+        if mini {
+            self.system.cancel();
+        }
         let want = match self.on_screen() {
             _ if self.hidden => Want::default(),
             Tab::System => self.system.want(),
@@ -681,6 +714,7 @@ impl App {
         let theme = &self.theme;
         if area.width < min.0 || area.height < min.1 {
             crate::modules::refuse(f, area, theme, min);
+            self.system.cancel();
             return;
         }
         f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
@@ -738,6 +772,14 @@ impl App {
             // one that was on its way when the screen changed is not wanted
             if self.want.processes {
                 self.system.apply(apps);
+                self.dirty |= !self.hidden;
+            }
+            return;
+        }
+        if let ModuleEvent::Close(app, outcome) = ev {
+            self.system.closed(&app, outcome);
+            if self.want.processes {
+                let _ = self.ask.send(Request::Refresh); // its row is gone, or not
                 self.dirty |= !self.hidden;
             }
             return;

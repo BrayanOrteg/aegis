@@ -399,23 +399,24 @@ reading?". RAPL already includes aegis's own draw; the only question is how
 much it adds, and comparing CSV watts with aegis open vs closed cannot see it
 under this desktop's background drift. So it measures the cause: aegis's own
 CPU time in each view, drawing into a pty, 30 s per view, as % of one core.
-Each screen is reached with its key first. Measured 2026-12-14:
+Each screen is reached with its key first. Measured 2026-12-20:
 
 | view | 100×30 | 281×64 | limit |
 |---|---|---|---|
-| Home, eye still | 0.03 | 0.07 | 1 |
-| panel | 0.37 | 0.87 | 1 |
-| panel, out of sight | 0.10 | 0.10 | 0.1 |
-| calendar, day | 0.23 | 0.70 | 1 |
-| calendar, month | 0.07 | 0.70 | 1 |
-| chart | 0.10 | 0.13 | 1 |
-| Sensors | 0.13 | 0.10 | 1 |
-| System | 0.60 | 0.63 | 2 |
-| System, the disk's box | 0.63 | 0.63 | 2 |
+| Home, eye still | 0.06 | 0.07 | 1 |
+| panel | 0.39 | 0.85 | 1 |
+| panel, out of sight | 0.05 | 0.07 | 0.1 |
+| calendar, day | 0.25 | 0.68 | 1 |
+| calendar, month | 0.05 | 0.70 | 1 |
+| chart | 0.07 | 0.16 | 1 |
+| Sensors | 0.09 | 0.11 | 1 |
+| System | 0.52 | 0.56 | 2 |
+| System, the disk's box | 0.48 | 0.51 | 2 |
 
-PASS (RSS 6–9 MB). One clock tick in 30 s is 0.03 %, so the out of sight
-figures are three ticks. System was also measured with 16 compilers running
-at once, which start and end all the time: 0.75–0.85 %.
+PASS (RSS 7–9 MB). The time is the process's CPU clock, to the nanosecond:
+`/proc`'s count is in 10 ms ticks, and one tick in 30 s is a third of the
+out of sight limit. System was also measured with 16 compilers running at
+once, which start and end all the time: 0.75–0.85 %.
 
 The calendar's cost is the cat; at 100×30 the month view
 has no room for it. `Pacer` (`src/app.rs`) measures each frame of the
@@ -427,11 +428,11 @@ at 281×64 (1.1 % at 20 fps, which the pacer brings to 0.8 %), and only
 while it moves.
 
 `bash tools/selfcost.sh --app hidden` (or `shown`, or `system`) measures the `aegis-app`
-already running, for as long as `SECS`, without touching it. Hidden, it
-spent 0.03 % of a core (limit 0.1). That count misses the shortest wake-ups:
-by the scheduler's own clock (`/proc/<pid>/task/*/schedstat`) it is 0.08 %,
-of which 0.06 % is reading the hardware every 2 s, mostly waiting for the
-GPU to answer. That is why the GPU is asked for half of its values only
+already running, for as long as `SECS`, without touching it; the mini window
+counts as shown. Hidden, it spends 0.08–0.09 % of a core (limit 0.1), of
+which 0.06 % is reading the hardware every 2 s, mostly waiting for the GPU
+to answer. On System it reads the processes too: the full window spends
+0.36 %, the mini one 0.54 % (limit 2). That is why the GPU is asked for half of its values only
 while Sensors shows.
 
 The script is for Linux. On Windows, by the process's CPU time with the

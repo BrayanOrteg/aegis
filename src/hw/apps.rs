@@ -87,7 +87,7 @@ pub fn group(procs: &[Proc], totals: &Totals) -> Vec<App> {
 
 /// `p` and its ancestors, nearest first. A list read while processes come
 /// and go may have a loop: it stops.
-fn line<'a>(
+pub(super) fn line<'a>(
     p: &'a Proc,
     by_pid: &'a HashMap<i32, &'a Proc>,
 ) -> impl Iterator<Item = &'a Proc> + 'a {

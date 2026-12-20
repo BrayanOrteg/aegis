@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Seconds between two looks at what rarely changes: who uses the GPU, the
 /// kernel's threads, a process that changed its unit.
@@ -365,6 +365,12 @@ fn stat(text: &[u8]) -> Option<Stat> {
         ticks: (n(11)? + n(12)?, n(13)? + n(14)?),
         start: n(19)?,
     })
+}
+
+/// When `pid` started, as `Proc::start`; `None` when there is no such process.
+pub fn start(proc: &Path, pid: i32) -> Option<u64> {
+    let text = fs::read(proc.join(format!("{pid}/stat"))).ok()?;
+    Some(stat(&text)?.start)
 }
 
 /// `size resident shared …` of `statm`, in pages: the resident ones that are

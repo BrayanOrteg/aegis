@@ -91,7 +91,7 @@ impl Live {
                 true
             }
             // not Energy's
-            ModuleEvent::Hardware(_) | ModuleEvent::Processes(_) => false,
+            ModuleEvent::Hardware(_) | ModuleEvent::Processes(_) | ModuleEvent::Close(..) => false,
         }
     }
 

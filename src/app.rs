@@ -140,6 +140,8 @@ pub enum ModuleEvent {
     /// The apps and what each uses, after a reading, while they are asked
     /// for (`hw::Want::processes`).
     Processes(Vec<hw::apps::App>),
+    /// What came of closing an app.
+    Close(hw::apps::Key, hw::close::Outcome),
 }
 
 /// What the event loop runs in: a terminal, or a window (`win`, `wayland`).

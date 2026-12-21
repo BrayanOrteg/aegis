@@ -26,6 +26,15 @@ impl Line {
     }
 }
 
+/// `text` in `n` cells, with `…` when it is cut.
+pub fn fit(text: &str, n: usize) -> String {
+    if text.chars().count() <= n {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(n.saturating_sub(1)).collect();
+    cut + "…"
+}
+
 /// Clipped drawing surface over a region of a [`Buffer`].
 ///
 /// Coordinates are `i32` relative to the top-left of `area`; anything outside

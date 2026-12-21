@@ -2,6 +2,7 @@
 //! then the global keys; `q` asks the host, which decides.
 
 use aegis::app::{App, Host, ModuleEvent};
+use aegis::hw::close::Order;
 use aegis::hw::{self, Request};
 use aegis::screen::{Screen, Tab};
 use aegis::tariff::Tariff;
@@ -50,8 +51,15 @@ fn app() -> App {
 
 /// The app, and what it asks of the hardware thread.
 fn app_and_hardware() -> (App, Receiver<Request>) {
+    let (app, asked, _) = app_and_threads();
+    (app, asked)
+}
+
+/// With what it asks of the closing thread too: nothing closes in a test.
+fn app_and_threads() -> (App, Receiver<Request>, Receiver<Order>) {
     let (kick, _) = channel();
     let (ask, asked) = channel();
+    let (close, orders) = channel();
     let theme = Theme::load("/nonexistent/aegis-test/dms-colors.json");
     let app = App::new(
         theme,
@@ -60,8 +68,9 @@ fn app_and_hardware() -> (App, Receiver<Request>) {
         chrono_tz::UTC,
         kick,
         ask,
+        close,
     );
-    (app, asked)
+    (app, asked, orders)
 }
 
 fn key(c: KeyCode) -> Event {
@@ -543,4 +552,145 @@ fn system_keeps_its_place() {
     a.on_event(wheel(true), &mut h);
     assert!(a.dirty);
     assert_eq!(a.nav.tab(), Tab::System);
+}
+
+/// An app that can be closed, and the rest.
+#[cfg(target_os = "linux")]
+fn firefox() -> ModuleEvent {
+    let p = hw::proc::Proc {
+        pid: 10,
+        start: 10,
+        name: "firefox".into(),
+        unit: "/app.slice/app-niri-firefox-10.scope".into(),
+        ..Default::default()
+    };
+    ModuleEvent::Processes(hw::apps::group(&[p], &hw::apps::Totals::default()))
+}
+
+/// The dialog is the first layer: no key and no tab gets past it. Confirmed,
+/// the order goes out once.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_dialog_takes_every_key_and_click() {
+    let (mut a, _asked, orders) = app_and_threads();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('2')), &mut h);
+    a.ask(false);
+    a.feed(firefox());
+    a.on_event(key(KeyCode::Char('x')), &mut h);
+    assert!(a.system.asking());
+    let mode = a.theme.mode();
+    for c in "q013c/rx".chars() {
+        a.on_event(key(KeyCode::Char(c)), &mut h);
+    }
+    assert!(a.system.asking());
+    assert_eq!(
+        (h.quits, a.nav.tab(), a.theme.mode()),
+        (0, Tab::System, mode)
+    );
+
+    let rows = frame(&mut a, 92, 27);
+    let x = rows[1].find(" 3 Sensores ").unwrap();
+    let x = rows[1][..x].chars().count() as u16 + 2;
+    a.on_event(click(x, 1), &mut h);
+    assert_eq!(a.nav.tab(), Tab::System, "a click out of it is a no");
+    assert!(!a.system.asking() && orders.try_recv().is_err());
+
+    a.on_event(key(KeyCode::Char('x')), &mut h);
+    let rows = frame(&mut a, 92, 27);
+    let (y, row) = (0..).zip(&rows).find(|r| r.1.contains("› No ‹")).unwrap();
+    let x = row[..row.find("Cerrar").unwrap()].chars().count() as u16;
+    a.on_event(click(x, y), &mut h);
+    assert_eq!(orders.try_iter().count(), 1);
+    a.on_event(key(KeyCode::Down), &mut h);
+    assert!(orders.try_recv().is_err(), "once");
+}
+
+/// Hidden, in the mini mode or too small to show: nobody can answer a
+/// question that cannot be read.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_question_out_of_sight_is_a_no() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('2')), &mut h);
+    let ask = |a: &mut App, h: &mut Fake| {
+        a.ask(false);
+        a.feed(firefox());
+        a.on_event(key(KeyCode::Char('x')), h);
+        assert!(a.system.asking());
+    };
+    ask(&mut a, &mut h);
+    a.ask(true);
+    assert!(!a.system.asking(), "the mini mode");
+    ask(&mut a, &mut h);
+    frame(&mut a, 50, 10);
+    assert!(!a.system.asking(), "too small");
+    ask(&mut a, &mut h);
+    a.on_event(Event::FocusLost, &mut h);
+    assert!(a.system.asking(), "without focus it is still in sight");
+    a.seen(Seen::Hidden);
+    assert!(!a.system.asking(), "hidden");
+}
+
+/// What came of closing is told even when it comes with System away.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_outcome_reads_the_list_again() {
+    use aegis::hw::{apps::Key, close::Outcome};
+    let (mut a, asked, orders) = app_and_threads();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('2')), &mut h);
+    a.ask(false);
+    a.feed(firefox());
+    for k in [KeyCode::Char('x'), KeyCode::Tab, KeyCode::Enter] {
+        a.on_event(key(k), &mut h);
+    }
+    assert_eq!(orders.try_iter().count(), 1);
+    asked.try_iter().for_each(drop);
+    a.feed(ModuleEvent::Close(
+        Key::Unit("firefox".into()),
+        Outcome::Closed,
+    ));
+    assert_eq!(asked.try_recv(), Ok(Request::Refresh));
+    assert!(
+        frame(&mut a, 92, 27)
+            .join("\n")
+            .contains("firefox se cerró")
+    );
+}
+
+fn right_click(x: u16, y: u16) -> Event {
+    Event::Mouse(ratatui::crossterm::event::MouseEvent {
+        kind: ratatui::crossterm::event::MouseEventKind::Down(
+            ratatui::crossterm::event::MouseButton::Right,
+        ),
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+/// A right click reaches System's rows, and nothing anywhere else.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_right_click_asks_about_the_app_under_it() {
+    let mut a = app();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('2')), &mut h);
+    a.ask(false);
+    a.feed(firefox());
+    let rows = frame(&mut a, 92, 27);
+    let y = rows.iter().position(|r| r.contains("firefox")).unwrap() as u16;
+    a.on_event(right_click(5, y), &mut h);
+    assert!(a.system.asking());
+    a.on_event(key(KeyCode::Esc), &mut h);
+
+    a.ask(true);
+    a.on_event(right_click(5, 1), &mut h);
+    assert!(!a.system.asking(), "the mini mode has no rows");
+    a.ask(false);
+    a.on_event(key(KeyCode::Char('1')), &mut h);
+    a.on_event(right_click(5, y), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Energy);
 }

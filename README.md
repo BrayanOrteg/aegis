@@ -55,7 +55,10 @@ On Sistema, `←` `→` choose the box that orders the list, `↑` `↓` (and
 `PgUp` `PgDn` `Home` `End`) the app, `Enter` shows its processes or hides
 them, and `/` searches. While the search is being written every key is text,
 digits and `q` too: `Enter` keeps it, `Esc` clears it. `Esc` undoes the
-search, then the open app, then the box, and then goes Home.
+search, then the open app, then the box, and then goes Home. `x` closes the
+app, after asking ("Closing an app", below). In its dialog `←` `→` or `Tab`
+choose, `Enter` or a click on a button answers, `Esc` or a click out of it is
+a no, and no other key does anything.
 
 `l` and `p` belong to Energy and mean nothing elsewhere.
 
@@ -64,7 +67,10 @@ the panel, a day on the calendar (double click opens its chart), and the
 chart's tabs, arrows and curve (a click on the curve shows that hour). On
 Sensores, a click on the other part's name does the same as the arrow. On
 Sistema, a click on a box orders by it (again, stops), on an app selects it,
-twice opens it, and on `/ buscar` starts a search. The wheel moves the
+twice opens it, and on `/ buscar` starts a search. A right click on an app
+opens its menu there, with what can be done with it: today one item, close,
+or force when it did not answer (an item that cannot be done says why). A
+click on `x cerrar` in the bottom line is `x`. The wheel moves the
 selection on Home and on Sistema. No hover: the only motion followed is the
 pointer's, by Home's eye, in the window, from one cell to another, while
 Home is up. Elsewhere, and in a terminal, motion would turn every pointer
@@ -214,6 +220,37 @@ What is an app (`src/hw/apps.rs`); the first rule that applies wins:
 Ollama as a system service is one: its CPU and RAM show, and its GPU is in
 "otros". llama.cpp with Vulkan, run by you, shows everything (seen on
 2026-12-14: 45 % of compute and 12.9 GiB).
+
+### Closing an app
+
+`x` opens a dialog with "No" marked: how many processes the app has, the three
+with the most memory, and the terminal jobs or games inside it, which would
+close too. The list is held still meanwhile. A row is the whole app: all its
+windows, and what was started from it without a unit of its own (a browser
+that a terminal opened, for one). With one of its processes selected, it is
+still the app.
+
+Yes asks it to close (SIGTERM), and the row says "cerrando…". After 5 s with
+something still there it says "no responde", and `x` offers to force it
+(SIGKILL to each process the row has then), with another question. One stuck
+in a driver may ignore that too. SIGTERM goes to:
+
+| row | who is asked |
+|---|---|
+| an app | its first processes, which close the rest. When one is a shell script (`steam.sh`, `xdg-open`), what it started too: a script dies and leaves it running |
+| a terminal's job | its whole process group, one by one |
+| a Steam game | all its processes: Steam's `reaper` dies and leaves the game running |
+
+Each process is held by a `pidfd` and its start time checked before the
+signal, so it cannot reach another one that got the same pid.
+
+What cannot be closed, and `x` says why: aegis and what it runs in; the
+session (`session.slice`, `init.scope`, D-Bus, the compositor, and what
+started it from a text console); the X server (`xwayland-satellite`), because
+every X11 app would go with it; another user's processes; and "otros". Hiding
+the window, the mini mode or a window too small to show the dialog is a no.
+
+### How it is read
 
 The processes are read every 2 s, only while System can be seen. Who uses
 the GPU is found by looking at every open file, every 10 s; a new process is

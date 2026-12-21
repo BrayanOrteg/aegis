@@ -5,6 +5,7 @@
 //! of power for every screen.
 
 pub mod apps;
+pub mod close;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod proc;

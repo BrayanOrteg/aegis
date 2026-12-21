@@ -4,16 +4,22 @@
 //! The rows come from the hardware thread (`hw::apps`) every 2 s while this
 //! screen can be seen. The selection follows the app, not its place, and
 //! nothing here moves by itself.
+//!
+//! `x` closes the selected app (`hw::close`), after a dialog that holds the
+//! list still and takes every key.
 
 use super::sensors::{DASH, draw_curve, gib, heat, of_total, percent, show};
 use crate::app::{Action, FrameCtx};
 use crate::hw::apps::{App, Key};
+use crate::hw::close::{self, Context, Id, Order, Outcome, Reason};
 use crate::hw::proc::{Engine, Proc};
 use crate::hw::{self, DiskIo, Hardware, Sample, Series, Want};
 use crate::modules::energy::live;
 use crate::theme::{Role, Roles};
+use crate::ui::dialog::{Answer, Dialog};
 use crate::ui::input::Input;
-use crate::ui::kit::{Canvas, Line};
+use crate::ui::kit::{Canvas, Line, fit};
+use crate::ui::menu::{Item, Menu, Pick};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Position, Rect};
@@ -74,14 +80,54 @@ struct Place {
 struct Layout {
     boxes: Vec<(Rect, Filter)>,
     search: Option<Rect>,
+    /// "x cerrar" in the bottom line.
+    close: Option<Rect>,
     rows: Vec<(Rect, Place)>,
     /// Rows that fit.
     page: usize,
 }
 
+/// What a row's menu offers. More may come; each one is an item here and a
+/// branch in `System::act`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Close,
+    Force,
+}
+
+/// The question on screen, and what it is about.
+#[derive(Debug)]
+struct Question {
+    dialog: Dialog,
+    app: Key,
+    /// The app's processes when it was asked.
+    of: Vec<Id>,
+    force: bool,
+}
+
+/// An app that was told to close.
+#[derive(Debug)]
+struct Closing {
+    app: Key,
+    name: String,
+    of: Vec<Id>,
+    /// It is still there after its time.
+    stuck: bool,
+}
+
+/// A line over the list, for a key or a few readings.
+#[derive(Debug)]
+struct Notice {
+    text: String,
+    role: Role,
+    left: u8,
+}
+
 #[derive(Debug, Default)]
 pub struct System {
     pub filter: Filter,
+    /// Who is asking to close an app.
+    pub context: Context,
     /// `None` until the first reading since the screen was opened.
     apps: Option<Vec<App>>,
     search: Input,
@@ -96,6 +142,15 @@ pub struct System {
     /// The first row on screen.
     top: Cell<usize>,
     layout: RefCell<Layout>,
+    question: Option<Question>,
+    /// What can be done with the selected app, from a right click.
+    menu: Option<Menu<Act>>,
+    /// The list that came while the question or the menu was open.
+    next: Option<Vec<App>>,
+    closing: Vec<Closing>,
+    notice: Option<Notice>,
+    /// What was confirmed and nobody took yet.
+    order: Option<Order>,
 }
 
 /// What a row is made of.
@@ -184,8 +239,19 @@ impl System {
     }
 
     /// A new list. What was selected may have ended: the row that took its
-    /// place is selected.
+    /// place is selected. Under a question it waits.
     pub fn apply(&mut self, apps: Vec<App>) {
+        if self.asking() {
+            self.next = Some(apps);
+            return;
+        }
+        // one that ended later than its time is closed too
+        let lives = |c: &Closing| apps.iter().any(|a| same(a, &c.app, &c.of));
+        self.closing.retain(|c| !c.stuck || lives(c));
+        if let Some(n) = &mut self.notice {
+            n.left = n.left.saturating_sub(1);
+        }
+        self.notice.take_if(|n| n.left == 0);
         self.apps = Some(apps);
         let Some(place) = &self.selected else {
             return;
@@ -201,7 +267,32 @@ impl System {
 
     /// Out of sight: what it had is old by the time it is seen again.
     pub fn forget(&mut self) {
+        self.cancel();
         self.apps = None;
+    }
+
+    /// Nobody can see the question any more: it is a no.
+    pub fn cancel(&mut self) {
+        self.question = None;
+        self.menu = None;
+        self.release();
+    }
+
+    /// The list goes on, with what came while it was held.
+    fn release(&mut self) {
+        if let Some(apps) = self.next.take() {
+            self.apply(apps);
+        }
+    }
+
+    /// The question or the menu takes every key and click.
+    pub fn asking(&self) -> bool {
+        self.question.is_some() || self.menu.is_some()
+    }
+
+    /// What was just confirmed, once.
+    pub fn order(&mut self) -> Option<Order> {
+        self.order.take()
     }
 
     /// Another tab: what was written stays, and the keys are keys again.
@@ -260,7 +351,162 @@ impl System {
             .unwrap_or(0)
     }
 
+    /// `x`: asks whether to close the selected app, or says why not.
+    fn ask(&mut self) -> Action {
+        let rows = self.rows();
+        let Some(app) = rows.get(self.index(&rows)).map(|r| r.app) else {
+            return Action::None;
+        };
+        let apps = self.apps.as_deref().unwrap_or_default();
+        if let Err(why) = close::check(app, apps, &self.context) {
+            return self.say(format!("no se cierra: {}", refusal(why)), Role::Warn);
+        }
+        let closing = self.closing.iter().find(|c| same(app, &c.app, &c.of));
+        let force = closing.is_some_and(|c| c.stuck);
+        if closing.is_some() && !force {
+            let text = format!("ya se le pidió a {} que cierre", app.name);
+            return self.say(text, Role::Dim);
+        }
+        self.question = Some(Question {
+            dialog: if force {
+                force_dialog(app)
+            } else {
+                close_dialog(app, &close::inside(app, apps))
+            },
+            app: app.key.clone(),
+            of: app.procs.iter().map(Id::from).collect(),
+            force,
+        });
+        Action::Redraw
+    }
+
+    fn say(&mut self, text: String, role: Role) -> Action {
+        // about 6 s
+        self.notice = Some(Notice {
+            text,
+            role,
+            left: 4,
+        });
+        Action::Redraw
+    }
+
+    fn answer(&mut self, answer: Answer) {
+        if answer == Answer::Open {
+            return;
+        }
+        let question = self.question.take();
+        // the app as it is now, not as it was when it was asked
+        self.release();
+        let Some(q) = question.filter(|_| answer == Answer::Yes) else {
+            return;
+        };
+        let apps = self.apps.as_deref().unwrap_or_default();
+        let Some(app) = apps.iter().find(|a| same(a, &q.app, &q.of)) else {
+            self.say("ya no estaba abierta".into(), Role::Dim);
+            return;
+        };
+        if let Err(why) = close::check(app, apps, &self.context) {
+            self.say(format!("no se cierra: {}", refusal(why)), Role::Warn);
+            return;
+        }
+        let order = if q.force {
+            Order::force(app)
+        } else {
+            Order::ask(app)
+        };
+        let closing = Closing {
+            app: q.app,
+            name: app.name.clone(),
+            of: order.all.clone(),
+            stuck: false,
+        };
+        self.closing.retain(|c| c.app != closing.app);
+        self.closing.push(closing);
+        self.order = Some(order);
+    }
+
+    /// What came of an order.
+    pub fn closed(&mut self, app: &Key, outcome: Outcome) {
+        let Some(i) = self.closing.iter().position(|c| c.app == *app) else {
+            return;
+        };
+        let name = self.closing[i].name.clone();
+        let (text, role) = match outcome {
+            Outcome::Closed => (format!("{name} se cerró"), Role::Ok),
+            Outcome::Gone => (format!("{name} ya no estaba abierta"), Role::Dim),
+            Outcome::Denied => (format!("sin permiso para cerrar {name}"), Role::Warn),
+            Outcome::Alive => (format!("{name} no responde · x para forzar"), Role::Warn),
+        };
+        if outcome == Outcome::Alive {
+            self.closing[i].stuck = true;
+        } else {
+            self.closing.remove(i);
+        }
+        self.say(text, role);
+    }
+
+    /// What the selected app's menu offers now: one item for closing, the
+    /// one that `x` would do, dimmed with its reason when it cannot.
+    fn actions(&self) -> Vec<Item<Act>> {
+        let rows = self.rows();
+        let Some(app) = rows.get(self.index(&rows)).map(|r| r.app) else {
+            return Vec::new();
+        };
+        let apps = self.apps.as_deref().unwrap_or_default();
+        let closing = self.closing.iter().find(|c| same(app, &c.app, &c.of));
+        let close = match closing {
+            Some(c) if c.stuck => Item::new("Forzar cierre", Act::Force),
+            Some(_) => Item::new("Cerrar", Act::Close).off("ya se le pidió que cierre".into()),
+            None => Item::new("Cerrar", Act::Close),
+        };
+        let close = match close::check(app, apps, &self.context) {
+            Err(why) => close.off(refusal(why).into()),
+            Ok(()) => close,
+        };
+        vec![close]
+    }
+
+    fn act(&mut self, act: Act) {
+        match act {
+            // `x` knows which of the two it is
+            Act::Close | Act::Force => {
+                self.ask();
+            }
+        }
+    }
+
+    fn pick(&mut self, pick: Pick<Act>) {
+        if pick == Pick::Open {
+            return;
+        }
+        self.menu = None;
+        if let Pick::Chose(act) = pick {
+            self.act(act); // on the list as it was when the menu opened
+        }
+        if self.question.is_none() {
+            self.release();
+        }
+    }
+
     pub fn on_key(&mut self, k: KeyEvent) -> Action {
+        if let Some(m) = &mut self.menu {
+            let pick = m.on_key(k);
+            self.pick(pick);
+            return Action::Redraw;
+        }
+        if let Some(q) = &mut self.question {
+            let answer = q.dialog.on_key(k);
+            self.answer(answer);
+            return Action::Redraw;
+        }
+        let said = self.notice.take().is_some();
+        match self.list_key(k) {
+            Action::None if said => Action::Redraw,
+            action => action,
+        }
+    }
+
+    fn list_key(&mut self, k: KeyEvent) -> Action {
         let page = self.layout.borrow().page.max(1) as isize;
         match k.code {
             KeyCode::Up => return self.step(-1),
@@ -282,6 +528,7 @@ impl System {
             KeyCode::Home => self.step(isize::MIN),
             KeyCode::End => self.step(isize::MAX),
             KeyCode::Enter => self.unfold(),
+            KeyCode::Char('x') => self.ask(),
             KeyCode::Esc | KeyCode::Backspace => self.undo(),
             _ => Action::Ignored,
         }
@@ -384,19 +631,53 @@ impl System {
         Action::Redraw
     }
 
+    /// A right click on a row selects it and opens its menu there; on
+    /// another row while one is open, moves it. Returns whether anything was
+    /// there.
+    pub fn on_right_click(&mut self, col: u16, row: u16) -> bool {
+        if self.question.is_some() {
+            return false;
+        }
+        let at = Position::new(col, row);
+        let layout = self.layout.borrow();
+        let place = layout.rows.iter().find(|r| r.0.contains(at));
+        let Some(place) = place.map(|r| r.1.clone()) else {
+            return false;
+        };
+        drop(layout);
+        self.notice = None;
+        self.selected = Some(place);
+        self.menu = Some(Menu::new(self.actions(), at));
+        true
+    }
+
     pub fn on_wheel(&mut self, down: bool) -> Action {
+        if self.asking() {
+            return Action::None;
+        }
         self.step(if down { 1 } else { -1 })
     }
 
     /// A click on a box filters by it, or stops; on a row, selects it; twice,
     /// it is Enter. Returns whether anything was there.
     pub fn on_click(&mut self, col: u16, row: u16, double: bool) -> bool {
+        if let Some(m) = &mut self.menu {
+            let pick = m.on_click(col, row);
+            self.pick(pick);
+            return true;
+        }
+        if let Some(q) = &mut self.question {
+            let answer = q.dialog.on_click(col, row);
+            self.answer(answer);
+            return true;
+        }
         let at = Position::new(col, row);
         let layout = self.layout.borrow();
         let on_box = layout.boxes.iter().find(|b| b.0.contains(at)).map(|b| b.1);
         let on_row = layout.rows.iter().find(|r| r.0.contains(at));
         let on_row = on_row.map(|r| r.1.clone());
         let on_search = layout.search.is_some_and(|r| r.contains(at));
+        let on_close = layout.close.is_some_and(|r| r.contains(at));
         drop(layout);
         if let Some(filter) = on_box {
             self.set_filter(if filter == self.filter {
@@ -406,6 +687,9 @@ impl System {
             });
         } else if on_search {
             self.typing = true;
+        } else if on_close {
+            self.notice = None;
+            self.ask();
         } else if on_row.is_some() {
             if double {
                 // what the first click chose, even if it moved since
@@ -504,7 +788,78 @@ impl System {
         p.list(self, &rows, y + 1, lw, (h - y - 3).max(0));
         p.keys(self, w, h);
         *self.layout.borrow_mut() = p.layout;
+        if let Some(m) = &self.menu {
+            m.draw(f.buffer_mut(), area, ctx.theme.roles());
+        }
+        if let Some(q) = &self.question {
+            q.dialog.draw(f.buffer_mut(), area, ctx.theme.roles());
+        }
     }
+}
+
+/// Whether `app` is the one called `key` that had the processes `of`, and not
+/// a later one with the same name or number.
+fn same(app: &App, key: &Key, of: &[Id]) -> bool {
+    app.key == *key && app.procs.iter().any(|p| of.contains(&Id::from(p)))
+}
+
+fn refusal(why: Reason) -> &'static str {
+    match why {
+        Reason::Rest => "no es una app",
+        Reason::Aegis => "aegis corre ahí",
+        Reason::Session => "es parte de la sesión",
+        Reason::XServer => "las apps X11 dependen de él",
+        Reason::OtherUser => "es de otro usuario",
+    }
+}
+
+/// What closes: how many processes, the ones that use the most memory, and
+/// what runs inside in rows of its own.
+fn close_dialog(app: &App, inside: &[&App]) -> Dialog {
+    const SHOWN: usize = 3;
+    let mut lines = Vec::new();
+    let n = app.procs.len();
+    if n == 1 {
+        let text = format!("Es 1 proceso, con {} de memoria.", bytes(app.mem));
+        lines.push((text, Role::Fg));
+    } else {
+        let text = format!("Son {n} procesos. Los que más memoria usan:");
+        lines.push((text, Role::Fg));
+        let mut procs: Vec<&Proc> = app.procs.iter().collect();
+        procs.sort_by_key(|p| (std::cmp::Reverse(p.mem), p.pid));
+        for p in procs.iter().take(SHOWN) {
+            let text = format!("  {:<24} {:>8}", fit(&p.name, 24), bytes(p.mem));
+            lines.push((text, Role::Dim));
+        }
+    }
+    if !inside.is_empty() {
+        let names: Vec<&str> = inside.iter().take(SHOWN).map(|a| a.name.as_str()).collect();
+        let more = match inside.len() - names.len() {
+            0 => String::new(),
+            n => format!(" y {n} más"),
+        };
+        lines.push((String::new(), Role::Fg));
+        lines.push(("Dentro corre, y se cerraría también:".into(), Role::Warn));
+        lines.push((format!("  {}{more}", names.join(", ")), Role::Warn));
+    }
+    Dialog::new(format!("¿Cerrar {}?", app.name), lines, "Cerrar")
+}
+
+fn force_dialog(app: &App) -> Dialog {
+    let count = match app.procs.len() {
+        1 => "Se terminará su proceso.".to_string(),
+        n => format!("Se terminarán sus {n} procesos."),
+    };
+    let lines = vec![
+        ("Se le pidió que cerrara y no responde.".into(), Role::Fg),
+        (count, Role::Fg),
+        ("Lo que no haya guardado se pierde.".into(), Role::Warn),
+    ];
+    Dialog::new(
+        format!("¿Forzar el cierre de {}?", app.name),
+        lines,
+        "Forzar",
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -619,15 +974,6 @@ fn duration(s: f64) -> String {
         (0, m, s) => format!("{m} min {s} s"),
         (h, m, _) => format!("{h} h {m} min"),
     }
-}
-
-/// `text` in `n` cells, with `…` when it is cut.
-fn fit(text: &str, n: usize) -> String {
-    if text.chars().count() <= n {
-        return text.to_string();
-    }
-    let cut: String = text.chars().take(n.saturating_sub(1)).collect();
-    cut + "…"
 }
 
 struct Painter<'a> {
@@ -827,21 +1173,6 @@ impl Painter<'_> {
 
     /// What the list is, how old when it is, and the search.
     fn title(&mut self, s: &System, rows: &[Row], y: i32, w: i32) {
-        if let Some(age) = self.old {
-            let text = format!("no responde · último dato hace {age} s");
-            self.text(2, y, &text, Role::Warn);
-        } else if s.waiting() {
-            self.text(2, y, "leyendo los procesos…", Role::Dim);
-        } else {
-            let x = self.text_b(2, y, "Apps", Role::Fg);
-            let apps = rows.iter().filter(|r| r.proc.is_none());
-            let n = apps.filter(|r| r.app.key != Key::Rest).count();
-            let by = match s.filter {
-                Filter::Disk => "disco",
-                f => f.name(),
-            };
-            self.text(x, y, &format!(" por {by} · {n}"), Role::Dim);
-        }
         let (text, role) = if s.typing {
             // the end of a long one, where it is being written
             let text = s.search.text();
@@ -857,6 +1188,23 @@ impl Painter<'_> {
         let x = 1 + w - n; // over the last column's end
         self.text(x, y, &text, role);
         self.layout.search = Some(self.rect(x, y, n, 1));
+        if let Some(age) = self.old {
+            let text = format!("no responde · último dato hace {age} s");
+            self.text(2, y, &text, Role::Warn);
+        } else if let Some(n) = &s.notice {
+            self.text(2, y, &fit(&n.text, (x - 4).max(0) as usize), n.role);
+        } else if s.waiting() {
+            self.text(2, y, "leyendo los procesos…", Role::Dim);
+        } else {
+            let end = self.text_b(2, y, "Apps", Role::Fg);
+            let apps = rows.iter().filter(|r| r.proc.is_none());
+            let n = apps.filter(|r| r.app.key != Key::Rest).count();
+            let by = match s.filter {
+                Filter::Disk => "disco",
+                f => f.name(),
+            };
+            self.text(end, y, &format!(" por {by} · {n}"), Role::Dim);
+        }
     }
 
     /// The columns' titles at `y`, and under them the rows that fit in
@@ -907,12 +1255,23 @@ impl Painter<'_> {
             } else {
                 Role::Fg
             };
-            let name = fit(&name, (name_w - 2).max(0) as usize);
+            let closing = s.closing.iter().find(|c| {
+                // the process it was asked of may be gone
+                row.proc.is_none() && same(row.app, &c.app, &c.of)
+            });
+            let (state, state_role) = match closing {
+                Some(c) if c.stuck => (" · no responde", Role::Warn),
+                Some(_) => (" · cerrando…", Role::Info),
+                None => ("", Role::Dim),
+            };
+            let left = name_w - 2 - state.chars().count() as i32;
+            let name = fit(&name, left.max(0) as usize);
             if on {
                 // the window draws no background: a mark, and its own colour
                 self.text_b(2, ry, "›", Role::Accent);
             }
             self.cell(3, ry, &name, role, on);
+            self.text(3 + name.chars().count() as i32, ry, state, state_role);
             let mut end = 2 + name_w;
             for (k, c) in columns.iter().enumerate() {
                 end += c.w;
@@ -953,7 +1312,11 @@ impl Painter<'_> {
             Undo::Filter => "esc quitar filtro",
             Undo::Nothing => "esc inicio",
         };
-        let options = if s.typing {
+        let options = if s.menu.is_some() {
+            vec![" ↑↓ elegir · ⏎ aceptar · esc cerrar el menú ".to_string()]
+        } else if s.asking() {
+            vec![" ←→ elegir · ⏎ aceptar · esc no cerrar ".to_string()]
+        } else if s.typing {
             vec![format!(" ⏎ aceptar · ↑↓ elegir · {esc} ")]
         } else {
             let enter = match s.undoes() {
@@ -961,10 +1324,12 @@ impl Painter<'_> {
                 _ => "⏎ desplegar · ",
             };
             vec![
-                format!(" ←→ filtrar · ↑↓ elegir · {enter}/ buscar · r leer · {esc} · q salir "),
-                format!(" ←→ filtrar · {enter}/ buscar · {esc} · q salir "),
-                format!(" ←→ filtrar · / buscar · {esc} "),
-                format!(" / buscar · {esc} "),
+                format!(
+                    " ←→ filtrar · ↑↓ elegir · {enter}x cerrar · / buscar · r leer · {esc} · q salir "
+                ),
+                format!(" ←→ filtrar · {enter}x cerrar · / buscar · {esc} · q salir "),
+                format!(" ←→ filtrar · x cerrar · / buscar · {esc} "),
+                format!(" x cerrar · / buscar · {esc} "),
             ]
         };
         let rows = s.rows();
@@ -980,6 +1345,11 @@ impl Painter<'_> {
         let fits = |t: &&String| (t.chars().count() as i32) <= w - 4 - n;
         if let Some(text) = options.iter().find(fits) {
             self.text(2, h - 1, text, Role::Dim);
+            let close = text.find("x cerrar").map(|at| {
+                let x = 2 + text[..at].chars().count() as i32;
+                self.rect(x, h - 1, "x cerrar".chars().count() as i32, 1)
+            });
+            self.layout.close = close.filter(|_| !s.typing);
         }
     }
 }

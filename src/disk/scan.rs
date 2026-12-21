@@ -25,6 +25,8 @@ pub struct Roots {
     pub enter: Vec<PathBuf>,
     /// Every other mount point.
     pub skip: HashSet<PathBuf>,
+    /// A mount point of each filesystem, to ask how full it is.
+    pub filesystems: Vec<PathBuf>,
 }
 
 /// A line of `/proc/self/mountinfo`.
@@ -51,12 +53,17 @@ pub fn roots(mountinfo: &str, home: &Path) -> Roots {
     let of_home = home.ancestors().find(|p| mounts.contains_key(*p));
     let main = [Some(Path::new("/")), of_home];
     let mains: Vec<&Path> = main.into_iter().flatten().collect();
-    let devs: Vec<&str> = mains
-        .iter()
-        .filter_map(|p| mounts.get(*p))
-        .filter(|m| !remote(m.kind))
-        .map(|m| m.dev)
-        .collect();
+    let mut devs: Vec<&str> = Vec::new();
+    let mut filesystems = Vec::new();
+    for at in &mains {
+        match mounts.get(*at) {
+            Some(m) if !remote(m.kind) && !devs.contains(&m.dev) => {
+                devs.push(m.dev);
+                filesystems.push(at.to_path_buf());
+            }
+            _ => {}
+        }
+    }
 
     // the whole subvolume before a folder of it, `/` and the home before a
     // second mount of the same, and then the shortest path
@@ -89,7 +96,11 @@ pub fn roots(mountinfo: &str, home: &Path) -> Roots {
         .into_keys()
         .filter(|p| !enter.contains(p))
         .collect::<HashSet<_>>();
-    Roots { enter, skip }
+    Roots {
+        enter,
+        skip,
+        filesystems,
+    }
 }
 
 /// `43 1 0:37 /@ / rw,noatime shared:1 - btrfs /dev/nvme0n1p6 rw,subvolid=256`

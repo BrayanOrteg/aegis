@@ -136,6 +136,7 @@ mod walk {
         let roots = Roots {
             enter: vec![d.path().into()],
             skip: [d.path().join("mnt/other")].into(),
+            ..Roots::default()
         };
         let s = scan(&roots, &Progress::default());
         assert_eq!(list(&s), [("".to_string(), 2), ("in".to_string(), 2)]);
@@ -189,6 +190,7 @@ mod walk {
     fn each_subvolume_of_the_system_once() {
         let r = roots(BTRFS, Path::new("/home/ana"));
         assert_eq!(paths(&r), ["/", "/home", "/var/cache"]);
+        assert_eq!(r.filesystems, [Path::new("/")], "one, however many mounts");
         let skipped = [
             "/.snapshots",
             "/mnt/My Windows",
@@ -212,6 +214,7 @@ mod walk {
 ";
         let r = roots(table, Path::new("/home/ana"));
         assert_eq!(paths(&r), ["/", "/home"]);
+        assert_eq!(r.filesystems, [Path::new("/"), Path::new("/home")]);
         let r = roots(table, Path::new("/root"));
         assert_eq!(paths(&r), ["/"], "nobody asked for that one");
     }
@@ -533,5 +536,178 @@ mod grew {
         assert_eq!(closest(Period::Week), Some(23 * day));
         assert_eq!(closest(Period::Month), Some(0));
         assert_eq!(Period::Day.closest(&dates[..1], 0), None, "only itself");
+    }
+}
+
+/// The process that scans and the thread that listens to it. Only made-up
+/// scans: none of these tests walks the PC's disk for more than a moment.
+#[cfg(target_os = "linux")]
+mod run {
+    use super::*;
+    use aegis::app::ModuleEvent;
+    use aegis::disk::run::{Ask, End, Found, Report, Unsaved, Walking, folder, spawn_with};
+    use aegis::disk::store::{save, text};
+    use std::fs::{self, File};
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::time::{Duration, Instant};
+    use tempfile::{TempDir, tempdir};
+
+    const SOON: Duration = Duration::from_secs(20);
+
+    fn next(rx: &Receiver<ModuleEvent>) -> Report {
+        match rx.recv_timeout(SOON) {
+            Ok(ModuleEvent::Scan(r)) => r,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The disk's thread, with a script in place of `aegis --scan`.
+    fn thread(d: &TempDir, script: &str) -> (Sender<Ask>, Receiver<ModuleEvent>) {
+        let program = d.path().join("fake");
+        fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let (tx, rx) = channel();
+        (spawn_with(tx, d.path().into(), program), rx)
+    }
+
+    fn at(days: i64) -> Scan {
+        let when = chrono::Utc::now().timestamp() - days * 86_400;
+        let size = (1000 - 10 * days) as u64;
+        made(when, &[(0, "/", size), (1, "usr", size)])
+    }
+
+    #[test]
+    fn what_is_saved_comes_with_what_grew() {
+        let d = tempdir().unwrap();
+        let (ask, rx) = thread(&d, "");
+        ask.send(Ask::Load).unwrap();
+        assert_eq!(next(&rx), Report::Space(Vec::new()));
+        assert_eq!(next(&rx), Report::Found(None), "nothing yet");
+
+        let dir = folder(d.path());
+        fs::create_dir(&dir).unwrap();
+        for days in [0, 1, 7] {
+            save(&dir, &at(days)).unwrap();
+        }
+        // the one from a month ago is damaged: the next closest is a week's
+        let month = save(&dir, &at(30)).unwrap();
+        fs::write(month, "aegis-scan\t1\n").unwrap();
+        ask.send(Ask::Load).unwrap();
+        next(&rx);
+        let Report::Found(Some(found)) = next(&rx) else {
+            panic!("no scan")
+        };
+        assert_eq!(found.scan.total(), 1000 << 20);
+        let grew = found.growth.clone().map(|g| g.unwrap().net >> 20);
+        assert_eq!(grew, [10, 70, 70]);
+        assert_eq!(found.kept.0, 4);
+
+        ask.send(Ask::Load).unwrap();
+        next(&rx);
+        ask.send(Ask::Load).unwrap();
+        let again = next(&rx);
+        assert!(matches!(again, Report::Space(_)), "read again: {again:?}");
+    }
+
+    #[test]
+    fn a_scan_from_the_future_is_not_the_newest() {
+        let old = at(3);
+        let d = tempdir().unwrap();
+        save(d.path(), &old).unwrap();
+        save(d.path(), &at(-2)).unwrap();
+        let all = aegis::disk::store::list(d.path());
+        let now = chrono::Utc::now().timestamp();
+        assert_eq!(Found::newest(&all, now).unwrap().scan.at, old.at);
+    }
+
+    #[test]
+    fn a_scan_tells_how_it_goes_and_how_it_ended() {
+        let d = tempdir().unwrap();
+        let (ask, rx) = thread(&d, r"printf 'walking\t5\t700\t1000\nsaved\n'");
+        ask.send(Ask::Scan).unwrap();
+        let walking = Walking {
+            files: 5,
+            bytes: 700,
+            used: 1000,
+        };
+        assert_eq!(next(&rx), Report::Walking(walking));
+        // what it saved is read by itself, before or after the end is told
+        let mut all = [next(&rx), next(&rx), next(&rx)].to_vec();
+        all.retain(|r| matches!(r, Report::Ended(_)));
+        assert_eq!(all, [Report::Ended(End::Saved)]);
+
+        for (script, end) in [("echo busy", End::Busy), ("exit 1", End::Failed)] {
+            let d = tempdir().unwrap();
+            let (ask, rx) = thread(&d, script);
+            ask.send(Ask::Scan).unwrap();
+            assert_eq!(next(&rx), Report::Ended(end), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_scan_that_could_not_be_saved_is_shown() {
+        let d = tempdir().unwrap();
+        fs::write(d.path().join("result"), text(&at(0))).unwrap();
+        let result = d.path().join("result");
+        let script = format!(r"printf 'unsaved\tfull\n'; cat '{}'", result.display());
+        let (ask, rx) = thread(&d, &script);
+        ask.send(Ask::Scan).unwrap();
+        let Report::Found(Some(found)) = next(&rx) else {
+            panic!("no scan")
+        };
+        assert_eq!(found.scan.total(), 1000 << 20);
+        assert_eq!(next(&rx), Report::Ended(End::Unsaved(Unsaved::Full)));
+    }
+
+    #[test]
+    fn a_cancelled_scan_ends_at_once_and_another_can_start() {
+        let d = tempdir().unwrap();
+        // `exec`: the signal reaches what is running
+        let (ask, rx) = thread(&d, r"printf 'walking\t1\t1\t9\n'; exec sleep 60");
+        for _ in 0..2 {
+            ask.send(Ask::Scan).unwrap();
+            assert!(matches!(next(&rx), Report::Walking(_)));
+            ask.send(Ask::Scan).unwrap(); // one is enough
+            let start = Instant::now();
+            ask.send(Ask::Cancel).unwrap();
+            assert_eq!(next(&rx), Report::Ended(End::Cancelled));
+            assert!(start.elapsed() < Duration::from_secs(10));
+        }
+    }
+
+    fn scan_into(data: &Path) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_aegis"));
+        c.arg("--scan").env("AEGIS_DATA", data);
+        c.stdout(Stdio::piped());
+        c
+    }
+
+    #[test]
+    fn two_at_once_are_one() {
+        let d = tempdir().unwrap();
+        fs::create_dir(folder(d.path())).unwrap();
+        let lock = File::create(folder(d.path()).join("lock")).unwrap();
+        lock.lock().unwrap();
+        let out = scan_into(d.path()).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "busy\n");
+        assert!(!out.status.success());
+    }
+
+    #[test]
+    fn when_nobody_listens_any_more_it_ends_and_saves_nothing() {
+        let d = tempdir().unwrap();
+        let mut child = scan_into(d.path()).spawn().unwrap();
+        let mut line = String::new();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        out.read_line(&mut line).unwrap();
+        assert!(line.starts_with("walking\t"), "{line}");
+        drop(out);
+        assert!(!child.wait().unwrap().success());
+        let left: Vec<_> = fs::read_dir(folder(d.path())).unwrap().collect();
+        assert_eq!(left.len(), 1, "only the lock: {left:?}");
     }
 }

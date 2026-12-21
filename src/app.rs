@@ -142,6 +142,8 @@ pub enum ModuleEvent {
     Processes(Vec<hw::apps::App>),
     /// What came of closing an app.
     Close(hw::apps::Key, hw::close::Outcome),
+    /// From the disk's thread: the saved scans, or how a new one goes.
+    Scan(crate::disk::run::Report),
 }
 
 /// What the event loop runs in: a terminal, or a window (`win`, `wayland`).

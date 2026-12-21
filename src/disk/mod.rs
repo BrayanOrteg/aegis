@@ -6,6 +6,7 @@
 
 pub mod growth;
 pub mod kinds;
+pub mod run;
 #[cfg(target_os = "linux")]
 pub mod scan;
 pub mod store;

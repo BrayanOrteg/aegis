@@ -94,6 +94,7 @@ views = (
     ('sensors', (b'3',), 1.0),
     ('system', (b'2',), 2.0),             # it reads every process
     ('sys-disk', (b'2\x1b[C\x1b[C\x1b[C\x1b[C',), 2.0),  # and its disk traffic
+    ('disk', (b'4',), 1.0),               # the last scan; it starts none
 )
 
 def arm(keys):

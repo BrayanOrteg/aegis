@@ -4,9 +4,11 @@
 //! The walk runs in a process of its own (`aegis --scan`), only when asked
 //! for; its results are kept in `scans/`.
 
+pub mod growth;
 pub mod kinds;
 #[cfg(target_os = "linux")]
 pub mod scan;
+pub mod store;
 
 /// A folder smaller than this is not kept: it is in its parent's "lo demás".
 pub const MIN_FOLDER: u64 = 1 << 20;

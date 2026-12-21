@@ -1,6 +1,9 @@
 //! The Disk screen's data: the walk over made-up trees, what is kept of it
 //! and for how long, and what grew.
 
+use aegis::disk::growth::{Period, growth};
+use aegis::disk::{Node, Scan, What};
+
 #[cfg(target_os = "linux")]
 mod walk {
     use aegis::disk::kinds::Kind;
@@ -231,5 +234,304 @@ mod walk {
 ";
         let r = roots(table, Path::new("/home/ana"));
         assert_eq!(paths(&r), ["/", "/home"]);
+    }
+}
+
+/// A scan from its tree: `depth name MiB`, a folder unless the name ends in
+/// `*` (a file) or `!` (one that did not open).
+fn made(at: i64, tree: &[(u16, &str, u64)]) -> Scan {
+    let nodes = tree.iter().map(|&(depth, name, mib)| {
+        let what = match name.chars().last() {
+            Some('*') => What::File,
+            Some('!') => What::Denied,
+            _ => What::Folder { files: 1 },
+        };
+        Node {
+            depth,
+            bytes: mib << 20,
+            what,
+            name: name.trim_end_matches(['*', '!']).into(),
+        }
+    });
+    Scan {
+        at,
+        used: 500 << 30,
+        files: 7,
+        denied: 1,
+        kinds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        nodes: nodes.collect(),
+    }
+}
+
+mod kept {
+    use super::*;
+    use aegis::disk::store::{LIMIT, keep, list, load, parse, prune, save, text};
+    use chrono::{DateTime, Duration, TimeZone, Utc};
+    use chrono_tz::Europe::Madrid;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn one(at: i64) -> Scan {
+        made(
+            at,
+            &[
+                (0, "/", 900),
+                (1, "home", 800),
+                (2, "caf\\xe9 a\\x09b", 300),
+                (3, "disk.img*", 200),
+                (2, "shut!", 0),
+                (1, "usr", 100),
+            ],
+        )
+    }
+
+    #[test]
+    fn what_is_saved_is_read_back() {
+        let d = tempdir().unwrap();
+        let scan = one(1_797_800_000);
+        let path = save(d.path(), &scan).unwrap();
+        assert_eq!(path.file_name().unwrap(), "20261220T205320Z.tsv");
+        assert_eq!(load(&path).as_ref(), Some(&scan));
+        let all = list(d.path());
+        assert_eq!((all.len(), all[0].at), (1, scan.at));
+        assert_eq!(all[0].bytes, text(&scan).len() as u64);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "only the user may read it");
+        }
+    }
+
+    #[test]
+    fn a_damaged_scan_is_no_scan() {
+        let whole = text(&one(1_797_800_000));
+        assert!(parse(&whole).is_some());
+        for cut in (0..whole.len() - 1).step_by(7) {
+            assert_eq!(parse(&whole[..cut]), None, "cut at {cut}");
+        }
+        let bad = [
+            ("aegis-scan\t1", "aegis-scan\t2"),
+            ("1\t838860800", "2\t838860800"), // under nothing
+            ("1\t104857600", "0\t104857600"), // a second root
+            ("1\t104857600", "1\t-5"),
+            ("kinds\t1 2", "kinds\t1"),
+            ("nodes\t6", "nodes\t7"),
+        ];
+        for (from, to) in bad {
+            assert!(whole.contains(from), "{from}");
+            assert_eq!(parse(&whole.replacen(from, to, 1)), None, "{to}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_saved_leaves_nothing() {
+        let d = tempdir().unwrap();
+        assert!(save(&d.path().join("not-there"), &one(1)).is_err());
+        // a folder in the way of the last step
+        let scan = one(1_797_800_000);
+        fs::create_dir_all(d.path().join("20261220T205320Z.tsv/x")).unwrap();
+        assert!(save(d.path(), &scan).is_err());
+        assert!(!d.path().join("new").exists());
+    }
+
+    /// Hourly for 60 days, over a change of the clocks: at every moment there
+    /// is one from about a day, a week and a month ago, and they are few.
+    #[test]
+    fn scanning_every_hour_keeps_a_day_a_week_and_a_month() {
+        let start = Madrid.with_ymd_and_hms(2026, 9, 14, 0, 20, 0).unwrap();
+        let mut kept: Vec<(i64, u64)> = Vec::new();
+        for hour in 0..60 * 24 {
+            let now = start + Duration::hours(hour);
+            kept.push((now.timestamp(), 700_000));
+            let stay = keep(&kept, &now, LIMIT);
+            let mut stay = stay.into_iter();
+            kept.retain(|_| stay.next().unwrap());
+            assert!(kept.len() <= 13, "{} at {now}", kept.len());
+            assert_eq!(kept.last().unwrap().0, now.timestamp());
+            let dates: Vec<i64> = kept.iter().map(|k| k.0).collect();
+            let away = |p: Period| {
+                let days = (now.timestamp() - p.closest(&dates, now.timestamp()).unwrap()) as f64;
+                days / 86_400.0
+            };
+            if hour > 45 * 24 {
+                let (d, w, m) = (away(Period::Day), away(Period::Week), away(Period::Month));
+                assert!((0.5..=1.5).contains(&d), "{d} days at {now}");
+                assert!((6.0..=8.0).contains(&w), "{w} days at {now}");
+                assert!((26.0..=34.0).contains(&m), "{m} days at {now}");
+            }
+        }
+    }
+
+    #[test]
+    fn past_the_limit_the_oldest_go_and_never_the_last() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap();
+        let days = |n: i64| (now - Duration::days(n)).timestamp();
+        let scans = [(days(3), 10), (days(2), 30), (days(1), 30), (days(0), 30)];
+        assert_eq!(keep(&scans, &now, 100), [true; 4]);
+        assert_eq!(keep(&scans, &now, 90), [false, true, true, true]);
+        assert_eq!(keep(&scans, &now, 70), [false, false, true, true]);
+        assert_eq!(keep(&scans, &now, 5), [false, false, false, true]);
+        assert!(keep(&[], &now, 5).is_empty());
+    }
+
+    #[test]
+    fn pruning_touches_only_scans() {
+        let d = tempdir().unwrap();
+        let now = DateTime::from_timestamp(1_797_800_000, 0).unwrap();
+        for hours in [0, 1, 2] {
+            save(d.path(), &one(now.timestamp() - hours * 3600)).unwrap();
+        }
+        fs::write(d.path().join("notes.txt"), "mine").unwrap();
+        prune(d.path(), &now);
+        let left: Vec<i64> = list(d.path()).iter().map(|s| s.at).collect();
+        assert_eq!(left, [now.timestamp()]);
+        assert!(d.path().join("notes.txt").exists());
+    }
+}
+
+mod grew {
+    use super::*;
+
+    /// `path +MiB`, with a `*` when it was not there.
+    fn list(old: &[(u16, &str, u64)], new: &[(u16, &str, u64)]) -> Vec<String> {
+        let g = growth(&made(0, old), &made(9, new));
+        g.branches
+            .iter()
+            .map(|b| {
+                let mark = if b.new { "*" } else { "" };
+                format!("/{}{mark} +{}", b.path.join("/"), b.grew >> 20)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_deep_branch_is_named_where_it_grew() {
+        let old = [
+            (0, "/", 1000),
+            (1, "home", 900),
+            (2, "ana", 900),
+            (3, "Steam", 500),
+            (4, "common", 500),
+            (5, "Old", 500),
+            (3, "Docs", 400),
+            (1, "usr", 100),
+        ];
+        let new = [
+            (0, "/", 15_060),
+            (1, "home", 14_950),
+            (2, "ana", 14_950),
+            (3, "Steam", 14_500),
+            (4, "common", 14_500),
+            (5, "Game", 14_000),
+            (6, "data", 13_900),
+            (5, "Old", 500),
+            (3, "Docs", 450),
+            (1, "usr", 110),
+        ];
+        assert_eq!(
+            list(&old, &new),
+            [
+                "/home/ana/Steam/common/Game* +14000",
+                "/home/ana/Docs +50",
+                "/usr +10",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_that_grew_everywhere_is_named_itself() {
+        let old = [
+            (0, "/", 100),
+            (1, "home", 100),
+            (2, "ana", 100),
+            (3, "Photos", 50),
+            (4, "a", 10),
+            (4, "b", 10),
+            (4, "c", 10),
+            (4, "d", 10),
+            (4, "e", 10),
+        ];
+        let new = [
+            (0, "/", 200),
+            (1, "home", 200),
+            (2, "ana", 200),
+            (3, "Photos", 150),
+            (4, "a", 30),
+            (4, "b", 30),
+            (4, "c", 30),
+            (4, "d", 30),
+            (4, "e", 30),
+        ];
+        assert_eq!(list(&old, &new), ["/home/ana/Photos +100"]);
+    }
+
+    /// What shrank does not hide what grew beside it.
+    #[test]
+    fn a_folder_that_shrank_shows_what_grew_in_it() {
+        let old = [
+            (0, "/", 900),
+            (1, "a", 900),
+            (2, "gone", 700),
+            (2, "b", 200),
+        ];
+        let new = [(0, "/", 500), (1, "a", 500), (2, "b", 500)];
+        assert_eq!(list(&old, &new), ["/a/b +300"]);
+        let g = growth(&made(0, &old), &made(9, &new));
+        assert_eq!((g.since, g.net), (0, -(400 << 20)));
+    }
+
+    /// It passed the 100 MB a file needs to be in the tree: it did not appear
+    /// with all of them.
+    #[test]
+    fn a_file_that_was_a_little_smaller_grew_a_little() {
+        let old = [(0, "/", 99), (1, "vm", 99)];
+        let new = [(0, "/", 105), (1, "vm", 105), (2, "disk.img*", 105)];
+        assert_eq!(list(&old, &new), ["/vm +6"]);
+        let later = [(0, "/", 305), (1, "vm", 305), (2, "disk.img*", 305)];
+        assert_eq!(list(&new, &later), ["/vm/disk.img +200"]);
+    }
+
+    #[test]
+    fn a_folder_that_did_not_open_before_is_no_growth() {
+        let old = [(0, "/", 10), (1, "root!", 0), (1, "usr", 10)];
+        let new = [(0, "/", 90), (1, "root", 70), (1, "usr", 20)];
+        assert_eq!(list(&old, &new), ["/usr +10"]);
+    }
+
+    #[test]
+    fn nothing_grew() {
+        let same = [(0, "/", 10), (1, "usr", 10)];
+        assert!(list(&same, &same).is_empty());
+        let empty = growth(&Scan::default(), &made(9, &same));
+        assert!(empty.branches.is_empty());
+    }
+
+    #[test]
+    fn ten_at_most_the_largest_first() {
+        let names: Vec<String> = (0..15).map(|i| format!("d{i:02}")).collect();
+        let tree = |f: fn(u64) -> u64| {
+            let sizes: Vec<u64> = (0..15).map(f).collect();
+            let mut v = vec![(0, "/", sizes.iter().sum())];
+            v.extend(names.iter().zip(sizes).map(|(n, s)| (1, n.as_str(), s)));
+            v
+        };
+        let grew = list(&tree(|_| 5), &tree(|i| 10 + i));
+        assert_eq!(grew.len(), 10);
+        assert_eq!(
+            (grew[0].as_str(), grew[9].as_str()),
+            ("/d14 +19", "/d05 +10")
+        );
+    }
+
+    #[test]
+    fn the_closest_scan_to_a_period() {
+        let day = 86_400;
+        let dates = [0, 23 * day, 28 * day, 29 * day, 30 * day];
+        let closest = |p: Period| p.closest(&dates, 30 * day);
+        assert_eq!(closest(Period::Day), Some(29 * day));
+        assert_eq!(closest(Period::Week), Some(23 * day));
+        assert_eq!(closest(Period::Month), Some(0));
+        assert_eq!(Period::Day.closest(&dates[..1], 0), None, "only itself");
     }
 }

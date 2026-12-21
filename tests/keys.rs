@@ -1,7 +1,8 @@
 //! The order of the keys (design, "Orden de las teclas"): the screen first,
 //! then the global keys; `q` asks the host, which decides.
 
-use aegis::app::{App, Host, ModuleEvent};
+use aegis::app::{App, Host, ModuleEvent, Threads};
+use aegis::disk::run::Ask;
 use aegis::hw::close::Order;
 use aegis::hw::{self, Request};
 use aegis::screen::{Screen, Tab};
@@ -57,20 +58,30 @@ fn app_and_hardware() -> (App, Receiver<Request>) {
 
 /// With what it asks of the closing thread too: nothing closes in a test.
 fn app_and_threads() -> (App, Receiver<Request>, Receiver<Order>) {
+    let (app, asked, orders, _) = app_and_disk();
+    (app, asked, orders)
+}
+
+/// And of the disk's.
+fn app_and_disk() -> (App, Receiver<Request>, Receiver<Order>, Receiver<Ask>) {
     let (kick, _) = channel();
     let (ask, asked) = channel();
     let (close, orders) = channel();
+    let (disk, scans) = channel();
     let theme = Theme::load("/nonexistent/aegis-test/dms-colors.json");
     let app = App::new(
         theme,
         Tariff::default(),
         Bands::default(),
         chrono_tz::UTC,
-        kick,
-        ask,
-        close,
+        Threads {
+            kick,
+            ask,
+            close,
+            disk,
+        },
     );
-    (app, asked, orders)
+    (app, asked, orders, scans)
 }
 
 fn key(c: KeyCode) -> Event {
@@ -218,7 +229,12 @@ fn tabs_keep_their_place_and_esc_ends_at_home() {
     a.on_event(key(KeyCode::Char('0')), &mut h);
     assert_eq!(a.nav.tab(), Tab::Home);
     a.on_event(key(KeyCode::Char('4')), &mut h);
-    assert_eq!(a.nav.tab(), Tab::Home, "Disco is not in this build");
+    let there = if Tab::Disk.available() {
+        Tab::Disk
+    } else {
+        Tab::Home
+    };
+    assert_eq!(a.nav.tab(), there, "only where this system has it");
     a.on_event(key(KeyCode::Char('1')), &mut h);
     assert_eq!(a.nav.current(), Screen::Calendar, "back where it was left");
     a.on_event(key(KeyCode::Esc), &mut h);
@@ -368,7 +384,16 @@ fn the_wheel_turns_the_mini_views() {
     assert!(a.dirty, "a reading shows there");
     a.dirty = false;
     a.on_event(wheel(true), &mut h);
-    assert!(!a.dirty, "nothing after Sensors");
+    if Tab::Disk.available() {
+        assert_eq!(a.nav.tab(), Tab::Disk);
+        a.ask(true);
+        assert!(mini_frame(&mut a).contains("Libre"));
+        a.dirty = false;
+        a.on_event(wheel(true), &mut h);
+        assert!(!a.dirty, "nothing after Disk");
+        a.on_event(wheel(false), &mut h);
+    }
+    assert_eq!(a.nav.tab(), Tab::Sensors, "the last one, or back on it");
 
     a.on_event(wheel(false), &mut h);
     a.on_event(wheel(false), &mut h);
@@ -693,4 +718,75 @@ fn a_right_click_asks_about_the_app_under_it() {
     a.on_event(key(KeyCode::Char('1')), &mut h);
     a.on_event(right_click(5, y), &mut h);
     assert_eq!(a.nav.tab(), Tab::Energy);
+}
+
+/// Disk's keys, and what its thread is told: to load when it is on screen,
+/// to start a scan and to stop it.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_disk_thread_is_told_what_the_screen_needs() {
+    use aegis::disk::run::{End, Report, Walking};
+    let (mut a, _asked, _orders, scans) = app_and_disk();
+    let mut h = Fake::new();
+    a.ask(false);
+    assert!(scans.try_recv().is_err(), "Home needs no scan");
+    a.on_event(key(KeyCode::Char('4')), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Disk);
+    a.ask(false);
+    a.ask(false);
+    assert_eq!(scans.try_iter().collect::<Vec<_>>(), [Ask::Load], "once");
+    a.on_event(key(KeyCode::Char('r')), &mut h);
+    a.on_event(key(KeyCode::Char('s')), &mut h);
+    assert_eq!(scans.try_iter().collect::<Vec<_>>(), [Ask::Load, Ask::Scan]);
+
+    let walking = || ModuleEvent::Scan(Report::Walking(Walking::default()));
+    a.dirty = false;
+    a.feed(walking());
+    assert!(a.dirty);
+    // it goes on elsewhere, and out of sight, without drawing
+    a.on_event(key(KeyCode::Char('1')), &mut h);
+    a.dirty = false;
+    a.feed(walking());
+    assert!(!a.dirty, "Energy does not show it");
+    a.on_event(key(KeyCode::Char('4')), &mut h);
+    a.on_event(Event::FocusLost, &mut h);
+    a.seen(Seen::Hidden);
+    a.ask(false);
+    a.dirty = false;
+    a.feed(walking());
+    assert!(!a.dirty && a.disk.scanning());
+    assert!(scans.try_recv().is_err(), "hiding does not cancel it");
+    a.seen(Seen::Visible);
+    a.ask(false);
+    assert!(a.dirty);
+    assert_eq!(scans.try_recv(), Ok(Ask::Load), "seen again");
+
+    a.on_event(key(KeyCode::Char('s')), &mut h);
+    assert_eq!(scans.try_recv(), Ok(Ask::Cancel));
+    a.feed(ModuleEvent::Scan(Report::Ended(End::Cancelled)));
+    a.on_event(key(KeyCode::Esc), &mut h);
+    assert_eq!(a.nav.tab(), Tab::Home);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn disk_draws_with_its_bar_and_answers_the_mouse() {
+    let (mut a, _asked, _orders, scans) = app_and_disk();
+    let mut h = Fake::new();
+    a.on_event(key(KeyCode::Char('4')), &mut h);
+    assert!(
+        frame(&mut a, 60, 20)[9].contains("60×21"),
+        "a row more than the screen"
+    );
+    let lines = frame(&mut a, 60, 21);
+    assert!(lines[1].contains("4 Disco"), "{}", lines[1]);
+    let bottom = &lines[20];
+    let x = bottom[..bottom.find("s escanear").unwrap()].chars().count();
+    a.on_event(click(x as u16, 20), &mut h);
+    assert_eq!(scans.try_recv(), Ok(Ask::Scan));
+    assert!(frame(&mut a, 60, 21)[4].contains("Escaneando"));
+    a.on_event(key(KeyCode::Right), &mut h);
+    assert_eq!(a.disk.view, aegis::modules::disk::View::Kinds);
+    a.ask(true);
+    assert!(mini_frame(&mut a).contains("Escaneando"));
 }

@@ -1,7 +1,8 @@
 //! The screens. `energy` is the first implementer of R7 (see `live.rs`);
-//! `home` is where the tabs lead from, `sensors` shows the hardware and
-//! `system` who uses it.
+//! `home` is where the tabs lead from, `sensors` shows the hardware,
+//! `system` who uses it and `disk` what fills it.
 
+pub mod disk;
 pub mod energy;
 pub mod home;
 pub mod sensors;

@@ -7,7 +7,9 @@ use crate::data::bucket::Bucket;
 use crate::data::clock::{Clock, SystemClock, local_tz};
 use crate::data::csv::{self, Sample};
 use crate::data::store::{LoadError, Store};
+use crate::disk::run::{self as scans, Ask, Report};
 use crate::hw::{self, Hardware, Request, Want, close};
+use crate::modules::disk::{self, Disk};
 use crate::modules::energy::calendar::{self, Calendar, Go, Span};
 use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
@@ -143,7 +145,7 @@ pub enum ModuleEvent {
     /// What came of closing an app.
     Close(hw::apps::Key, hw::close::Outcome),
     /// From the disk's thread: the saved scans, or how a new one goes.
-    Scan(crate::disk::run::Report),
+    Scan(Report),
 }
 
 /// What the event loop runs in: a terminal, or a window (`win`, `wayland`).
@@ -211,14 +213,21 @@ pub fn run_in<B: Backend<Error = io::Error>>(
 ) -> io::Result<()> {
     let (tx, rx) = channel::<ModuleEvent>();
     let (kick_tx, kick_rx) = channel::<()>();
-    let store = Store { dir: data_dir };
     let ask = hw::spawn(tx.clone());
     let close = close::spawn(tx.clone());
+    let disk = scans::spawn(tx.clone(), data_dir.clone());
+    let store = Store { dir: data_dir };
     std::thread::spawn(move || worker(csv_path, store, tx, kick_rx));
 
     let mut theme = Theme::load(dms::default_path());
     theme.start_fixed();
-    let mut app = App::new(theme, tariff, bands, local_tz(), kick_tx, ask, close);
+    let threads = Threads {
+        kick: kick_tx,
+        ask,
+        close,
+        disk,
+    };
+    let mut app = App::new(theme, tariff, bands, local_tz(), threads);
     app.system.context = close::Context::here();
     event_loop(terminal, host, &mut app, rx)
 }
@@ -257,6 +266,18 @@ impl Drop for MouseGuard {
     }
 }
 
+/// The ways to the threads that work for the app.
+pub struct Threads {
+    /// Tells the one that reads the files to read now (`r`).
+    pub kick: Sender<()>,
+    /// Tells the hardware's what to read.
+    pub ask: Sender<Request>,
+    /// Closes an app (`hw::close`).
+    pub close: Sender<close::Order>,
+    /// Loads the scans of the disk, starts one or cancels it.
+    pub disk: Sender<Ask>,
+}
+
 /// What the event loop keeps between events: the screens, where the user is,
 /// and whether a draw is due. Apart from the loop so the order of the keys
 /// can be tested without a terminal.
@@ -268,6 +289,7 @@ pub struct App {
     pub home: Home,
     pub sensors: Sensors,
     pub system: System,
+    pub disk: Disk,
     pub hw: Hardware,
     pub theme: Theme,
     pub tariff: Tariff,
@@ -284,28 +306,15 @@ pub struct App {
     clicks: Clicks,
     /// Where the last frame drew the tab bar.
     pub tabs: crate::ui::tabs::Hits,
-    /// Tells the worker to read now (`r`).
-    kick: Sender<()>,
-    /// Tells the hardware thread what to read.
-    ask: Sender<Request>,
-    /// What it was last told.
+    threads: Threads,
+    /// What the hardware's thread was last told to read.
     want: Want,
-    /// Closes an app (`hw::close`).
-    close: Sender<close::Order>,
     /// The animation clock's origin.
     clock: Instant,
 }
 
 impl App {
-    pub fn new(
-        theme: Theme,
-        tariff: Tariff,
-        bands: Bands,
-        tz: Tz,
-        kick: Sender<()>,
-        ask: Sender<Request>,
-        close: Sender<close::Order>,
-    ) -> App {
+    pub fn new(theme: Theme, tariff: Tariff, bands: Bands, tz: Tz, threads: Threads) -> App {
         let mut live = Live::default();
         live.tz = tz;
         live.bands = bands;
@@ -317,6 +326,7 @@ impl App {
             home: Home::default(),
             sensors: Sensors::default(),
             system: System::default(),
+            disk: Disk::default(),
             hw: Hardware::default(),
             theme,
             tariff,
@@ -328,10 +338,8 @@ impl App {
             mini: false,
             clicks: Clicks::default(),
             tabs: Vec::new(),
-            kick,
-            ask,
+            threads,
             want: Want::default(),
-            close,
             clock: Instant::now(),
         }
     }
@@ -389,6 +397,14 @@ impl App {
                 };
                 self.dirty |= action == Action::Redraw;
             }
+            Event::Mouse(m) if self.nav.tab() == Tab::Disk => {
+                let action = match m.kind {
+                    MouseEventKind::ScrollDown => self.disk.on_wheel(true),
+                    MouseEventKind::ScrollUp => self.disk.on_wheel(false),
+                    _ => Action::None,
+                };
+                self.dirty |= action == Action::Redraw;
+            }
             Event::Resize(_, _) => self.dirty = true,
             Event::FocusLost => {
                 self.focused = false;
@@ -417,6 +433,11 @@ impl App {
             }
             Tab::Sensors if self.sensors.on_key(k.code) => Action::Redraw,
             Tab::System => self.system_key(k),
+            Tab::Disk => {
+                let action = self.disk.on_key(k.code);
+                self.scan_disk();
+                action
+            }
             _ => Action::Ignored,
         };
         let go_on = match action {
@@ -440,7 +461,14 @@ impl App {
     /// Sends what System's dialog just confirmed.
     fn close_app(&mut self) {
         if let Some(order) = self.system.order() {
-            let _ = self.close.send(order);
+            let _ = self.threads.close.send(order);
+        }
+    }
+
+    /// Sends what Disk was told to start or to stop.
+    fn scan_disk(&mut self) {
+        if let Some(ask) = self.disk.order() {
+            let _ = self.threads.disk.send(ask);
         }
     }
 
@@ -535,8 +563,11 @@ impl App {
                 self.dirty = true;
             }
             KeyCode::Char('r') => {
-                let _ = self.kick.send(()); // the worker reads now
-                let _ = self.ask.send(Request::Refresh);
+                let _ = self.threads.kick.send(()); // the worker reads now
+                let _ = self.threads.ask.send(Request::Refresh);
+                if self.nav.tab() == Tab::Disk {
+                    let _ = self.threads.disk.send(Ask::Load);
+                }
             }
             KeyCode::Char('q') => return !host.quit(),
             _ => {}
@@ -591,8 +622,12 @@ impl App {
                 self.dirty |= self.system.on_click(col, row, double);
                 return;
             }
+            Tab::Disk => {
+                self.dirty |= self.disk.on_click(col, row, double);
+                self.scan_disk();
+                return;
+            }
             Tab::Energy => {}
-            Tab::Disk => return,
         }
         self.dirty = true;
         match self.nav.current() {
@@ -638,8 +673,8 @@ impl App {
         self.hidden = hidden;
     }
 
-    /// Tells the hardware thread what the screen needs, when that changes.
-    /// Call it after `seen`.
+    /// Tells the hardware thread what the screen needs, when that changes, and
+    /// the disk's to load when Disk is on it. Call it after `seen`.
     pub fn ask(&mut self, mini: bool) {
         self.mini = mini;
         if mini {
@@ -658,7 +693,11 @@ impl App {
                 self.system.forget();
             }
             self.want = want;
-            let _ = self.ask.send(Request::Want(want));
+            let _ = self.threads.ask.send(Request::Want(want));
+        }
+        let (shown, t) = (self.disk_shown(), self.t());
+        if self.disk.due(shown, t) {
+            let _ = self.threads.disk.send(Ask::Load);
         }
     }
 
@@ -674,7 +713,13 @@ impl App {
     /// The screen is missing something it just asked for.
     fn expecting(&self) -> bool {
         let no_detail = || self.hw.last.as_ref().is_some_and(|s| s.cores.is_empty());
-        self.want.detail && no_detail() || self.want.processes && self.system.waiting()
+        self.want.detail && no_detail()
+            || self.want.processes && self.system.waiting()
+            || self.disk_shown() && self.disk.waiting()
+    }
+
+    fn disk_shown(&self) -> bool {
+        !self.hidden && self.on_screen() == Tab::Disk
     }
 
     /// Whether the passing of time alone changed the screen: the panel counts
@@ -684,8 +729,7 @@ impl App {
         match self.on_screen() {
             Tab::Energy => !self.mini && self.nav.current() == Screen::Live,
             Tab::Home => self.home.outdated(&self.facts(now)),
-            Tab::Sensors | Tab::System => self.hw.stale(now).is_some(),
-            _ => false,
+            Tab::Sensors | Tab::System | Tab::Disk => self.hw.stale(now).is_some(),
         }
     }
 
@@ -696,6 +740,7 @@ impl App {
             now: self.live.now(now),
             cpu: hw.and_then(|s| s.cpu.load),
             gpu: hw.and_then(|s| s.gpu.edge),
+            disk: hw.and_then(|s| s.space).and_then(disk::used_percent),
         }
     }
 
@@ -705,6 +750,7 @@ impl App {
         let home = self.nav.tab() == Tab::Home;
         let sensors = self.nav.tab() == Tab::Sensors;
         let system = self.nav.tab() == Tab::System;
+        let disk = self.nav.tab() == Tab::Disk;
         let area = f.area();
         // Every screen but Home and the mini panel has the tab bar, one row
         // more than the screen itself needs.
@@ -716,6 +762,7 @@ impl App {
             _ if home => (home::MIN_W, home::MIN_H),
             _ if sensors => (sensors::MIN_W, sensors::MIN_H + bar),
             _ if system => (system::MIN_W, system::MIN_H + bar),
+            _ if disk => (disk::MIN_W, disk::MIN_H + bar),
             Screen::Live => (live::MIN_W, live::MIN_H + bar),
             Screen::Calendar => (calendar::MIN_W, calendar::MIN_H + bar),
             Screen::Chart => (chart::MIN_W, chart::MIN_H + bar),
@@ -747,6 +794,9 @@ impl App {
             _ if mini && self.nav.mini() == Tab::System => {
                 self.system.render_mini(f, area, &ctx, &self.hw);
             }
+            _ if mini && self.nav.mini() == Tab::Disk => {
+                self.disk.render_mini(f, area, &ctx, &self.hw);
+            }
             _ if mini => self.live.render_mini(f, area, &ctx),
             _ if home => {
                 let facts = self.facts(now.timestamp());
@@ -754,6 +804,7 @@ impl App {
             }
             _ if sensors => self.sensors.render(f, inner, &ctx, &self.hw, &self.live),
             _ if system => self.system.render(f, inner, &ctx, &self.hw),
+            _ if disk => self.disk.render(f, inner, &ctx, &self.hw),
             Screen::Live => self.live.render(f, inner, &ctx),
             Screen::Calendar => self.calendar.render(f, inner, &ctx),
             Screen::Chart => self.chart.render(f, inner, &ctx),
@@ -768,9 +819,12 @@ impl App {
     pub fn feed(&mut self, ev: ModuleEvent) {
         if let ModuleEvent::Hardware(s) = ev {
             let now = s.t;
+            let space = self.hw.last.as_ref().and_then(|s| s.space);
+            let moved = s.space != space;
             self.hw.apply(*s);
             let shown = match self.on_screen() {
                 Tab::Sensors => true,
+                Tab::Disk => moved,
                 Tab::Home => self.home.outdated(&self.facts(now)),
                 // System draws once, with the apps that come right after
                 _ => false,
@@ -789,9 +843,13 @@ impl App {
         if let ModuleEvent::Close(app, outcome) = ev {
             self.system.closed(&app, outcome);
             if self.want.processes {
-                let _ = self.ask.send(Request::Refresh); // its row is gone, or not
+                let _ = self.threads.ask.send(Request::Refresh); // its row is gone, or not
                 self.dirty |= !self.hidden;
             }
+            return;
+        }
+        if let ModuleEvent::Scan(report) = ev {
+            self.dirty |= self.disk.apply(report) && self.disk_shown();
             return;
         }
         let screen = self.nav.current();
@@ -867,6 +925,8 @@ fn event_loop<B: Backend<Error = io::Error>>(
             _ if app.dirty => Duration::ZERO, // a draw is due: the first one, or after Esc
             Some(w) => w,
             None if app.expecting() => Duration::from_millis(100),
+            // as often as the scan says how it goes
+            None if app.disk.scanning() && app.disk_shown() => Duration::from_millis(250),
             None => Duration::from_secs(1), // only to drain the workers
         };
         let polled = match stash.take() {

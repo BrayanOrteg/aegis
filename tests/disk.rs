@@ -116,7 +116,7 @@ mod walk {
         put(&d, "a/x", 1);
         let shut = d.path().join("a/shut");
         fs::create_dir(&shut).unwrap();
-        fs::set_permissions(&shut, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
         if fs::read_dir(&shut).is_ok() {
             return; // root opens everything
         }

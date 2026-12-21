@@ -57,21 +57,20 @@ impl Tab {
         }
     }
 
-    /// Whether this build has the screen yet, and this system what it reads;
-    /// the others are drawn dimmed and do not answer.
+    /// Whether this system has what the screen reads; the others are drawn
+    /// dimmed and do not answer.
     pub fn available(self) -> bool {
         match self {
             Tab::Home | Tab::Energy => true,
-            Tab::System => cfg!(target_os = "linux"),
+            Tab::System | Tab::Disk => cfg!(target_os = "linux"),
             Tab::Sensors => cfg!(any(target_os = "linux", windows)),
-            Tab::Disk => false,
         }
     }
 
     /// Whether it has a view for the mini mode. Home has none: there the
     /// wheel already goes from one to another.
     pub fn mini(self) -> bool {
-        matches!(self, Tab::Energy | Tab::System | Tab::Sensors)
+        self != Tab::Home
     }
 
     pub fn from_key(code: KeyCode) -> Option<Tab> {

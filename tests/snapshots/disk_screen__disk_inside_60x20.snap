@@ -1,0 +1,24 @@
+---
+source: tests/disk_screen.rs
+expression: "shot(&d, 60, 20)"
+---
+╭─ aegis ───────────────────────────── dom 13 dic · 20:36 ─╮
+│ 95 % usado · +14.0 GiB desde ayer        24.0 GiB libres │
+│ ●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●··· │
+│ escaneo: hoy 19:36 · 3 carpetas sin acceso               │
+│                                                          │
+│  Carpetas   Tipos   Qué creció            / › home › ana │
+│  Nombre                                  Tamaño       %  │
+│ ›Steam/                               326.2 GiB    84.8  │
+│  vm/                                   37.1 GiB     9.6  │
+│  .cache/                               12.1 GiB     3.1  │
+│  lo demás                               9.3 GiB     2.4  │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│ sin comprimir 414.2 GiB · en uso 400.0 GiB · −14.2 GiB   │
+╰─ ←→ vista · ⏎ entrar · s escanear · esc subir · q salir ─╯

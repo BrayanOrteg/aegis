@@ -24,6 +24,7 @@ fn facts() -> Facts {
         }),
         cpu: Some(12.4),
         gpu: Some(61.0),
+        disk: Some(94.7),
     }
 }
 
@@ -48,7 +49,7 @@ fn draw(home: &Home, w: u16, h: u16) -> String {
         .join("\n")
 }
 
-/// Only on Linux: elsewhere System is still "pronto".
+/// Only on Linux: elsewhere System and Disk are still "pronto".
 #[cfg(target_os = "linux")]
 #[test]
 fn snapshots() {
@@ -82,7 +83,9 @@ fn arrows_select_and_enter_opens_what_exists() {
     assert_eq!(home::DESTS[h.sel], Tab::System);
     assert_eq!(h.on_key(KeyCode::Down, 0.0), Go::Redraw);
     assert_eq!(home::DESTS[h.sel], Tab::Disk);
-    assert_eq!(h.on_key(KeyCode::Enter, 0.0), Go::None, "not in this build");
+    let there = Tab::Disk.available();
+    let open = if there { Go::Open(Tab::Disk) } else { Go::None };
+    assert_eq!(h.on_key(KeyCode::Enter, 0.0), open, "if this system has it");
     assert_eq!(h.on_key(KeyCode::Char('p'), 0.0), Go::Ignored);
     assert_eq!(h.on_key(KeyCode::Esc, 0.0), Go::Ignored);
 }

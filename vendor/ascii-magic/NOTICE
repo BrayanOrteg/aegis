@@ -6,6 +6,9 @@ aegis's screens are adapted from these pieces of ascii-magic-art:
             departures-hall-board  https://www.ascii-magic.com/ascii/departures-hall-board
             blue-green-deploy   https://www.ascii-magic.com/ascii/blue-green-deploy
   Sensors   cpu-cores           https://www.ascii-magic.com/ascii/cpu-cores
+            oscilloscope-morph  https://www.ascii-magic.com/ascii/oscilloscope-morph
+            graphic-eq-peak-hold  https://www.ascii-magic.com/ascii/graphic-eq-peak-hold
+            core-memory-plane   https://www.ascii-magic.com/ascii/core-memory-plane
   Disk      treemap-shuffle     https://www.ascii-magic.com/ascii/treemap-shuffle
             floppy-drive-read   https://www.ascii-magic.com/ascii/floppy-drive-read
   https://github.com/kailashsr38/ascii-magic-art (commit b324cb0)

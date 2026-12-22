@@ -10,7 +10,7 @@
 
 use crate::theme::Role;
 use crate::theme::palette::{self, channels};
-use crate::ui::panel;
+use crate::ui::{panel, scope};
 use fontdue::{Font, FontSettings};
 use ratatui::backend::{Backend, ClearType, WindowSize};
 use ratatui::buffer::Cell;
@@ -78,6 +78,8 @@ struct Ink {
     bold: bool,
     /// The edge of a section (`ui::panel`); a rim when bold.
     edge: bool,
+    /// Dots that touch, as a line (`ui::scope`).
+    trace: bool,
 }
 
 const BLANK: Ink = Ink {
@@ -86,6 +88,7 @@ const BLANK: Ink = Ink {
     bg: None,
     bold: false,
     edge: false,
+    trace: false,
 };
 
 /// Left, top, right, bottom; the last two are exclusive.
@@ -311,7 +314,9 @@ impl Surface {
             self.section((l, t, r, b), (x, y), ink);
             return;
         }
-        if ink.bg.is_some() {
+        if ink.trace && ink.bg.is_some() && ink.ch != ' ' {
+            self.over_trace((l, t, r, b), (x, y));
+        } else if ink.bg.is_some() && !ink.trace {
             self.round_line((l, t, r, b), (x, y), ink.bg);
         }
         let is_box = ('\u{2500}'..='\u{257f}').contains(&ink.ch);
@@ -402,6 +407,13 @@ impl Surface {
         }
     }
 
+    /// The ground of the section that the cell is in: the colour of the edge
+    /// over it.
+    fn section_ground(&self, x: usize, y: usize) -> Option<Rgb> {
+        let mut over = (0..y).rev().map(|y| self.cells[y * self.cols + x]);
+        over.find(|n| n.edge).map(|n| n.fg)
+    }
+
     /// The corners of a line, or of a tab, that has a ground of its own.
     fn round_line(&mut self, (l, t, r, b): Area, (x, y): (usize, usize), bg: Option<Rgb>) {
         // the ground of the cell on that side, where it meets this one
@@ -413,7 +425,9 @@ impl Surface {
                 (_, -1) => '▄',
                 _ => '▀',
             };
-            let ground = if n.edge && n.ch == facing {
+            let ground = if n.trace {
+                self.section_ground(x, y) // it begins at the line, not here
+            } else if n.edge && n.ch == facing {
                 Some(n.fg)
             } else {
                 n.bg
@@ -463,6 +477,19 @@ impl Surface {
                 let c = premultiplied(ink.fg, 1.0);
                 self.fill((l, t, r, t + (b - t) / 2), c);
             }
+            // solid to the cell's sides, so that two in a row touch
+            '▁'..='█' => {
+                let n = ink.ch as usize - '▁' as usize + 1;
+                let c = premultiplied(ink.fg, 1.0);
+                self.fill((l, b - (b - t) * n / 8, r, b), c);
+            }
+            '■' => {
+                let (p, q) = (w * 0.10, h * 0.24);
+                self.shape(at, ink.fg, |x, y| {
+                    let (dx, dy) = ((x - cx).abs(), (y - cy).abs());
+                    (w / 2.0 - p - dx).min(h / 2.0 - q - dy)
+                });
+            }
             '╲' => {
                 let half = self.thin() as f32 / 2.0;
                 let (p, q) = ((l as f32, t as f32), (r as f32, b as f32));
@@ -476,7 +503,7 @@ impl Surface {
                     self.fill((x, y, x + ((r - l) / 6).max(1), y + t1), c);
                 }
             }
-            '⠀'..='⣿' => self.braille(at, ink.ch as u32 - 0x2800, ink.fg),
+            '⠀'..='⣿' => self.braille(at, ink),
             '╭' => self.corner(at, 1.0, 1.0, ink.fg),
             '╮' => self.corner(at, -1.0, 1.0, ink.fg),
             '╰' => self.corner(at, 1.0, -1.0, ink.fg),
@@ -488,16 +515,43 @@ impl Surface {
         }
     }
 
+    /// The ground over a trace, in a cell that has the one under it: down to
+    /// the highest dot of each of its two columns.
+    fn over_trace(&mut self, (l, t, r, b): Area, (x, y): (usize, usize)) {
+        // the bits of each column, from the top
+        const COLUMNS: [[u32; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
+        let dots = |ink: Ink, column: &[u32; 4]| {
+            let bits = (ink.ch as u32).saturating_sub(0x2800);
+            column.iter().position(|bit| bits & bit != 0)
+        };
+        let up = |k: usize| y.checked_sub(k).map(|y| self.cells[y * self.cols + x]);
+        let ground = self.ground(self.section_ground(x, y));
+        let from = COLUMNS.map(|column| {
+            let mut over = (1..).map_while(up).take_while(|n| n.trace);
+            match dots(self.cells[y * self.cols + x], &column) {
+                Some(k) => t + (b - t) * (2 * k + 1) / 8,
+                // the line passes over this cell, or under it
+                None if over.any(|n| dots(n, &column).is_some()) => t,
+                None => b,
+            }
+        });
+        let mid = l + (r - l) / 2;
+        self.fill((l, t, mid, from[0]), ground);
+        self.fill((mid, t, r, from[1]), ground);
+    }
+
     /// The cat. Two by four dots, evenly spaced across cells; the bits go down
     /// each column, and the bottom row came later.
-    fn braille(&mut self, at: Area, bits: u32, fg: Rgb) {
+    fn braille(&mut self, at: Area, ink: Ink) {
+        let (bits, fg) = (ink.ch as u32 - 0x2800, ink.fg);
+        let size = if ink.trace { 0.72 } else { 0.36 };
         let (l, t, r, b) = at;
         let (dx, dy) = ((r - l) as f32 / 2.0, (b - t) as f32 / 4.0);
         for (i, bit) in [0, 3, 1, 4, 2, 5, 6, 7].into_iter().enumerate() {
             if bits & (1 << bit) != 0 {
                 let x = l as f32 + dx * ((i % 2) as f32 + 0.5);
                 let y = t as f32 + dy * ((i / 2) as f32 + 0.5);
-                self.disc(at, (x, y), dx.min(dy) * 0.36, fg);
+                self.disc(at, (x, y), dx.min(dy) * size, fg);
             }
         }
     }
@@ -838,6 +892,7 @@ impl<F: FnMut(&mut Surface)> Backend for Cells<F> {
                 bg: (!ground).then(|| channels(c.bg)),
                 bold: c.modifier.contains(Modifier::BOLD),
                 edge: c.modifier.contains(panel::EDGE) && "▄▀▐▌▗▖▝▘".contains(c.symbol()),
+                trace: c.modifier.contains(scope::TRACE),
             };
             s.put(x.into(), y.into(), ink);
         }

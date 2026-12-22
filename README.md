@@ -175,9 +175,13 @@ a value that cannot be read is `—`, never 0. When the hardware stops
 answering, the box says since when and the watts go on, because another
 thread reads them; the watts come from the sampler's CSV, never from here.
 
-Beside each curve is its meter, on the same scale: how much it is now, and a
-white line at the most of these ten minutes. Each thread has a bar, its load
-and its clock; from 60×21, where the bars do not fit, only the figures.
+Every sensor has a box of its own, and each side a way to draw: the CPU is an
+oscilloscope, a line with its colour under it, and the GPU an equaliser, columns
+of lamps. Their small boxes are variations of it: the CPU's temperature has only
+the line, and a mark at 80 °C; the GPU's temperature, watts and clock are thin
+bars. The memories are a field of lamps, of which the used part is lit. Each
+thread has a bar, its load and its clock; from 60×21, where the bars do not fit,
+only the figures.
 
 Temperatures turn to a warning at 80 °C and critical at 90 °C, 10 °C more for
 the hottest spot and the memory. With several AMD GPUs it shows the one with
@@ -198,7 +202,7 @@ shows its busiest engine instead, and reads a few points less at idle (6 for
 
 The memory clock is the one LACT and AMD's own program show: for GDDR6,
 twice the Linux kernel's figure.
-Beside the VRAM is its bandwidth, `~148 de 322 GB/s`: how busy the card says
+`Banda` is the VRAM's bandwidth, `~148 de 322 GB/s`: how busy the card says
 its memory is, times what that memory can move at its present clock. It is an
 estimate, the card does not count the bytes.
 
@@ -496,7 +500,8 @@ MIT (`LICENSE`).
 The screens are adapted from ascii-magic-art (MIT, © 2026 ASCII Magic):
 smart-home-panel, calendar-month and star-history-climb in Energía;
 chiptune-tracker, departures-hall-board and blue-green-deploy in Sistema;
-cpu-cores in Sensores; treemap-shuffle and floppy-drive-read in Disco. The
+cpu-cores, oscilloscope-morph, graphic-eq-peak-hold and core-memory-plane in
+Sensores; treemap-shuffle and floppy-drive-read in Disco. The
 originals, license and attribution are in `vendor/ascii-magic/`.
 
 ## The pruner's 3-day case

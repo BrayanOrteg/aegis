@@ -234,13 +234,26 @@ fn pictures() {
     // busier some minutes ago
     let mut hw = Hardware::default();
     (0..KEPT).for_each(|i| {
-        let k = if i < 180 { i * 5 / 3 } else { 60 + i / 5 };
+        let x = i as f64;
+        let wave = (x / 9.0).sin() * 30.0 + (x / 2.3).sin() * 14.0;
+        let k = if i < 180 { x * 1.3 + 40.0 } else { 90.0 };
+        let k = (k + wave).clamp(0.0, KEPT as f64 - 1.0) as usize;
         hw.apply(Sample {
             t: reading(i).t,
             ..reading(k)
         });
     });
-    let live = hardware(|_| true).1;
+    let mut live = Live::default();
+    let rows = (0..KEPT).step_by(2).map(|i| {
+        let x = i as f64;
+        csv::Sample {
+            t_utc: reading(i).t,
+            cpu_w: Some(60.0 + 25.0 * (x / 11.0).sin() + 9.0 * (x / 3.0).sin()),
+            gpu_w: Some(90.0 + 60.0 * (x / 40.0).sin() + 9.0 * (x / 3.0).sin()),
+            profile: None,
+        }
+    });
+    live.apply(ModuleEvent::Samples(rows.collect()));
     let save = |name: &str, s: &Sensors, size: (u16, u16)| {
         pixels::save(name, size, |theme, f| {
             let ctx = FrameCtx {

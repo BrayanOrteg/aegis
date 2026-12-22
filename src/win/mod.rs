@@ -286,6 +286,10 @@ impl Host for Window {
     fn want_motion(&mut self, on: bool) {
         shared().motion.store(on, Relaxed);
     }
+
+    fn wakes(&self) -> bool {
+        true
+    }
 }
 
 /// Dark, rounded, blurred, with a thin neon edge. A Windows that lacks one of

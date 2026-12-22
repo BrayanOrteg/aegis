@@ -168,6 +168,11 @@ pub trait Host {
     /// Whether the screen wants pointer motion (Home's eye follows it). Only
     /// a window sends it, and only when it moves to another cell.
     fn want_motion(&mut self, _on: bool) {}
+    /// Whether Home's eye wakes the first time it is seen: in a window, that
+    /// starts once with the session, not in a terminal.
+    fn wakes(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -229,6 +234,9 @@ pub fn run_in<B: Backend<Error = io::Error>>(
     };
     let mut app = App::new(theme, tariff, bands, local_tz(), threads);
     app.system.context = close::Context::here();
+    if host.wakes() {
+        app.home.sleep();
+    }
     event_loop(terminal, host, &mut app, rx)
 }
 
@@ -358,6 +366,17 @@ impl App {
     /// must not cancel a draw that was already due.
     pub fn on_event(&mut self, event: Event, host: &mut impl Host) -> bool {
         let screen = self.nav.current();
+        let acts = match &event {
+            Event::Key(k) => k.kind == KeyEventKind::Press,
+            Event::Mouse(m) => matches!(
+                m.kind,
+                MouseEventKind::Down(_) | MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
+            ),
+            _ => false,
+        };
+        if acts && !self.mini && self.nav.tab() == Tab::Home {
+            self.dirty |= self.home.rouse();
+        }
         match event {
             Event::Key(k) if k.kind == KeyEventKind::Press => return self.on_key(k, host),
             Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
@@ -906,6 +925,8 @@ fn event_loop<B: Backend<Error = io::Error>>(
             let gap = |f: Duration| f.saturating_sub(since);
             match (app.nav.tab(), app.nav.current()) {
                 _ if !$shown || host.mini() => None,
+                // focus alone is not being seen: a window starts hidden
+                (Tab::Home, _) if app.home.asleep() && host.seen() == Seen::Hidden => None,
                 (Tab::Home, _) => app
                     .home
                     .wait(app.t())

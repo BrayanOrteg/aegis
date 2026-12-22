@@ -790,3 +790,37 @@ fn disk_draws_with_its_bar_and_answers_the_mouse() {
     a.ask(true);
     assert!(mini_frame(&mut a).contains("Escaneando"));
 }
+
+/// The key that ends the eye's waking also does what it says.
+#[test]
+fn a_key_rouses_the_eye_and_acts() {
+    let mut h = Fake::new();
+    let mut a = app();
+    a.home.sleep();
+    a.on_event(key(KeyCode::Char('1')), &mut h);
+    assert!(!a.home.asleep());
+    assert_eq!(a.nav.tab(), Tab::Energy);
+
+    let mut a = app();
+    a.home.sleep();
+    a.on_event(key(KeyCode::Right), &mut h);
+    assert!(!a.home.asleep());
+    assert_eq!(a.home.sel, 1);
+}
+
+/// The mini mode does not show it, so it does not use it up.
+#[test]
+fn the_mini_mode_leaves_the_eye_asleep() {
+    use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
+    let mut a = app();
+    a.home.sleep();
+    a.ask(true);
+    let wheel = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 1,
+        row: 1,
+        modifiers: KeyModifiers::NONE,
+    };
+    a.on_event(Event::Mouse(wheel), &mut Fake::new());
+    assert!(a.home.asleep());
+}

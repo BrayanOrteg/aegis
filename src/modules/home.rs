@@ -6,6 +6,10 @@
 //! Three sizes: the eye between the destinations (from `BIG`), a list under a
 //! small eye, and the list alone. Home has no tab bar: it is where the tabs
 //! lead from.
+//!
+//! The first time a window shows it, the eye wakes: it opens, looks at each
+//! destination and rests, in `WAKING` seconds. Any key, click or turn of the
+//! wheel ends that and does what it always does.
 
 use crate::app::{FrameCtx, Now};
 use crate::modules::{disk, sensors};
@@ -28,6 +32,15 @@ pub const BIG: (u16, u16) = (84, 24);
 pub const EYE_MAX: (i32, i32) = (60, 16);
 /// Seconds without the mouse or the arrows before the eye rests.
 pub const REST: f64 = 3.0;
+
+/// Seconds the eye takes to wake, looks included.
+pub const WAKING: f64 = 1.9;
+/// When its lids start to part and when they are open: the window needs a
+/// moment to appear.
+const LIDS: (f64, f64) = (0.15, 0.50);
+/// When it looks at the first destination, and for how long at each.
+const FIRST_LOOK: f64 = 0.40;
+const LOOK: f64 = 0.31;
 
 /// The destinations, in the order of their digits: a 2×2 grid when big,
 /// left to right and top to bottom.
@@ -89,6 +102,16 @@ struct Layout {
     figures: Vec<Figure>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Wake {
+    /// Shut, until someone sees it.
+    Asleep,
+    /// Waking since this clock time.
+    Since(f64),
+    #[default]
+    Awake,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Home {
     /// Index into `DESTS`.
@@ -98,10 +121,61 @@ pub struct Home {
     last_input: f64,
     /// Clock time of the last step of the gaze.
     last_step: f64,
+    wake: Wake,
+    /// How open the eye was at the last step, while it wakes.
+    open: f64,
     layout: RefCell<Layout>,
 }
 
 impl Home {
+    /// Shuts the eye: it wakes the first time it is seen (`animate`).
+    pub fn sleep(&mut self) {
+        self.wake = Wake::Asleep;
+        self.open = 0.0;
+    }
+
+    pub fn asleep(&self) -> bool {
+        self.wake == Wake::Asleep
+    }
+
+    /// Ends the waking, for a key or a click; whether there was one.
+    pub fn rouse(&mut self) -> bool {
+        let was = std::mem::take(&mut self.wake) != Wake::Awake;
+        if was {
+            self.gaze.aim(Look::default().gaze);
+        }
+        was
+    }
+
+    /// The destination the waking eye looks at, at `s` seconds of it. When
+    /// big it goes round them, so that no look crosses the whole screen.
+    fn glance(&self, s: f64) -> Option<usize> {
+        let big = self.layout.borrow().kind == Some(Kind::Big);
+        let order = if big { [0, 1, 3, 2] } else { [0, 1, 2, 3] };
+        let i = ((s - FIRST_LOOK) / LOOK).floor();
+        (i >= 0.0).then(|| order.get(i as usize).copied()).flatten()
+    }
+
+    /// One step of the waking, begun at `from`.
+    fn waking(&mut self, from: f64, t: f64) {
+        let s = t - from;
+        if s >= WAKING {
+            self.rouse();
+            self.gaze.at = self.gaze.target;
+            return;
+        }
+        let k = ((s - LIDS.0) / (LIDS.1 - LIDS.0)).clamp(0.0, 1.0);
+        self.open = k * k * (3.0 - 2.0 * k);
+        let target = match self.glance(s) {
+            Some(i) => self.toward_dest(i),
+            None => Look::default().gaze,
+        };
+        self.gaze.aim(target);
+        let dt = (t - self.last_step).clamp(0.0, 0.1);
+        self.last_step = t;
+        self.gaze.step(dt);
+    }
+
     /// The arrows and the wheel move the selection, Enter opens it. `t` is
     /// the app's animation clock, in seconds.
     pub fn on_key(&mut self, code: KeyCode, t: f64) -> Go {
@@ -165,7 +239,11 @@ impl Home {
     }
 
     /// The pointer moved to another cell: the eye follows it.
+    /// Not while it wakes: a window may open under the pointer.
     pub fn on_motion(&mut self, col: u16, row: u16, t: f64) {
+        if self.wake != Wake::Awake {
+            return;
+        }
         self.input(t);
         let target = self.toward(f64::from(col) + 0.5, f64::from(row) + 0.5);
         self.gaze.aim(target);
@@ -212,7 +290,10 @@ impl Home {
     /// Seconds until the eye needs a frame, from clock time `t`: soon while
     /// it moves, when it is due to rest, never while it is still.
     pub fn wait(&self, t: f64) -> Option<f64> {
-        if self.gaze.moving() {
+        if self.asleep() {
+            return Some(0.0);
+        }
+        if self.gaze.moving() || self.wake != Wake::Awake {
             let next = self.last_step + 1.0 / f64::from(Gaze::MAX_FPS);
             return Some((next - t).max(0.0));
         }
@@ -222,6 +303,18 @@ impl Home {
 
     /// Moves the eye to clock time `t`; whether it moved.
     pub fn animate(&mut self, t: f64) -> bool {
+        match self.wake {
+            Wake::Awake => {}
+            Wake::Asleep => {
+                self.wake = Wake::Since(t);
+                self.last_step = t;
+                return true;
+            }
+            Wake::Since(from) => {
+                self.waking(from, t);
+                return true;
+            }
+        }
         if t - self.last_input >= REST && self.gaze.target != Look::default().gaze {
             if !self.gaze.moving() {
                 self.last_step = t; // a still eye starts from now
@@ -255,11 +348,18 @@ impl Home {
         let figures = figures(facts);
         let look = Look {
             gaze: self.gaze.at,
-            open: 1.0,
+            open: match self.wake {
+                Wake::Awake => 1.0,
+                _ => self.open,
+            },
+        };
+        let seen = match self.wake {
+            Wake::Since(from) => self.glance(self.last_step - from),
+            _ => None,
         };
         match layout.kind {
-            Some(Kind::Big) => p.big(w, h, self.sel, &figures, look, &mut layout),
-            Some(Kind::List) => p.list(w, h, self.sel, &figures, look, &mut layout),
+            Some(Kind::Big) => p.big(w, h, (self.sel, seen), &figures, look, &mut layout),
+            Some(Kind::List) => p.list(w, h, (self.sel, seen), &figures, look, &mut layout),
             _ => {}
         }
         layout.figures = figures.into();
@@ -299,6 +399,9 @@ fn figures(facts: &Facts) -> [Figure; 4] {
         figure(Tab::Disk, "usado", facts.disk.map(used)),
     ]
 }
+
+/// The selected destination, and the one the waking eye looks at.
+type At = (usize, Option<usize>);
 
 struct Painter<'a> {
     c: Canvas<'a>,
@@ -348,7 +451,7 @@ impl Painter<'_> {
     }
 
     /// The eye in the middle, two destinations on each side.
-    fn big(&mut self, w: i32, h: i32, sel: usize, f: &[Figure; 4], look: Look, l: &mut Layout) {
+    fn big(&mut self, w: i32, h: i32, at: At, f: &[Figure; 4], look: Look, l: &mut Layout) {
         // The eye and the boxes are one group, centred: past `EYE_MAX` the
         // eye stops growing and the room around them grows instead.
         let (bw, bh, gap) = (22, 6, 3);
@@ -363,7 +466,7 @@ impl Painter<'_> {
             .into_iter()
             .enumerate()
         {
-            self.dest(x, y, bw, bh, i, sel, &f[i]);
+            self.dest(x, y, bw, bh, i, at, &f[i]);
             l.dests.push((self.rect(x, y, bw, bh), i));
         }
         self.eye(ex, ey, ew, eh, look, l);
@@ -371,10 +474,12 @@ impl Painter<'_> {
 
     /// One destination's box: its digit and name, its figure, what it is.
     #[allow(clippy::too_many_arguments)]
-    fn dest(&mut self, x: i32, y: i32, w: i32, h: i32, i: usize, sel: usize, f: &Figure) {
+    fn dest(&mut self, x: i32, y: i32, w: i32, h: i32, i: usize, (sel, seen): At, f: &Figure) {
         let tab = DESTS[i];
         let (line, edge) = if i == sel {
             (Line::Heavy, Role::Highlight)
+        } else if seen == Some(i) {
+            (Line::Round, Role::Accent)
         } else {
             (Line::Round, Role::Border)
         };
@@ -396,16 +501,19 @@ impl Painter<'_> {
     }
 
     /// The destinations one per row, under a small eye if it fits.
-    fn list(&mut self, w: i32, h: i32, sel: usize, f: &[Figure; 4], look: Look, l: &mut Layout) {
+    fn list(&mut self, w: i32, h: i32, at: At, f: &[Figure; 4], look: Look, l: &mut Layout) {
         let y0 = h - 2 - 4;
         for (i, fig) in f.iter().enumerate() {
             let tab = DESTS[i];
             let y = y0 + i as i32;
             let on = tab.available();
             let mut st = self.st(if on { Role::Fg } else { Role::Off });
-            let mark = if i == sel {
+            let mark = if i == at.0 {
                 st = st.add_modifier(Modifier::REVERSED);
                 "›"
+            } else if at.1 == Some(i) {
+                st = self.st(Role::Accent);
+                " "
             } else {
                 " "
             };
@@ -416,7 +524,7 @@ impl Painter<'_> {
             let soon = !on && fig.value == "—";
             let value = if soon { "pronto" } else { fig.value.as_str() };
             let vx = 2 + row_w - 1 - value.chars().count() as i32;
-            let vst = if i == sel { st } else { self.st(fig.role) };
+            let vst = if i == at.0 { st } else { self.st(fig.role) };
             self.text(vx, y, value, vst);
             l.dests.push((self.rect(2, y, row_w, 1), i));
         }

@@ -235,3 +235,69 @@ fn the_desktops_colours_do_not_reach_the_eye() {
     assert!(!fixed.is_empty());
     assert_eq!(cells(&theme), fixed);
 }
+
+/// Runs the waking at 20 frames a second, drawing each one; returns when it
+/// ended and where the eye looked.
+fn wake(h: &mut Home, w: u16, height: u16) -> (f64, Vec<(f64, f64)>) {
+    let (mut t, mut looks) = (10.0, Vec::new());
+    draw(h, w, height);
+    while let Some(wait) = h.wait(t) {
+        t += wait;
+        assert!(h.animate(t), "every step of it is drawn");
+        draw(h, w, height);
+        if looks.last() != Some(&h.gaze.target) {
+            looks.push(h.gaze.target);
+        }
+        assert!(t < 20.0, "it ends");
+    }
+    (t - 10.0, looks)
+}
+
+#[test]
+fn the_eye_wakes_once_and_looks_at_each_destination() {
+    // in the list they are all under the eye, one same look
+    for (w, height, all) in [(112, 35, 6), (60, 21, 3)] {
+        let mut h = Home::default();
+        h.sleep();
+        assert!(h.asleep());
+        let shut = draw(&h, w, height);
+        let (took, looks) = wake(&mut h, w, height);
+        assert!(took < 2.0, "{took}");
+        assert_ne!(draw(&h, w, height), shut);
+        assert_eq!(draw(&h, w, height), draw(&Home::default(), w, height));
+        assert_eq!(looks.first(), Some(&(0.0, 0.0)));
+        assert_eq!(looks.last(), Some(&(0.0, 0.0)), "and rests");
+        assert_eq!(looks.len(), all, "the destinations between: {looks:?}");
+        assert_eq!(h.wait(100.0), None, "once");
+    }
+}
+
+#[test]
+fn a_waking_eye_is_roused_but_not_by_the_pointer() {
+    let mut h = Home::default();
+    h.sleep();
+    draw(&h, 112, 35);
+    h.animate(0.0);
+    h.animate(0.6);
+    let looking = h.gaze.target;
+    h.on_motion(0, 34, 0.6);
+    assert_eq!(h.gaze.target, looking);
+    assert!(h.rouse());
+    assert!(!h.rouse(), "it was awake");
+    let (_, frames) = settle(&mut h, 0.6);
+    assert!(frames > 0, "it goes to rest");
+    assert_eq!(draw(&h, 112, 35), draw(&Home::default(), 112, 35));
+}
+
+/// `cargo test --release --test home -- --ignored --nocapture`
+#[test]
+#[ignore = "a measure, not a check"]
+fn what_the_waking_costs() {
+    for (w, height) in [(112, 35), (281, 64)] {
+        let mut h = Home::default();
+        h.sleep();
+        let began = std::time::Instant::now();
+        wake(&mut h, w, height);
+        println!("{w}x{height}: {:?} in all", began.elapsed());
+    }
+}

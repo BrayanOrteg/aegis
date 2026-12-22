@@ -325,6 +325,10 @@ impl Host for Screen {
     fn want_motion(&mut self, on: bool) {
         self.shared.motion.store(on, Relaxed);
     }
+
+    fn wakes(&self) -> bool {
+        true
+    }
 }
 
 enum Shell {

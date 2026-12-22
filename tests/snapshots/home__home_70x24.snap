@@ -20,7 +20,7 @@ expression: "draw(&home, 70, 24)"
 │                 ⠉⠉⠓⠒⠒⠦⠤⠤⠤⣤⣀⣀⣀⣀⣀⣀⣀⣀⣀⡤⠤⠤⠤⠖⠒⠒⠉⠉  ⠈⠙⠳⢄                 │
 │                                                                    │
 │                                                                    │
-│ › 1 Energía                                                 263 W  │
+│ ► 1 Energía                                                 263 W  │
 │   2 Sistema                                                  12 %  │
 │   3 Sensores                                                61 °C  │
 │   4 Disco                                                    95 %  │

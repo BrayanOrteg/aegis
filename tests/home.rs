@@ -1,6 +1,8 @@
 //! Home: its three sizes, the look following the mouse, the selection and
 //! the rest, and a still eye that asks for no frames.
 
+mod pixels;
+
 use aegis::app::{FrameCtx, Now};
 use aegis::modules::home::{self, Facts, Go, Home, Kind};
 use aegis::screen::Tab;
@@ -262,7 +264,7 @@ fn the_eye_wakes_once_and_looks_at_each_destination() {
         assert!(h.asleep());
         let shut = draw(&h, w, height);
         let (took, looks) = wake(&mut h, w, height);
-        assert!(took < 2.0, "{took}");
+        assert!(took < 2.5, "{took}");
         assert_ne!(draw(&h, w, height), shut);
         assert_eq!(draw(&h, w, height), draw(&Home::default(), w, height));
         assert_eq!(looks.first(), Some(&(0.0, 0.0)));
@@ -278,13 +280,13 @@ fn a_waking_eye_is_roused_but_not_by_the_pointer() {
     h.sleep();
     draw(&h, 112, 35);
     h.animate(0.0);
-    h.animate(0.6);
+    h.animate(1.3);
     let looking = h.gaze.target;
-    h.on_motion(0, 34, 0.6);
+    h.on_motion(0, 34, 1.3);
     assert_eq!(h.gaze.target, looking);
     assert!(h.rouse());
     assert!(!h.rouse(), "it was awake");
-    let (_, frames) = settle(&mut h, 0.6);
+    let (_, frames) = settle(&mut h, 1.3);
     assert!(frames > 0, "it goes to rest");
     assert_eq!(draw(&h, 112, 35), draw(&Home::default(), 112, 35));
 }
@@ -299,5 +301,65 @@ fn what_the_waking_costs() {
         let began = std::time::Instant::now();
         wake(&mut h, w, height);
         println!("{w}x{height}: {:?} in all", began.elapsed());
+    }
+}
+
+/// The options are not there until the Geass has flown past.
+#[test]
+fn the_destinations_obey_the_geass() {
+    for (w, height) in [(112, 35), (60, 21)] {
+        let mut h = Home::default();
+        h.sleep();
+        let named = |h: &Home| draw(h, w, height).contains("4 Disco");
+        let ink = |h: &Home| {
+            let text = draw(h, w, height);
+            let dots = |c: &char| ('\u{2801}'..='\u{28ff}').contains(c);
+            text.chars().filter(dots).count()
+        };
+        assert!(!named(&h), "the eye is alone");
+        h.animate(10.0);
+        let mut most = 0;
+        for i in 1..=33 {
+            h.animate(10.0 + f64::from(i) / 30.0);
+            assert!(!named(&h), "frame {i}");
+            most = most.max(ink(&h));
+        }
+        let all = usize::from(w) * usize::from(height);
+        assert!(most > all / 2, "it fills the screen: {most} of {all}");
+        for i in 34..=75 {
+            h.animate(10.0 + f64::from(i) / 30.0);
+        }
+        assert!(named(&h) && !h.waking_up());
+    }
+}
+
+/// `AEGIS_SHOTS=/some/folder cargo test --test home -- --ignored pictures`
+#[test]
+#[ignore = "writes pictures to look at"]
+fn pictures() {
+    for (name, size) in [("home", (112, 35)), ("home-min", (60, 21))] {
+        let mut h = Home::default();
+        h.sleep();
+        let save = |h: &Home, name: &str| {
+            pixels::save(name, size, |theme, f| {
+                let tariff = Tariff::default();
+                let ctx = FrameCtx {
+                    theme,
+                    tariff: &tariff,
+                    now: Utc.with_ymd_and_hms(2026, 12, 9, 18, 30, 0).unwrap(),
+                    tz: chrono_tz::UTC,
+                    price: Price::default(),
+                };
+                h.render(f, f.area(), &ctx, &facts());
+            });
+        };
+        save(&h, &format!("{name}-00"));
+        for i in 0..=72 {
+            h.animate(10.0 + f64::from(i) / 30.0);
+            if i % 3 == 0 {
+                save(&h, &format!("{name}-{i:02}"));
+            }
+        }
+        save(&h, &format!("{name}-end"));
     }
 }

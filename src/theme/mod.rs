@@ -105,9 +105,19 @@ impl Roles {
         color::mix(under, off, (level * n).min(0.9))
     }
 
-    /// The ground of what is chosen, on any layer.
+    /// The ground of a chosen line, on any layer.
     pub fn chosen(self) -> Color {
-        color::mix(self.get(Role::Bg), self.get(Role::Accent), 0.24)
+        self.tinted(0.24)
+    }
+
+    /// A chosen box, in two fixed tones: its rim, and the ground inside it.
+    /// What is in the box keeps its own layers, so the accent never piles up.
+    pub fn chosen_box(self) -> (Color, Color) {
+        (self.tinted(0.44), self.tinted(0.14))
+    }
+
+    fn tinted(self, k: f64) -> Color {
+        color::mix(self.get(Role::Bg), self.get(Role::Accent), k)
     }
 
     pub fn iter(self) -> impl Iterator<Item = (Role, Color)> {

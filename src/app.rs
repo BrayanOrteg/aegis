@@ -927,10 +927,10 @@ fn event_loop<B: Backend<Error = io::Error>>(
                 _ if !$shown || host.mini() => None,
                 // focus alone is not being seen: a window starts hidden
                 (Tab::Home, _) if app.home.asleep() && host.seen() == Seen::Hidden => None,
-                (Tab::Home, _) => app
-                    .home
-                    .wait(app.t())
-                    .map(|s| Duration::from_secs_f64(s).max(gap(pacer.interval()))),
+                (Tab::Home, _) => app.home.wait(app.t()).map(|s| match app.home.waking_up() {
+                    true => Duration::from_secs_f64(s),
+                    false => Duration::from_secs_f64(s).max(gap(pacer.interval())),
+                }),
                 (Tab::Disk, _) => app.disk.frames().map(|s| gap(Duration::from_secs_f64(s))),
                 (Tab::Energy, Screen::Live) => Some(gap(pacer.interval())),
                 (Tab::Energy, Screen::Calendar) => app.calendar.animated().then(|| gap(cat_frame)),

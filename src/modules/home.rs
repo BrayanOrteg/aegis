@@ -7,20 +7,24 @@
 //! small eye, and the list alone. Home has no tab bar: it is where the tabs
 //! lead from.
 //!
-//! The first time a window shows it, the eye wakes: it opens, looks at each
-//! destination and rests, in `WAKING` seconds. Any key, click or turn of the
-//! wheel ends that and does what it always does.
+//! The first time a window shows it, the eye wakes, alone on the screen: it
+//! opens, and its Geass flies at whoever looks until they pass through its
+//! pupil. The destinations obey: each opens as a lid does, red as the eyes of
+//! those under it, while the eye looks at it. `WAKING` seconds in all; any
+//! key, click or turn of the wheel ends that and does what it always does.
 
 use crate::app::{FrameCtx, Now};
 use crate::modules::{disk, sensors};
 use crate::screen::Tab;
-use crate::theme::{Role, Roles};
+use crate::theme::color::mix;
+use crate::theme::{Role, Roles, palette};
 use crate::ui::eye::{self, Gaze, Look};
 use crate::ui::kit::{Canvas, Line};
+use crate::ui::panel;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use std::cell::RefCell;
 
 /// Smallest Home drawn; under it the app refuses.
@@ -34,13 +38,20 @@ pub const EYE_MAX: (i32, i32) = (60, 16);
 pub const REST: f64 = 3.0;
 
 /// Seconds the eye takes to wake, looks included.
-pub const WAKING: f64 = 1.9;
+pub const WAKING: f64 = 2.3;
+const WAKING_FPS: f64 = 30.0;
 /// When its lids start to part and when they are open: the window needs a
 /// moment to appear.
-const LIDS: (f64, f64) = (0.15, 0.50);
-/// When it looks at the first destination, and for how long at each.
-const FIRST_LOOK: f64 = 0.40;
-const LOOK: f64 = 0.31;
+const LIDS: (f64, f64) = (0.15, 0.45);
+/// When the Geass leaves the eye, and when it has passed.
+const GEASS: (f64, f64) = (0.60, 1.30);
+/// When the first destination opens, as the pupil goes by, and the time from
+/// each to the next.
+const FIRST: f64 = 1.18;
+const NEXT: f64 = 0.13;
+/// What one takes to open, and then to lose the red.
+const OPENING: f64 = 0.28;
+const COOLING: f64 = 0.35;
 
 /// The destinations, in the order of their digits: a 2×2 grid when big,
 /// left to right and top to bottom.
@@ -97,6 +108,8 @@ struct Layout {
     area: Rect,
     /// The eye's centre, in cells.
     eye: (f64, f64),
+    /// Its sigil's, and half that one's width in dots.
+    sigil: Option<((f64, f64), f64)>,
     dests: Vec<(Rect, usize)>,
     /// The figures it drew.
     figures: Vec<Figure>,
@@ -147,13 +160,38 @@ impl Home {
         was
     }
 
-    /// The destination the waking eye looks at, at `s` seconds of it. When
-    /// big it goes round them, so that no look crosses the whole screen.
+    /// Whether it is waking, or about to: it needs more frames than a look.
+    pub fn waking_up(&self) -> bool {
+        self.wake != Wake::Awake
+    }
+
+    /// The order in which they open. When big it goes round them, so that no
+    /// look crosses the whole screen.
+    fn order(&self) -> [usize; 4] {
+        match self.layout.borrow().kind {
+            Some(Kind::Big) => [0, 1, 3, 2],
+            _ => [0, 1, 2, 3],
+        }
+    }
+
+    /// The destination the waking eye looks at, at `s` seconds of it.
     fn glance(&self, s: f64) -> Option<usize> {
-        let big = self.layout.borrow().kind == Some(Kind::Big);
-        let order = if big { [0, 1, 3, 2] } else { [0, 1, 2, 3] };
-        let i = ((s - FIRST_LOOK) / LOOK).floor();
+        let i = ((s - FIRST) / NEXT).floor();
+        let order = self.order();
         (i >= 0.0).then(|| order.get(i as usize).copied()).flatten()
+    }
+
+    /// How each destination is at `s` seconds of the waking.
+    fn lids(&self, s: f64) -> [Lid; 4] {
+        let mut lids = [Lid::OPEN; 4];
+        for (n, i) in self.order().into_iter().enumerate() {
+            let s = s - FIRST - NEXT * n as f64;
+            lids[i] = Lid {
+                open: (s / OPENING).clamp(0.0, 1.0),
+                red: 1.0 - ((s - OPENING) / COOLING).clamp(0.0, 1.0),
+            };
+        }
+        lids
     }
 
     /// One step of the waking, begun at `from`.
@@ -294,7 +332,12 @@ impl Home {
             return Some(0.0);
         }
         if self.gaze.moving() || self.wake != Wake::Awake {
-            let next = self.last_step + 1.0 / f64::from(Gaze::MAX_FPS);
+            let fps = if self.waking_up() {
+                WAKING_FPS
+            } else {
+                f64::from(Gaze::MAX_FPS)
+            };
+            let next = self.last_step + 1.0 / fps;
             return Some((next - t).max(0.0));
         }
         let resting = self.gaze.target == Look::default().gaze;
@@ -353,14 +396,23 @@ impl Home {
                 _ => self.open,
             },
         };
-        let seen = match self.wake {
-            Wake::Since(from) => self.glance(self.last_step - from),
-            _ => None,
+        let s = match self.wake {
+            Wake::Asleep => Some(0.0),
+            Wake::Since(from) => Some(self.last_step - from),
+            Wake::Awake => None,
+        };
+        self.layout.borrow_mut().kind = layout.kind;
+        let at = At {
+            sel: self.sel,
+            lids: s.map_or([Lid::OPEN; 4], |s| self.lids(s)),
         };
         match layout.kind {
-            Some(Kind::Big) => p.big(w, h, (self.sel, seen), &figures, look, &mut layout),
-            Some(Kind::List) => p.list(w, h, (self.sel, seen), &figures, look, &mut layout),
+            Some(Kind::Big) => p.big(w, h, &at, &figures, look, &mut layout),
+            Some(Kind::List) => p.list(w, h, &at, &figures, look, &mut layout),
             _ => {}
+        }
+        if let Some(s) = s {
+            p.geass(w, h, (s - GEASS.0) / (GEASS.1 - GEASS.0), &layout);
         }
         layout.figures = figures.into();
         *self.layout.borrow_mut() = layout;
@@ -400,8 +452,42 @@ fn figures(facts: &Facts) -> [Figure; 4] {
     ]
 }
 
-/// The selected destination, and the one the waking eye looks at.
-type At = (usize, Option<usize>);
+/// How a destination is: it opens as an eye does, red until it cools.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lid {
+    open: f64,
+    red: f64,
+}
+
+impl Lid {
+    const OPEN: Lid = Lid {
+        open: 1.0,
+        red: 0.0,
+    };
+
+    /// `c`, as red as it is.
+    fn tint(self, c: Color) -> Color {
+        mix(c, palette::GEASS, self.red)
+    }
+
+    /// How much of `w` columns and `h` rows show: first a line, from its
+    /// middle out, and then its two lids part.
+    fn part(self, w: i32, h: i32) -> (i32, i32) {
+        const LINE: f64 = 0.4;
+        let ease = |k: f64| 1.0 - (1.0 - k.clamp(0.0, 1.0)).powi(2);
+        let across = f64::from(w) * ease(self.open / LINE);
+        let down = f64::from(h) * ease((self.open - LINE) / (1.0 - LINE));
+        // as many cells at one side as at the other
+        let even = |n: f64, all: i32| all - 2 * ((f64::from(all) - n) / 2.0).round() as i32;
+        (even(across, w), even(down, h))
+    }
+}
+
+/// The selected destination, and how each one is.
+struct At {
+    sel: usize,
+    lids: [Lid; 4],
+}
 
 struct Painter<'a> {
     c: Canvas<'a>,
@@ -451,7 +537,7 @@ impl Painter<'_> {
     }
 
     /// The eye in the middle, two destinations on each side.
-    fn big(&mut self, w: i32, h: i32, at: At, f: &[Figure; 4], look: Look, l: &mut Layout) {
+    fn big(&mut self, w: i32, h: i32, at: &At, f: &[Figure; 4], look: Look, l: &mut Layout) {
         // The eye and the boxes are one group, centred: past `EYE_MAX` the
         // eye stops growing and the room around them grows instead.
         let (bw, bh, gap) = (22, 6, 3);
@@ -474,59 +560,111 @@ impl Painter<'_> {
 
     /// One destination's box: its digit and name, its figure, what it is.
     #[allow(clippy::too_many_arguments)]
-    fn dest(&mut self, x: i32, y: i32, w: i32, h: i32, i: usize, (sel, seen): At, f: &Figure) {
-        let tab = DESTS[i];
-        let (line, edge) = if i == sel {
-            (Line::Heavy, Role::Highlight)
-        } else if seen == Some(i) {
-            (Line::Round, Role::Accent)
+    fn dest(&mut self, x: i32, y: i32, w: i32, h: i32, i: usize, at: &At, f: &Figure) {
+        let (tab, lid) = (DESTS[i], at.lids[i]);
+        let (pw, ph) = lid.part(w, h);
+        if pw <= 0 {
+            return;
+        }
+        let red = Style::default().fg(palette::GEASS);
+        if ph < 2 {
+            // the lids, still together
+            self.c
+                .hline(x + (w - pw) / 2, x + (w + pw) / 2 - 1, y + h / 2, '━', red);
+            return;
+        }
+        let top = y + (h - ph) / 2;
+        let ground = self.roles.layer(0);
+        let (rim, inner) = if i == at.sel {
+            self.roles.chosen_box()
         } else {
-            (Line::Round, Role::Border)
+            (self.roles.layer(1), self.roles.layer(1))
         };
-        let edge = self.st(edge);
-        self.c.boxed(x, y, w, h, line, edge);
+        let place = (x, top, w, ph);
+        if i == at.sel || lid.red > 0.0 {
+            let rim = mix(rim, palette::GEASS, 0.8 * lid.red);
+            panel::rimmed(&mut self.c, place, (rim, inner), ground);
+        } else {
+            panel::draw(&mut self.c, place, inner, ground);
+        }
+
         let on = tab.available();
-        let name = format!("{} {}", tab.key(), tab.name());
-        let name_st = self.st(if on { Role::Fg } else { Role::Off });
-        self.text(x + 2, y + 1, &name, name_st.add_modifier(Modifier::BOLD));
-        let value = self.st(f.role).add_modifier(Modifier::BOLD);
-        self.text(x + 2, y + 3, &f.value, value);
+        let role = |r: Role| if on { r } else { Role::Off };
         let what = match (on, f.value.as_str()) {
             (true, _) => f.what.to_string(),
             (_, "—") => "pronto".into(),
             _ => format!("{} · pronto", f.what),
         };
-        let dim = self.st(if on { Role::Dim } else { Role::Off });
-        self.text(x + 2, y + 4, &what, dim);
+        let name = format!("{} {}", tab.key(), tab.name());
+        let lines = [
+            (1, name, role(Role::Fg), true),
+            (3, f.value.clone(), f.role, true),
+            (4, what, role(Role::Dim), false),
+        ];
+        for (row, text, role, bold) in lines {
+            if (top + 1..top + ph - 1).contains(&(y + row)) {
+                let mut st = Style::default().fg(lid.tint(self.roles.get(role)));
+                if bold {
+                    st = st.add_modifier(Modifier::BOLD);
+                }
+                self.text(x + 2, y + row, &text, st);
+            }
+        }
+    }
+
+    /// The Geass on its way, from 0, in the eye, to 1, when it has passed.
+    fn geass(&mut self, w: i32, h: i32, k: f64, l: &Layout) {
+        let Some((from, half)) = l.sigil.filter(|_| k > 0.0 && k < 1.0) else {
+            return;
+        };
+        let (dw, dh) = (f64::from(w) * 2.0, f64::from(h) * 4.0);
+        // it comes at an even speed: what is near grows faster
+        let last = eye::passed(dw.hypot(dh) / 2.0);
+        let size = half * (last / half).powf(k * k * (1.6 - 0.6 * k));
+        // from the eye to the middle of the screen
+        let (x, y) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+        let near = (size / dw).min(1.0);
+        let at = (from.0 + (x - from.0) * near, from.1 + (y - from.1) * near);
+        // darker the more it covers: it must not dazzle
+        let color = mix(palette::GEASS, palette::GEASS_DEEP, 0.85 * near);
+        eye::geass(&mut self.c, at, size, color);
     }
 
     /// The destinations one per row, under a small eye if it fits.
-    fn list(&mut self, w: i32, h: i32, at: At, f: &[Figure; 4], look: Look, l: &mut Layout) {
+    fn list(&mut self, w: i32, h: i32, at: &At, f: &[Figure; 4], look: Look, l: &mut Layout) {
         let y0 = h - 2 - 4;
         for (i, fig) in f.iter().enumerate() {
             let tab = DESTS[i];
             let y = y0 + i as i32;
-            let on = tab.available();
-            let mut st = self.st(if on { Role::Fg } else { Role::Off });
-            let mark = if i == at.0 {
-                st = st.add_modifier(Modifier::REVERSED);
-                "›"
-            } else if at.1 == Some(i) {
-                st = self.st(Role::Accent);
-                " "
-            } else {
-                " "
-            };
-            let text = format!("{mark} {} {}", tab.key(), tab.name());
             let row_w = w - 4;
-            self.c.fill(2, y, row_w, 1, ' ', st);
-            self.text(2, y, &text, st);
+            l.dests.push((self.rect(2, y, row_w, 1), i));
+            let (on, lid) = (tab.available(), at.lids[i]);
+            let shown = lid.part(row_w, 1).0;
+            let first = 2 + (row_w - shown) / 2;
+            let mark = if i == at.sel { "►" } else { " " };
+            let text = format!("{mark} {} {}", tab.key(), tab.name());
             let soon = !on && fig.value == "—";
             let value = if soon { "pronto" } else { fig.value.as_str() };
+            let role = match () {
+                _ if i == at.sel => Role::Accent,
+                _ if on => Role::Fg,
+                _ => Role::Off,
+            };
+            let mut st = Style::default();
+            if i == at.sel {
+                let ground = mix(self.roles.chosen(), palette::GEASS, 0.3 * lid.red);
+                st = st.bg(ground).add_modifier(Modifier::BOLD);
+            }
+            self.c.fill(first, y, shown, 1, ' ', st);
             let vx = 2 + row_w - 1 - value.chars().count() as i32;
-            let vst = if i == at.0 { st } else { self.st(fig.role) };
-            self.text(vx, y, value, vst);
-            l.dests.push((self.rect(2, y, row_w, 1), i));
+            for (x, text, role) in [(2, text.as_str(), role), (vx, value, fig.role)] {
+                let st = st.fg(lid.tint(self.roles.get(role)));
+                for (x, ch) in (x..).zip(text.chars()) {
+                    if (first..first + shown).contains(&x) {
+                        self.c.set(x, y, ch, st);
+                    }
+                }
+            }
         }
         self.eye(2, 1, w - 4, y0 - 2, look, l);
     }
@@ -540,5 +678,9 @@ impl Painter<'_> {
             f64::from(self.origin.1) + f64::from(y) + f64::from(h) / 2.0,
         );
         eye::draw(&mut self.c, (ex, y, ew, h), look);
+        l.sigil = eye::sigil(ew, h).map(|((sx, sy), half)| {
+            let at = (f64::from(ex) + sx, f64::from(y) + sy);
+            (at, half)
+        });
     }
 }

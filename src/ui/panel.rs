@@ -21,12 +21,36 @@ pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), inner: Color, ou
     c.fill(x + 1, y + 1, w - 2, h - 2, ' ', Style::default().bg(inner));
     c.hline(x + 1, right - 1, y, '▄', st);
     c.hline(x + 1, right - 1, bottom, '▄', turned);
-    c.vline(x, y + 1, bottom - 1, '▐', st);
-    c.vline(right, y + 1, bottom - 1, '▌', st);
+    if h > 2 {
+        c.vline(x, y + 1, bottom - 1, '▐', st);
+        c.vline(right, y + 1, bottom - 1, '▌', st);
+    }
     c.set(x, y, '▗', st);
     c.set(right, y, '▖', st);
     c.set(x, bottom, '▝', st);
     c.set(right, bottom, '▘', st);
+}
+
+/// A panel with a rim of its own colour, as thick on every side as half a
+/// cell is tall. Its content has the same room as in one without it.
+pub fn rimmed(
+    c: &mut Canvas,
+    (x, y, w, h): (i32, i32, i32, i32),
+    (rim, inner): (Color, Color),
+    outer: Color,
+) {
+    if w < 2 || h < 2 {
+        return;
+    }
+    let (right, bottom) = (x + w - 1, y + h - 1);
+    let side = Style::default().bg(rim);
+    c.fill(x + 1, y + 1, w - 2, h - 2, ' ', Style::default().bg(inner));
+    c.hline(x, right, y, '▄', Style::default().fg(rim).bg(outer));
+    c.hline(x, right, bottom, '▄', Style::default().fg(outer).bg(rim));
+    if h > 2 {
+        c.vline(x, y + 1, bottom - 1, ' ', side);
+        c.vline(right, y + 1, bottom - 1, ' ', side);
+    }
 }
 
 #[cfg(test)]

@@ -431,6 +431,46 @@ pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), look: Look) -> b
     true
 }
 
+/// The sigil alone, flying at whoever looks: over what is drawn, centred on
+/// `at` (in cells), `half` its width in dots. Its pupil and all around it are
+/// clear, so a sigil larger than the screen is passed through.
+pub fn geass(c: &mut Canvas, at: Pt, half: f64, color: Color) {
+    let (cx, cy) = (at.0 * 2.0, at.1 * 4.0);
+    let st = Style::default().fg(color);
+    // only the cells it can reach
+    let reach = |mid: f64, per: f64, all: i32| {
+        let first = ((mid - half) / per).floor().clamp(0.0, f64::from(all));
+        let last = ((mid + half) / per).ceil().clamp(0.0, f64::from(all));
+        first as i32..last as i32
+    };
+    // not on the first row: in a window it is the title bar
+    for y in reach(cy, 4.0, c.height()).skip_while(|&y| y == 0) {
+        for x in reach(cx, 2.0, c.width()) {
+            let cell = dots::cell(x, y, &[()], |dx, dy| {
+                let p = (f64::from(dx) + 0.5 - cx, f64::from(dy) + 0.5 - cy);
+                in_sigil((p.0 / half, p.1 / half)).then_some(())
+            });
+            if let Some((glyph, ())) = cell {
+                c.set(x, y, glyph, st);
+            }
+        }
+    }
+}
+
+/// The sigil in the eye of `w`×`h` cells: its centre in cells from the box's
+/// corner, looking ahead, and half its width in dots.
+pub fn sigil(w: i32, h: i32) -> Option<(Pt, f64)> {
+    let s = Shape::new(w, h, Look::default())?;
+    let at = (f64::from(s.iris.0) + 0.5, f64::from(s.iris.1) + 0.5);
+    Some(((at.0 / 2.0, at.1 / 4.0), s.ri * SIGIL_W))
+}
+
+/// How large the sigil is, in half widths, when all of `reach` dots from its
+/// centre is in its pupil.
+pub fn passed(reach: f64) -> f64 {
+    reach / PUPIL
+}
+
 /// Whether the eye at `w`×`h` cells carries the sigil, not a plain pupil.
 pub fn has_sigil(w: i32, h: i32) -> bool {
     Shape::new(w, h, Look::default()).is_some_and(|s| s.sigil.is_some())

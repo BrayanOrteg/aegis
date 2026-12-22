@@ -873,12 +873,16 @@ impl Map<'_> {
         on: bool,
         scan: &Scan,
     ) {
+        let (at, under) = ((x, y, w, h), self.roles.layer(1));
         let ground = if on {
-            self.roles.chosen()
+            let two = self.roles.chosen_box();
+            panel::rimmed(&mut self.c, at, two, under);
+            two.1
         } else {
-            self.roles.layer(2)
+            let ground = self.roles.layer(2);
+            panel::draw(&mut self.c, at, ground, under);
+            ground
         };
-        panel::draw(&mut self.c, (x, y, w, h), ground, self.roles.layer(1));
         let room = (w - 4).max(0) as usize;
         if room == 0 || h < 3 {
             return;
@@ -909,7 +913,7 @@ impl Map<'_> {
         let rest = (x + 1, y + used, w - 2, h - used - 1);
         let inside = label
             .folder
-            .is_some_and(|folder| self.inner(scan, folder, rest, 1, ground));
+            .is_some_and(|folder| self.inner(scan, folder, rest, 1, (ground, self.roles.layer(2))));
         if !inside {
             self.dots(rest, share, ground);
         }
@@ -931,7 +935,8 @@ impl Map<'_> {
         folder: usize,
         (x, y, w, h): (i32, i32, i32, i32),
         depth: i32,
-        under: Color,
+        // what is under the boxes, and the layer they are one above
+        (under, layer): (Color, Color),
     ) -> bool {
         if w < 2 * treemap::MIN.0 * depth || h <= treemap::MIN.1 * depth || depth > 3 {
             return false;
@@ -949,8 +954,8 @@ impl Map<'_> {
         // between the box's own name and what is dim: its ground is lighter
         let text = mix(self.roles.get(Role::Dim), self.roles.get(Role::Fg), 0.3);
         let text = Style::default().fg(text);
-        // lighter than what it is in, whichever that is
-        let ground = self.roles.above(under, 1.2);
+        // the same whether the box they are in is chosen or not
+        let ground = self.roles.above(layer, 1.2);
         let tiles = treemap::tiles(&weights, w, h);
         for t in &tiles {
             let all = (x + t.x, y + t.y, t.w, t.h);
@@ -966,7 +971,7 @@ impl Map<'_> {
                 .text(x + t.x + 1, y + t.y + 1, &format!(" {name} "), text);
             let place = (x + t.x + 1, y + t.y + 2, t.w - 2, t.h - 3);
             let inside = matches!(of, [i] if *i != usize::MAX
-                && self.inner(scan, *i, place, depth + 1, ground));
+                && self.inner(scan, *i, place, depth + 1, (ground, ground)));
             if !inside {
                 let share = weights[t.of.clone()].iter().sum::<f64>() / whole;
                 self.dots(place, share, ground);

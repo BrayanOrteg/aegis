@@ -21,6 +21,7 @@ use crate::theme::color::mix;
 use crate::theme::{Role, Roles, palette};
 use crate::ui::eye::{self, Cast, Gaze, Look};
 use crate::ui::kit::{Canvas, Line};
+use crate::ui::meter::{self, Level};
 use crate::ui::panel;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
@@ -483,30 +484,56 @@ struct Figure {
     value: String,
     role: Role,
     what: &'static str,
+    /// Its meter, 0–1, in the steps that can be seen: a change nobody would
+    /// see must not draw.
+    level: Option<f64>,
 }
 
 fn figures(facts: &Facts) -> [Figure; 4] {
-    let figure = |tab: Tab, what, value: Option<(String, Role)>| {
+    let figure = |tab: Tab, what, value: Option<(String, Role)>, level: Option<f64>| {
         let (value, role) = value.unwrap_or(("—".into(), Role::Dim));
         Figure {
             value,
             // a screen that does not exist yet stays dimmed, figure and all
             role: if tab.available() { role } else { Role::Off },
             what,
+            level: level.map(|v| (v.clamp(0.0, 1.0) * 12.0).round() / 12.0),
         }
     };
     let watts = |n: Now| {
         let text = crate::modules::energy::panel::watts(Some(n.watts));
         (text, n.band.role())
     };
+    let band = |n: Now| (n.band as usize + 1) as f64 / 5.0;
+    let hundred = |p: f64| p / 100.0;
     let load = |l: f64| (format!("{l:.0} %"), Role::Ok);
     let used = |p: f64| (format!("{p:.0} %"), disk::full(p));
     let temp = |t: f64| (format!("{t:.0} °C"), sensors::heat(t, false));
     [
-        figure(Tab::Energy, "ahora", facts.now.map(watts)),
-        figure(Tab::System, "CPU", facts.cpu.map(load)),
-        figure(Tab::Sensors, "temp. GPU", facts.gpu.map(temp)),
-        figure(Tab::Disk, "usado", facts.disk.map(used)),
+        figure(
+            Tab::Energy,
+            "ahora",
+            facts.now.map(watts),
+            facts.now.map(band),
+        ),
+        figure(
+            Tab::System,
+            "CPU",
+            facts.cpu.map(load),
+            facts.cpu.map(hundred),
+        ),
+        figure(
+            Tab::Sensors,
+            "temp. GPU",
+            facts.gpu.map(temp),
+            facts.gpu.map(|t| (t - 20.0) / 80.0),
+        ),
+        figure(
+            Tab::Disk,
+            "usado",
+            facts.disk.map(used),
+            facts.disk.map(hundred),
+        ),
     ]
 }
 
@@ -667,6 +694,20 @@ impl Painter<'_> {
                 }
                 self.text(x + 2, y + row, &text, st);
             }
+        }
+        if ph == h && f.level.is_some() {
+            let tinted = |r| Style::default().fg(lid.tint(self.roles.get(r)));
+            let ink = meter::Ink {
+                lit: tinted(role(f.role)),
+                off: tinted(Role::Off),
+                mark: tinted(Role::Fg),
+            };
+            let level = Level {
+                now: f.level,
+                peak: None,
+            };
+            let place = (x + w - 2 - meter::W, y + h - 2);
+            meter::draw(&mut self.c, place, h - 2, level, ink);
         }
     }
 

@@ -1,5 +1,5 @@
-//! Sensors: the CPU and the GPU side by side, each value with its last ten
-//! minutes. Where both do not fit, one at a time (`←` `→`).
+//! Sensors: the CPU and the GPU side by side, each value with its meter and its
+//! last ten minutes, and a bar per thread. Where both do not fit, one at a time (`←` `→`).
 //!
 //! The readings come from the hardware thread (`hw`) and the watts from the
 //! sampler, through `Live`: no screen shows a different figure for the same
@@ -11,7 +11,9 @@ use crate::hw::{self, Hardware, Sample, Series};
 use crate::modules::energy::live::{self, Live, STALE_S};
 use crate::theme::{Role, Roles};
 use crate::ui::halftone;
-use crate::ui::kit::{Canvas, Line};
+use crate::ui::kit::{Canvas, Line, fit};
+use crate::ui::meter::{self, Level};
+use crate::ui::panel;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Position, Rect};
@@ -29,6 +31,8 @@ pub const SPAN: f64 = hw::KEPT as f64 * hw::EVERY;
 const WATTS_GAP: f64 = 15.0;
 /// Width of one thread's cell: `12 100 4.65` and two spaces.
 const THREAD_W: i32 = 13;
+/// The same with the shortest bar between its number and its load.
+const THREAD_BAR_W: i32 = 18;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Part {
@@ -148,22 +152,21 @@ impl Sensors {
         p.frame(w, h, &live::clock(ctx), both);
         self.other.set(None);
         if both {
-            let left = (w - 5) / 2;
-            p.part(Part::Cpu, (2, 1, left, h - 2));
-            p.part(Part::Gpu, (3 + left, 1, w - 5 - left, h - 2));
+            let left = (w - 2) / 2;
+            p.part(Part::Cpu, (1, 1, left, h - 2), "");
+            p.part(Part::Gpu, (1 + left, 1, w - 2 - left, h - 2), "");
             return;
         }
-        p.part(self.part, (2, 1, w - 4, h - 2));
-        // The other part's name, on the box's top edge.
+        // The other part's name, at the end of the title.
         let text = match self.part {
             Part::Cpu => " GPU › ",
             Part::Gpu => " ‹ CPU ",
         };
+        p.part(self.part, (1, 1, w - 2, h - 2), text);
         let n = text.chars().count() as i32;
-        let x = w - 4 - n;
-        p.text(x, 1, text, Role::Accent);
+        let x = w - 3 - n;
         self.other
-            .set(Some(Rect::new(area.x + x as u16, area.y + 1, n as u16, 1)));
+            .set(Some(Rect::new(area.x + x as u16, area.y + 2, n as u16, 1)));
     }
 }
 
@@ -192,6 +195,8 @@ struct Metric {
     /// Height (0–1) and colour of each column, oldest first; `None` where
     /// nothing was measured.
     curve: Vec<Option<(f64, Role)>>,
+    /// On the curve's scale, now and at the highest of these minutes.
+    level: Level,
 }
 
 /// A value without a curve.
@@ -289,36 +294,38 @@ impl Painter<'_> {
         self.text(2, h - 1, keys, Role::Dim);
     }
 
-    /// One part's box: its values with their curves, then its facts.
-    fn part(&mut self, part: Part, (x, y, w, h): (i32, i32, i32, i32)) {
-        let border = self.st(Role::Border);
-        self.c.boxed(x, y, w, h, Line::Round, border);
+    /// One part's section: its values with their curves, then its facts.
+    /// `other`, the way to the other part, ends its title.
+    fn part(&mut self, part: Part, (x, y, w, h): (i32, i32, i32, i32), other: &str) {
+        let (inner, outer) = (self.roles.layer(1), self.roles.layer(0));
+        panel::draw(&mut self.c, (x, y, w, h), inner, outer);
         let empty = Sample::default();
         let s = self.hw.last.as_ref().unwrap_or(&empty);
         let name = match part {
             Part::Cpu => &s.cpu.name,
             Part::Gpu => &s.gpu.name,
         };
-        self.text_b(x + 2, y, &format!(" {} ", part.name()), Role::Fg);
-        if let Some(name) = name {
-            // the way to the other part may be on this edge too
-            let room = (w - 20).max(0) as usize;
-            let name: String = name.chars().take(room).collect();
-            self.text(x + 7, y, &format!("· {name} "), Role::Dim);
-        }
-        let (foot, role) = match (&self.hw.last, self.stale) {
-            (None, _) => (" sin lecturas todavía ".into(), Role::Dim),
-            (_, Some(s)) => (
-                format!(" no responde · último dato hace {s} s "),
-                Role::Warn,
-            ),
-            _ => (" últimos 10 min ".into(), Role::Dim),
+        let (about, role) = match (&self.hw.last, self.stale) {
+            (None, _) => ("sin lecturas todavía".into(), Role::Dim),
+            (_, Some(s)) => (format!("no responde · último dato hace {s} s"), Role::Warn),
+            _ => ("últimos 10 min".into(), Role::Dim),
         };
-        let fx = x + w - 2 - foot.chars().count() as i32;
-        self.text(fx, y + h - 1, &foot, role);
+        let n = |s: &str| s.chars().count() as i32;
+        let ox = x + w - 2 - n(other);
+        self.text(ox, y + 1, other, Role::Accent);
+        let ax = ox - n(&about) - i32::from(!other.is_empty());
+        self.text(ax, y + 1, &about, role);
+        self.text_b(x + 2, y + 1, part.name(), Role::Fg);
+        let room = ax - x - 9;
+        if let Some(name) = name
+            && room > 6
+        {
+            let name = format!("· {}", fit(name, room as usize));
+            self.text(x + 6, y + 1, &name, Role::Dim);
+        }
 
-        let (ix, iy, iw, ih) = (x + 2, y + 1, w - 4, h - 2);
-        let n = iw.max(0) as usize;
+        let (ix, iy, iw, ih) = (x + 2, y + 2, w - 4, h - 3);
+        let n = (iw - meter::W - 1).max(0) as usize;
         let metrics = match part {
             Part::Cpu => self.cpu(s, n),
             Part::Gpu => self.gpu(s, n),
@@ -327,7 +334,11 @@ impl Painter<'_> {
         // Every value keeps its line and at least one row of curve.
         let room = (ih - 2 * count).max(0);
         let below = match part {
-            Part::Cpu => self.threads(s, ix, iy + ih, iw, room),
+            Part::Cpu => {
+                // bars only where every curve keeps two rows
+                let bars = self.bars(s, ix, iy + ih, iw, (ih - 3 * count).max(0));
+                bars.unwrap_or_else(|| self.threads(s, ix, iy + ih, iw, room))
+            }
             Part::Gpu => self.facts(&gpu_facts(s), ix, iy + ih, iw, room),
         };
         let rows = ih - below;
@@ -336,7 +347,10 @@ impl Painter<'_> {
         for (i, m) in metrics.iter().enumerate() {
             // what does not divide evenly goes to the first ones
             let h = each + i32::from((i as i32) < extra);
-            self.metric(m, ix, y, iw, h);
+            // where there is room, a blank line before the next one
+            let last = i + 1 == metrics.len() && below == 0;
+            let air = i32::from(each >= 6 && !last);
+            self.metric(m, ix, y, iw, h - air);
             y += h;
         }
     }
@@ -364,7 +378,15 @@ impl Painter<'_> {
             self.text(nx, y, &m.note, Role::Dim);
         }
         let h = h - 1;
-        draw_curve(&mut self.c, self.roles, &m.curve, (x, y + h), h);
+        let off = Role::Off;
+        let ink = meter::Ink {
+            lit: self.st(role),
+            off: self.st(off),
+            mark: self.st(Role::Fg),
+        };
+        meter::draw(&mut self.c, (x, y + h), h, m.level, ink);
+        let cx = x + meter::W + 1;
+        draw_curve(&mut self.c, self.roles, &m.curve, (cx, y + h), h);
     }
 
     /// The curve of a series: `level` gives each value's height and colour.
@@ -380,6 +402,25 @@ impl Painter<'_> {
             .collect()
     }
 
+    /// The meter of a value, now and at the highest of its series.
+    fn level(&self, now: Option<f64>, s: Series, of: impl Fn(f64) -> f64) -> Level {
+        Level {
+            now: now.map(&of),
+            peak: self.most(s).map(&of),
+        }
+    }
+
+    fn most(&self, s: Series) -> Option<f64> {
+        let values = self.hw.history.series(s).filter_map(|p| p.1);
+        values.reduce(f64::max)
+    }
+
+    /// The highest of a series, as text: what the meter's mark is.
+    fn peak(&self, s: Series, unit: &str) -> String {
+        let most = self.most(s);
+        most.map_or(String::new(), |v| format!("máx {v:.0} {unit}"))
+    }
+
     /// The watts of one part, from the sampler, on the panel's scale.
     fn watts(&self, n: usize, of: fn(&csv::Sample) -> Option<f64>, limit: Option<f64>) -> Metric {
         let bands = self.live.bands;
@@ -387,11 +428,24 @@ impl Painter<'_> {
         let last = self.live.latest().and_then(of);
         let fresh = self.live.age_s(self.now).is_some_and(|a| a < STALE_S);
         let role = last.map_or(Role::Dim, |w| bands.band(w).role());
+        let since = self.now - SPAN as i64;
+        let all = points.clone().filter(|p| p.0 >= since).filter_map(|p| p.1);
+        let most = all.reduce(f64::max);
+        let peak = most.map_or(String::new(), |w| format!("máx {w:.0} W"));
         Metric {
             label: "Potencia",
             value: crate::modules::energy::panel::watts(last),
             beside: None,
-            note: limit.map_or_else(String::new, |w| format!("límite {w:.0} W")),
+            note: match limit {
+                Some(w) if peak.is_empty() => format!("límite {w:.0} W"),
+                Some(w) if n >= 45 => format!("{peak} · límite {w:.0} W"),
+                Some(w) => format!("límite {w:.0} W"),
+                None => peak,
+            },
+            level: Level {
+                now: last.map(|w| bands.level(w)),
+                peak: most.map(|w| bands.level(w)),
+            },
             role: if fresh { role } else { Role::Dim },
             curve: hw::columns(points, self.now, SPAN, n, WATTS_GAP)
                 .into_iter()
@@ -406,7 +460,8 @@ impl Painter<'_> {
             label: "Carga",
             value: show(v, "%"),
             beside: Some(ghz(mhz)),
-            note: String::new(),
+            note: self.peak(s, "%"),
+            level: self.level(v, s, |v| v / 100.0),
             role: self.fresh(Role::Ok),
             curve: self.curve(s, n, |v| (v / 100.0, Role::Ok)),
         }
@@ -418,7 +473,8 @@ impl Painter<'_> {
             label: "Temperatura",
             value: show(v, "°C"),
             beside: None,
-            note: String::new(),
+            note: self.peak(s, "°C"),
+            level: self.level(v, s, |t| (t - 20.0) / 80.0),
             role: self.fresh(v.map_or(Role::Dim, |t| heat(t, false))),
             curve: self.curve(s, n, |t| ((t - 20.0) / 80.0, heat(t, false))),
         }
@@ -437,6 +493,10 @@ impl Painter<'_> {
             value: of_total(used, total),
             beside: None,
             note: String::new(),
+            level: match full {
+                Some(full) => self.level(used.map(|b| b as f64), s, |b| b / full),
+                None => Level::default(),
+            },
             role: self.fresh(Role::Highlight),
             curve: match full {
                 Some(full) => self.curve(s, n, |b| (b / full, Role::Highlight)),
@@ -476,7 +536,8 @@ impl Painter<'_> {
                 label: "Reloj",
                 value: show(g.core_mhz, "MHz"),
                 beside: None,
-                note: String::new(),
+                note: self.peak(Series::GpuClock, "MHz"),
+                level: self.level(g.core_mhz, Series::GpuClock, |v| v / top),
                 role: self.fresh(Role::Accent),
                 curve: self.curve(Series::GpuClock, n, |v| (v / top, Role::Accent)),
             },
@@ -489,7 +550,8 @@ impl Painter<'_> {
 
     /// Facts in rows that end just above `bottom`; returns the rows taken.
     fn facts(&mut self, facts: &[Fact], x: i32, bottom: i32, w: i32, room: i32) -> i32 {
-        let cols = (w / 19).clamp(1, facts.len() as i32);
+        let cols = (w / 23).max((w / 19).min(2));
+        let cols = cols.clamp(1, facts.len() as i32);
         let cw = w / cols;
         let rows = (facts.len() as i32 + cols - 1) / cols;
         let rows = rows.min(room);
@@ -503,6 +565,46 @@ impl Painter<'_> {
             self.text(vx, fy, &f.value, role);
         }
         rows
+    }
+
+    /// A bar per thread, with its load and its clock, above `bottom`; returns
+    /// the rows taken, or nothing where they do not all fit in `room`.
+    fn bars(&mut self, s: &Sample, x: i32, bottom: i32, w: i32, room: i32) -> Option<i32> {
+        let n = s.cores.len() as i32;
+        let cols = (w / 24).max((w / THREAD_BAR_W).min(2)).clamp(1, 4);
+        let rows = (n + cols - 1) / cols;
+        if n == 0 || rows + 1 > room || w < THREAD_BAR_W {
+            return None;
+        }
+        let gap = 2;
+        let cw = (w + gap) / cols;
+        // the number before it; the load and the clock after it
+        let bar = cw - gap - 3 - 9;
+        let y = bottom - rows - 1;
+        self.text(x, y, "Hilos: carga % y GHz", Role::Dim);
+        for (i, core) in (0..).zip(&s.cores) {
+            // down each column
+            let (cx, cy) = (x + i / rows * cw, y + 1 + i % rows);
+            self.text(cx, cy, &format!("{i:>2}"), Role::Dim);
+            let load = core.load.unwrap_or(0.0) / 100.0;
+            let lit = (load * f64::from(bar)).round() as i32;
+            let lit = lit.clamp(i32::from(load > 0.0), bar);
+            let (on, off) = (self.st(self.fresh(Role::Ok)), self.st(Role::Off));
+            self.c.hline(cx + 3, cx + 2 + bar, cy, '·', off);
+            if lit > 0 {
+                self.c.hline(cx + 3, cx + 2 + lit, cy, '●', on);
+            }
+            let end = cx + 3 + bar;
+            let load = core
+                .load
+                .map_or(format!("{DASH:>4}"), |l| format!("{l:>4.0}"));
+            self.text(end, cy, &load, self.fresh(Role::Fg));
+            let ghz = core
+                .mhz
+                .map_or(format!("{DASH:>4}"), |m| format!("{:.2}", m / 1000.0));
+            self.text(end + 5, cy, &ghz, Role::Dim);
+        }
+        Some(rows + 1)
     }
 
     /// Load and clock (GHz) of each thread, above `bottom`; returns the rows

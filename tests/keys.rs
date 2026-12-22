@@ -429,7 +429,7 @@ fn sensors_uses_the_arrows_only_when_one_part_shows() {
 
     let rows = frame(&mut a, 60, 21);
     assert!(rows[1].contains(" 3 Sensores "), "{}", rows[1]);
-    let x = rows[2].chars().position(|c| c == '›').unwrap() as u16;
+    let x = rows[3].chars().position(|c| c == '›').unwrap() as u16;
     a.on_event(key(KeyCode::Right), &mut h);
     assert_eq!(a.sensors.part, Part::Gpu);
     a.on_event(key(KeyCode::Left), &mut h);
@@ -441,7 +441,7 @@ fn sensors_uses_the_arrows_only_when_one_part_shows() {
                 ratatui::crossterm::event::MouseButton::Left,
             ),
             column: x,
-            row: 2,
+            row: 3,
             modifiers: KeyModifiers::NONE,
         }),
         &mut h,

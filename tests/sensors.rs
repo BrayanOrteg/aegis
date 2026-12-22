@@ -1,6 +1,8 @@
 //! The Sensors screen: wide, narrow, without data and with a gap. Drawn from
 //! made-up readings and a fixed clock.
 
+mod pixels;
+
 use aegis::app::{FrameCtx, ModuleEvent};
 use aegis::data::csv;
 use aegis::hw::{Core, Cpu, DiskIo, Gpu, Hardware, KEPT, Ram, Sample};
@@ -224,4 +226,38 @@ fn heat_warns_before_the_limit() {
         "a hot spot bears more"
     );
     assert_eq!(sensors::heat(95.0, false), Role::Critical);
+}
+
+#[test]
+#[ignore = "pictures to look at: AEGIS_SHOTS=folder"]
+fn pictures() {
+    // busier some minutes ago
+    let mut hw = Hardware::default();
+    (0..KEPT).for_each(|i| {
+        let k = if i < 180 { i * 5 / 3 } else { 60 + i / 5 };
+        hw.apply(Sample {
+            t: reading(i).t,
+            ..reading(k)
+        });
+    });
+    let live = hardware(|_| true).1;
+    let save = |name: &str, s: &Sensors, size: (u16, u16)| {
+        pixels::save(name, size, |theme, f| {
+            let ctx = FrameCtx {
+                theme,
+                tariff: &Tariff::default(),
+                now: Utc.timestamp_opt(now(), 0).unwrap(),
+                tz: chrono_tz::UTC,
+                price: Price::default(),
+            };
+            s.render(f, f.area(), &ctx, &hw, &live);
+        });
+    };
+    let mut s = Sensors::default();
+    save("sensors", &s, (112, 34));
+    save("sensors-92", &s, (92, 26));
+    save("sensors-full", &s, (199, 53));
+    save("sensors-min", &s, (60, 20));
+    s.on_key(KeyCode::Right);
+    save("sensors-min-gpu", &s, (60, 20));
 }

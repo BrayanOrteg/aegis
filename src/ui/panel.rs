@@ -3,54 +3,59 @@
 //! inside another is lighter again (`Roles::layer`).
 //!
 //! Its edge is made of half blocks, each with the two colours it needs, so a
-//! terminal shows the same as the window (which also rounds the corners).
+//! terminal shows nearly the same as the window. The window rounds the corners:
+//! it knows an edge by `EDGE`, and a rim by `RIM`, modifiers that a terminal
+//! does not show on a block.
 
 use super::kit::Canvas;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
+
+pub const EDGE: Modifier = Modifier::ITALIC;
+pub const RIM: Modifier = Modifier::BOLD;
 
 /// A panel of ground `inner`, over `outer`, with its edge in the outermost
 /// cells of the box. It covers what was there.
 pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), inner: Color, outer: Color) {
-    if w < 2 || h < 2 {
-        return;
-    }
-    let (right, bottom) = (x + w - 1, y + h - 1);
-    let st = Style::default().fg(inner).bg(outer);
-    // no `▀`: the window paints that one solid, as a mark
-    let turned = Style::default().fg(outer).bg(inner);
-    c.fill(x + 1, y + 1, w - 2, h - 2, ' ', Style::default().bg(inner));
-    c.hline(x + 1, right - 1, y, '▄', st);
-    c.hline(x + 1, right - 1, bottom, '▄', turned);
-    if h > 2 {
-        c.vline(x, y + 1, bottom - 1, '▐', st);
-        c.vline(right, y + 1, bottom - 1, '▌', st);
-    }
-    c.set(x, y, '▗', st);
-    c.set(right, y, '▖', st);
-    c.set(x, bottom, '▝', st);
-    c.set(right, bottom, '▘', st);
+    let edge = Style::default()
+        .fg(inner)
+        .bg(outer)
+        .add_modifier(EDGE)
+        .remove_modifier(RIM);
+    outline(c, (x, y, w, h), edge, inner);
 }
 
-/// A panel with a rim of its own colour, as thick on every side as half a
-/// cell is tall. Its content has the same room as in one without it.
+/// A panel with a rim of its own colour. Its content has the same room as in
+/// one without it.
 pub fn rimmed(
     c: &mut Canvas,
-    (x, y, w, h): (i32, i32, i32, i32),
+    at: (i32, i32, i32, i32),
     (rim, inner): (Color, Color),
     outer: Color,
 ) {
+    let edge = Style::default().fg(rim).bg(outer).add_modifier(EDGE | RIM);
+    outline(c, at, edge, inner);
+}
+
+fn outline(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), edge: Style, inner: Color) {
     if w < 2 || h < 2 {
         return;
     }
     let (right, bottom) = (x + w - 1, y + h - 1);
-    let side = Style::default().bg(rim);
-    c.fill(x + 1, y + 1, w - 2, h - 2, ' ', Style::default().bg(inner));
-    c.hline(x, right, y, '▄', Style::default().fg(rim).bg(outer));
-    c.hline(x, right, bottom, '▄', Style::default().fg(outer).bg(rim));
-    if h > 2 {
-        c.vline(x, y + 1, bottom - 1, ' ', side);
-        c.vline(right, y + 1, bottom - 1, ' ', side);
+    // what was there leaves neither its text's colour nor its weight
+    let clear = Style::default().bg(inner).remove_modifier(Modifier::all());
+    c.fill(x + 1, y + 1, w - 2, h - 2, ' ', clear);
+    if w > 2 {
+        c.hline(x + 1, right - 1, y, '▄', edge);
+        c.hline(x + 1, right - 1, bottom, '▀', edge);
     }
+    if h > 2 {
+        c.vline(x, y + 1, bottom - 1, '▐', edge);
+        c.vline(right, y + 1, bottom - 1, '▌', edge);
+    }
+    c.set(x, y, '▗', edge);
+    c.set(right, y, '▖', edge);
+    c.set(x, bottom, '▝', edge);
+    c.set(right, bottom, '▘', edge);
 }
 
 #[cfg(test)]
@@ -72,8 +77,7 @@ mod tests {
         assert_eq!(buf[(2, 1)].bg, lit);
         let top: String = (0..8).map(|x| buf[(x, 0)].symbol()).collect();
         assert_eq!(top, "▗▄▄▄▄▄▄▖");
-        // the lower half of its last row is what is under it
-        assert_eq!((buf[(3, 3)].fg, buf[(3, 3)].bg), (ground, lit));
+        assert_eq!((buf[(3, 3)].fg, buf[(3, 3)].bg), (lit, ground));
     }
 
     #[test]

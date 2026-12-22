@@ -10,6 +10,7 @@
 
 use crate::theme::Role;
 use crate::theme::palette::{self, channels};
+use crate::ui::panel;
 use fontdue::{Font, FontSettings};
 use ratatui::backend::{Backend, ClearType, WindowSize};
 use ratatui::buffer::Cell;
@@ -27,6 +28,12 @@ const CELL: (f32, f32) = (9.0, 20.0);
 const TITLE: f32 = 38.0;
 const BUTTON: f32 = 46.0;
 const MINI_PAD: f32 = 10.0;
+/// The corners' radius: a section's, as much as the half cell of its edge
+/// allows, and the one of a line or a tab with its own ground.
+const ROUND: f32 = 10.0;
+const ROUND_LINE: f32 = 6.0;
+/// A rim's width.
+const RIM: f32 = 4.0;
 
 /// The mini window's grid.
 pub const MINI: (usize, usize) = (30, 4);
@@ -69,6 +76,8 @@ struct Ink {
     /// `None`: the screen's own ground.
     bg: Option<Rgb>,
     bold: bool,
+    /// The edge of a section (`ui::panel`); a rim when bold.
+    edge: bool,
 }
 
 const BLANK: Ink = Ink {
@@ -76,6 +85,7 @@ const BLANK: Ink = Ink {
     fg: (0, 0, 0),
     bg: None,
     bold: false,
+    edge: false,
 };
 
 /// Left, top, right, bottom; the last two are exclusive.
@@ -110,6 +120,8 @@ pub struct Surface {
     opacity: f32,
     /// The ground as the screens name it: the one of their first corner.
     ground: Option<Color>,
+    /// Cells to paint, by index.
+    stale: Vec<usize>,
     fonts: [Font; 2],
     cache: HashMap<(char, bool), Raster>,
     dirty: Option<Area>,
@@ -137,6 +149,7 @@ impl Surface {
             back: premultiplied(role(Role::Bg), opacity),
             opacity,
             ground: None,
+            stale: Vec::new(),
             fonts: [font(REGULAR), font(BOLD)],
             cache: HashMap::new(),
             dirty: None,
@@ -183,6 +196,7 @@ impl Surface {
             self.ox = (self.w.saturating_sub(self.cols * self.cw)) / 2;
         }
         self.cells = vec![BLANK; self.cols * self.rows];
+        self.stale.clear();
         self.px.clear();
         self.px.resize(self.w * self.h, self.back);
         self.hover = None;
@@ -236,14 +250,46 @@ impl Surface {
         inside.then_some((col as u16, row as u16))
     }
 
+    /// Changes a cell; `settle` paints it.
     fn put(&mut self, x: usize, y: usize, ink: Ink) {
-        if x >= self.cols || y >= self.rows || self.cells[y * self.cols + x] == ink {
+        let i = y * self.cols + x;
+        if x >= self.cols || y >= self.rows || self.cells[i] == ink {
             return;
         }
-        self.cells[y * self.cols + x] = ink;
-        if y > 0 || self.mini {
-            self.paint_cell(x, y);
+        let old = std::mem::replace(&mut self.cells[i], ink);
+        self.stale.push(i);
+        // the corners of the cells around may start or end here
+        let ground = |i: Ink| (i.bg, i.edge.then_some((i.ch, i.fg, i.bold)));
+        if ground(old) != ground(ink) {
+            for (nx, ny) in (0..9).map(|k| (x + k % 3, y + k / 3)) {
+                if (1..=self.cols).contains(&nx) && (1..=self.rows).contains(&ny) {
+                    let i = (ny - 1) * self.cols + nx - 1;
+                    if self.cells[i].edge || self.cells[i].bg.is_some() {
+                        self.stale.push(i);
+                    }
+                }
+            }
         }
+    }
+
+    /// Paints what `put` changed, once all of it is known.
+    fn settle(&mut self) {
+        let mut stale = std::mem::take(&mut self.stale);
+        stale.sort_unstable();
+        stale.dedup();
+        for i in stale.drain(..) {
+            let (x, y) = (i % self.cols, i / self.cols);
+            if y > 0 || self.mini {
+                self.paint_cell(x, y);
+            }
+        }
+        self.stale = stale; // its room, for the next frame
+    }
+
+    /// The cell `dx`, `dy` cells from `(x, y)`, when there is one.
+    fn near(&self, x: usize, y: usize, dx: isize, dy: isize) -> Option<Ink> {
+        let (x, y) = (x.checked_add_signed(dx)?, y.checked_add_signed(dy)?);
+        (x < self.cols && y < self.rows).then(|| self.cells[y * self.cols + x])
     }
 
     fn paint_cell(&mut self, x: usize, y: usize) {
@@ -258,9 +304,16 @@ impl Surface {
             l = if left { 0 } else { l };
             r = if right { self.w } else { r };
         }
-        let ground = ink.bg.map_or(self.back, |c| self.wash(c));
+        let ground = self.ground(ink.bg);
         self.fill((l, t, r, b), ground);
         self.touch((l, t, r, b));
+        if ink.edge {
+            self.section((l, t, r, b), (x, y), ink);
+            return;
+        }
+        if ink.bg.is_some() {
+            self.round_line((l, t, r, b), (x, y), ink.bg);
+        }
         let is_box = ('\u{2500}'..='\u{257f}').contains(&ink.ch);
         if !self.mini && is_box && y + 1 == self.rows {
             return; // the window's bottom edge
@@ -280,28 +333,119 @@ impl Surface {
         premultiplied(c, (1.0 + self.opacity) / 2.0)
     }
 
-    /// The half or quarter of a cell that a section's edge covers, with its
-    /// corners round.
-    fn section(&mut self, (l, t, r, b): Area, ch: char, c: u32) {
-        let (mx, my) = (l + (r - l) / 2, t + (b - t) / 2);
-        // the quarters have their round corner in the cell's centre
-        let at = match ch {
-            '▄' => return self.fill((l, my, r, b), c),
-            '▐' => return self.fill((mx, t, r, b), c),
-            '▌' => return self.fill((l, t, mx, b), c),
-            '▗' => (mx, my, r, b),
-            '▖' => (l, my, mx, b),
-            '▝' => (mx, t, r, my),
-            _ => (l, t, mx, my),
+    fn ground(&self, bg: Option<Rgb>) -> u32 {
+        bg.map_or(self.back, |c| self.wash(c))
+    }
+
+    /// A section's edge: the part of its rounded box that is in this cell.
+    /// The box goes through the middle of the cells of its edge.
+    fn section(&mut self, (l, t, r, b): Area, (x, y): (usize, usize), ink: Ink) {
+        let (w, h) = ((r - l) as f32, (b - t) as f32);
+        // the middle of this cell, or of the one before or after
+        let mid = |from: usize, len: usize, step: f32| (from + len / 2) as f32 + step;
+        let corner = |dx, dy, set: &str| {
+            let n = self.near(x, y, dx, dy);
+            n.is_some_and(|n| n.edge && set.contains(n.ch))
         };
-        let rad = ((r - l) / 2) as f32;
-        for y in at.1..at.3.min(self.h) {
-            for x in at.0..at.2.min(self.w) {
-                let from = |v: usize, c: usize| rad - (v as f32 + 0.5 - c as f32).abs();
-                let (dx, dy) = (from(x, mx).max(0.0), from(y, my).max(0.0));
-                let a = (rad - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
-                let p = &mut self.px[y * self.w + x];
-                *p = between(*p, c, a);
+        let far = f32::MAX;
+        let (row, col) = (matches!(ink.ch, '▄' | '▀'), matches!(ink.ch, '▐' | '▌'));
+        let left = match ink.ch {
+            '▐' | '▗' | '▝' => mid(l, r - l, 0.0),
+            _ if row && corner(-1, 0, "▗▝") => mid(l, r - l, -w),
+            _ => -far,
+        };
+        let right = match ink.ch {
+            '▌' | '▖' | '▘' => mid(l, r - l, 0.0),
+            _ if row && corner(1, 0, "▖▘") => mid(l, r - l, w),
+            _ => far,
+        };
+        let top = match ink.ch {
+            '▄' | '▗' | '▖' => mid(t, b - t, 0.0),
+            _ if col && corner(0, -1, "▗▖") => mid(t, b - t, -h),
+            _ => -far,
+        };
+        let bottom = match ink.ch {
+            '▀' | '▝' | '▘' => mid(t, b - t, 0.0),
+            _ if col && corner(0, 1, "▝▘") => mid(t, b - t, h),
+            _ => far,
+        };
+        // inside a rim is the ground of the next cell inwards
+        let inner = ink.bold.then(|| {
+            let step = |low: bool, high: bool| isize::from(low) - isize::from(high);
+            let dx = step("▐▗▝".contains(ink.ch), "▌▖▘".contains(ink.ch));
+            let dy = step("▄▗▖".contains(ink.ch), "▀▝▘".contains(ink.ch));
+            let n = self.near(x, y, dx, dy);
+            self.ground(n.and_then(|n| {
+                if n.edge && n.bold {
+                    Some(ink.fg) // the other side of a box without an inside
+                } else {
+                    n.bg
+                }
+            }))
+        });
+        let (rad, rim) = (ROUND * self.scale, RIM * self.scale);
+        let color = self.wash(ink.fg);
+        for py in t..b.min(self.h) {
+            for px in l..r.min(self.w) {
+                let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+                let deep = depth(
+                    (cx - left).min(right - cx),
+                    (cy - top).min(bottom - cy),
+                    rad,
+                );
+                let p = &mut self.px[py * self.w + px];
+                *p = between(*p, color, (deep + 0.5).clamp(0.0, 1.0));
+                if let Some(inner) = inner {
+                    *p = between(*p, inner, (deep - rim + 0.5).clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+
+    /// The corners of a line, or of a tab, that has a ground of its own.
+    fn round_line(&mut self, (l, t, r, b): Area, (x, y): (usize, usize), bg: Option<Rgb>) {
+        // the ground of the cell on that side, where it meets this one
+        let side = |dx: isize, dy: isize| {
+            let n = self.near(x, y, dx, dy).filter(|n| !(n.edge && n.bold))?;
+            let facing = match (dx, dy) {
+                (-1, _) => '▐',
+                (1, _) => '▌',
+                (_, -1) => '▄',
+                _ => '▀',
+            };
+            let ground = if n.edge && n.ch == facing {
+                Some(n.fg)
+            } else {
+                n.bg
+            };
+            (ground != bg).then_some(ground)
+        };
+        let (left, right, up, down) = (side(-1, 0), side(1, 0), side(0, -1), side(0, 1));
+        if (left.or(right)).is_none() || (up.or(down)).is_none() {
+            return;
+        }
+        let rad = ROUND_LINE * self.scale;
+        let n = rad.ceil() as usize;
+        for (across, along, xs, ys) in [
+            (left, up, l..l + n, t..t + n),
+            (right, up, r - n..r, t..t + n),
+            (left, down, l..l + n, b - n..b),
+            (right, down, r - n..r, b - n..b),
+        ] {
+            let (Some(out), Some(_)) = (across, along) else {
+                continue;
+            };
+            let out = self.ground(out);
+            for (py, px) in ys.flat_map(|y| xs.clone().map(move |x| (y, x))) {
+                if px >= self.w || py >= self.h {
+                    continue;
+                }
+                let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+                let dx = (cx - l as f32).min(r as f32 - cx);
+                let dy = (cy - t as f32).min(b as f32 - cy);
+                let a = (depth(dx, dy, rad) + 0.5).clamp(0.0, 1.0);
+                let p = &mut self.px[py * self.w + px];
+                *p = between(out, *p, a);
             }
         }
     }
@@ -318,14 +462,6 @@ impl Surface {
             '▀' => {
                 let c = premultiplied(ink.fg, 1.0);
                 self.fill((l, t, r, t + (b - t) / 2), c);
-            }
-            '▄' | '▐' | '▌' | '▗' | '▖' | '▝' | '▘' => {
-                let c = if self.ground.is_some_and(|g| channels(g) == ink.fg) {
-                    self.back
-                } else {
-                    self.wash(ink.fg)
-                };
-                self.section(at, ink.ch, c);
             }
             '╲' => {
                 let half = self.thin() as f32 / 2.0;
@@ -602,6 +738,16 @@ fn premultiplied((r, g, b): Rgb, a: f32) -> u32 {
     ((a * 255.0).round() as u32) << 24 | m(r) << 16 | m(g) << 8 | m(b)
 }
 
+/// How deep in a box with corners of radius `rad` a point is, `dx` and `dy`
+/// from its nearest sides; negative outside.
+fn depth(dx: f32, dy: f32, rad: f32) -> f32 {
+    if dx < rad && dy < rad {
+        rad - (rad - dx).hypot(rad - dy)
+    } else {
+        dx.min(dy)
+    }
+}
+
 /// From the pixel `a` to `b`, both premultiplied.
 fn between(a: u32, b: u32, k: f32) -> u32 {
     let k = (k * 256.0) as u32;
@@ -691,9 +837,11 @@ impl<F: FnMut(&mut Surface)> Backend for Cells<F> {
                 fg: channels(c.fg),
                 bg: (!ground).then(|| channels(c.bg)),
                 bold: c.modifier.contains(Modifier::BOLD),
+                edge: c.modifier.contains(panel::EDGE) && "▄▀▐▌▗▖▝▘".contains(c.symbol()),
             };
             s.put(x.into(), y.into(), ink);
         }
+        s.settle();
         if title {
             s.paint_title();
         }
@@ -818,7 +966,7 @@ mod tests {
     #[test]
     fn sections_have_their_own_ground() {
         use crate::theme::palette::FIXED;
-        use crate::ui::{kit::Canvas, panel};
+        use crate::ui::kit::Canvas;
         let surface = Box::leak(Box::new(std::sync::Mutex::new(Surface::new(0.8))));
         let (w, h) = Surface::size_for((20, 8), 1.0, false);
         surface
@@ -849,6 +997,53 @@ mod tests {
         assert_eq!((at(8, 2, 4, 1), at(8, 2, 4, 18)), (s.back, lit));
         assert_eq!((at(8, 5, 4, 1), at(8, 5, 4, 18)), (lit, s.back));
         assert_eq!((at(4, 2, 1, 1), at(4, 2, 8, 18)), (s.back, lit));
+    }
+
+    /// Corners look at the cells around them: what is painted over another
+    /// frame is what would be painted alone, at any scale.
+    #[test]
+    fn a_section_that_moves_leaves_nothing_behind() {
+        use crate::theme::palette::FIXED;
+        use crate::ui::kit::Canvas;
+        use ratatui::style::Style;
+        type At = (i32, i32, i32, i32);
+        let shots = |scale: f32, frames: &[(At, bool)]| {
+            let surface = Box::leak(Box::new(std::sync::Mutex::new(Surface::new(0.8))));
+            let (w, h) = Surface::size_for((24, 12), scale, false);
+            let mut s = surface.lock().unwrap();
+            s.layout(w as usize, h as usize, scale, false);
+            drop(s);
+            let flush = |_: &mut Surface| {};
+            let mut term = ratatui::Terminal::new(Cells { surface, flush }).unwrap();
+            for &(at, rim) in frames {
+                term.draw(|f| {
+                    let (area, ground) = (f.area(), FIXED.layer(0));
+                    f.buffer_mut().set_style(area, Style::default().bg(ground));
+                    let mut c = Canvas::new(f.buffer_mut(), area);
+                    if rim {
+                        panel::rimmed(&mut c, at, FIXED.chosen_box(), ground);
+                    } else {
+                        panel::draw(&mut c, at, FIXED.layer(1), ground);
+                    }
+                    let line = Style::default().bg(FIXED.chosen());
+                    c.fill(at.0 + 1, at.1 + 2, at.2 - 2, 1, ' ', line);
+                })
+                .unwrap();
+            }
+            let s = surface.lock().unwrap();
+            s.px.clone()
+        };
+        let (a, b) = ((2, 2, 12, 6), (3, 3, 14, 7));
+        for scale in [1.0, 1.25, 2.0] {
+            for (from, to) in [
+                ((a, false), (b, false)),
+                ((a, true), (b, false)),
+                ((a, false), (a, true)),
+                ((b, true), (a, true)),
+            ] {
+                assert!(shots(scale, &[from, to]) == shots(scale, &[to]));
+            }
+        }
     }
 
     #[test]

@@ -19,6 +19,6 @@ expression: "shot(&d, 60, 20)"
 │▐ Comprimidos e imágenes de disco         1.6 GiB    0.4 ▌│
 │▐ Documentos                              828 MiB    0.2 ▌│
 │▐ Otros                                   828 MiB    0.2 ▌│
-│▝▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▘│
+│▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘│
 │ sin comprimir 414.2 GiB · en uso 400.0 GiB · −14.2 GiB   │
 ╰─ ←→ vista · s escanear · esc inicio · q salir ───────────╯

@@ -694,7 +694,13 @@ impl System {
         let Some(last) = rows.len().checked_sub(1) else {
             return Action::None;
         };
-        let to = self.index(&rows).saturating_add_signed(by).min(last);
+        let at = self.index(&rows);
+        // one by one, the list is a circle; by pages it ends
+        let to = match by {
+            1 if at == last => 0,
+            -1 if at == 0 => last,
+            _ => at.saturating_add_signed(by).min(last),
+        };
         let place = rows[to].place();
         self.at.set(to);
         self.selected = Some(place);

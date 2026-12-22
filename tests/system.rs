@@ -277,7 +277,15 @@ fn the_rest_is_always_in_sight() {
     press(&mut s, KeyCode::End);
     assert_eq!(selected(&s), "otros / sin acceso");
     assert_eq!(press(&mut s, KeyCode::Down), Action::Redraw);
-    assert_eq!(selected(&s), "otros / sin acceso", "it stops there");
+    assert_eq!(selected(&s), "RDR2.exe", "it goes round");
+    press(&mut s, KeyCode::Up);
+    assert_eq!(selected(&s), "otros / sin acceso");
+    press(&mut s, KeyCode::PageDown);
+    assert_eq!(selected(&s), "otros / sin acceso", "a page does not");
+    s.on_wheel(true);
+    assert_eq!(selected(&s), "RDR2.exe", "nor stops the wheel");
+    s.on_wheel(false);
+    assert_eq!(selected(&s), "otros / sin acceso");
     press(&mut s, KeyCode::Home);
     assert_eq!(selected(&s), "RDR2.exe");
 }

@@ -51,14 +51,14 @@ nothing), `c` switches fixed ↔ dynamic colours, `r` re-reads the data now,
 On Sensores, `←` `→` go from the CPU to the GPU when both do not fit, and
 `r` also reads the hardware now.
 
-On Sistema, `←` `→` choose the box that orders the list, `↑` `↓` (and
-`PgUp` `PgDn` `Home` `End`) the app, `Enter` shows its processes or hides
-them, and `/` searches. While the search is being written every key is text,
-digits and `q` too: `Enter` keeps it, `Esc` clears it. `Esc` undoes the
-search, then the open app, then the box, and then goes Home. `x` closes the
-app, after asking ("Closing an app", below). In its dialog `←` `→` or `Tab`
-choose, `Enter` or a click on a button answers, `Esc` or a click out of it is
-a no, and no other key does anything.
+On Sistema, `←` `→` choose the box that orders the list, `↑` `↓` (and `PgUp`
+`PgDn` `Home` `End`) the app; one by one, as with the wheel, the first follows
+the last. `Enter` shows its processes or hides them, and `/` searches. While
+the search is being written every key is text, digits and `q` too: `Enter`
+keeps it, `Esc` clears it. `Esc` undoes the search, then the open app, then the
+box, and then goes Home. `x` closes the app, after asking ("Closing an app",
+below). In its dialog `←` `→` or `Tab` choose, `Enter` or a click on a button
+answers, `Esc` or a click out of it is a no, and no other key does anything.
 
 On Disco, `←` `→` go from one view to the next (folders, kinds, what grew),
 `↑` `↓` (and `PgUp` `PgDn` `Home` `End`) choose a line, and `Enter` goes into

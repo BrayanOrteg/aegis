@@ -474,15 +474,17 @@ fn pictures() {
         save("real-inside", &d, (200, 55));
     }
     save("disk-folders-min", &d, (60, 20));
+    save("disk-folders-92", &d, (92, 26));
     save("disk-folders-full", &d, (200, 55));
     keys(&mut d, &[KeyCode::Enter, KeyCode::Enter]);
     save("disk-inside", &d, (112, 34));
-    keys(&mut d, &[KeyCode::Esc]);
+    keys(&mut d, &[KeyCode::Down, KeyCode::Enter]);
     for (i, t) in [0.0, 0.05, 0.12].into_iter().enumerate() {
         d.animate(t);
-        save(&format!("disk-out-{i}"), &d, (112, 34));
+        save(&format!("disk-in-{i}"), &d, (112, 34));
     }
     d.animate(9.0);
+    save("disk-in-3", &d, (112, 34));
     d.view = View::Kinds;
     save("disk-kinds", &d, (112, 34));
     d.view = View::Growth;
@@ -496,4 +498,47 @@ fn pictures() {
     d.animate(1.3);
     save("disk-scan", &d, (112, 34));
     save("disk-scan-full", &d, (200, 55));
+}
+
+/// `cargo test --release --test disk_screen -- --ignored --nocapture costs`
+#[test]
+#[ignore = "a measure, not a check"]
+fn what_moving_costs() {
+    for (w, h) in [(112, 34), (281, 63)] {
+        let mut d = disk();
+        let run = |what: &str, d: &mut Disk, step: f64| {
+            let theme = Theme::load("/nonexistent/aegis-test/dms-colors.json");
+            let ctx = FrameCtx {
+                theme: &theme,
+                tariff: &Tariff::default(),
+                now: Utc.timestamp_opt(now(), 0).unwrap(),
+                tz: chrono_tz::UTC,
+                price: Price::default(),
+            };
+            let hw = Hardware::default();
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let began = std::time::Instant::now();
+            for i in 0..200 {
+                if what == "map" && i % 8 == 0 {
+                    let k = if i % 16 == 0 {
+                        KeyCode::Enter
+                    } else {
+                        KeyCode::Esc
+                    };
+                    d.on_key(k);
+                }
+                d.animate(f64::from(i) * step);
+                term.draw(|f| d.render(f, f.area(), &ctx, &hw)).unwrap();
+            }
+            println!("{what} {w}x{h}: {:?} a frame", began.elapsed() / 200);
+        };
+        run("map", &mut d, 0.05);
+        d.on_key(KeyCode::Char('s'));
+        d.apply(Report::Walking(Walking {
+            files: 1,
+            bytes: 207 * GIB,
+            used: 400 * GIB,
+        }));
+        run("scan", &mut d, 0.1);
+    }
 }

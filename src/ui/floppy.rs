@@ -13,6 +13,8 @@ use std::f64::consts::TAU;
 pub const MIN: (i32, i32) = (30, 12);
 /// Turns a second.
 const SPEED: f64 = 0.45;
+/// A dot's height over its width.
+const TALL: f64 = 1.1;
 const SECTORS: i32 = 7;
 /// The disk's radii, over its edge's.
 const HUB: f64 = 0.16;
@@ -34,7 +36,7 @@ impl Part {
 
     fn role(self) -> Role {
         match self {
-            Part::Dark => Role::Off,
+            Part::Dark => Role::Border,
             Part::Read => Role::Info,
             Part::Hub => Role::Dim,
             Part::Glint => Role::Fg,
@@ -48,8 +50,9 @@ fn disk(x: f64, y: f64, r: f64, done: f64, turn: f64) -> Option<Part> {
     let d = x.hypot(y) / r;
     let track = 1.0 - done * (1.0 - INNER);
     // the head's arm, from the left edge to its track
-    if y.abs() < 1.1 && x < 0.0 && d >= track - 0.02 && d <= 1.12 {
-        return Some(Part::Head);
+    if x < 0.0 && d >= track - 0.02 && d <= 1.12 && y.abs() < 4.0 {
+        // apart from the tracks: a cell has one colour
+        return (y.abs() < 2.2).then_some(Part::Head);
     }
     if d > 1.0 || d < HUB {
         return None;
@@ -92,7 +95,7 @@ pub fn draw(
     } else {
         SECTORS.min(h - 9).min(4)
     };
-    let dh = if beside { h } else { h - rows - 1 }.min(17);
+    let dh = if beside { h } else { h - rows - 1 }.min(26);
     let dw = (dh * 2).min(w);
     let gap = 4;
     let tracks = if beside { w - dw - gap - 2 } else { w - 4 }.min(40);
@@ -107,11 +110,13 @@ pub fn draw(
 
     let st = |r: Role| Style::default().fg(roles.get(r));
     let (cx, cy) = (f64::from(dw), f64::from(dh * 2));
-    let r = cx.min(cy) / 1.12 - 0.5;
+    let r = (cx / 1.12).min(cy * TALL) - 0.5;
     let turn = (t * SPEED).fract();
     for (i, j) in (0..dh).flat_map(|j| (0..dw).map(move |i| (i, j))) {
         let cell = dots::cell(i, j, &Part::ALL, |px, py| {
+            // a dot is a little taller than wide in the window's font
             let (px, py) = (f64::from(px) + 0.5 - cx, f64::from(py) + 0.5 - cy);
+            let py = py * TALL;
             disk(px, py, r, done, turn)
         });
         if let Some((glyph, part)) = cell {

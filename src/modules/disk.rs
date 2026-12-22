@@ -807,7 +807,7 @@ impl Map<'_> {
             weights.insert(at, rest);
             nodes.insert(at, usize::MAX);
         }
-        let (edge, text) = (self.st(Role::Off), self.st(Role::Dim));
+        let (edge, text) = (self.st(Role::Border), self.st(Role::Dim));
         for t in treemap::tiles(&weights, w, h) {
             self.c.boxed(x + t.x, y + t.y, t.w, t.h, Line::Round, edge);
             let of = &nodes[t.of.clone()];
@@ -1255,9 +1255,13 @@ impl Painter<'_> {
         let h = (room - 3).min(5);
         draw_curve(&mut self.c, self.roles, &curve, (2, bottom), h);
         let y = bottom - h;
-        self.text(2, y, "Libre, últimos 2 días", Role::Dim);
         let text = format!("de {} a {}", size(low as u64), size(high as u64));
-        self.right(2 + w, y, &text, Role::Dim);
+        let x = self.right(2 + w, y, &text, Role::Dim);
+        let titles = ["Libre, últimos 2 días", "Libre, 2 días", "Libre"];
+        let fits = |t: &&str| t.chars().count() as i32 + 3 < x;
+        if let Some(title) = titles.into_iter().find(fits) {
+            self.text(2, y, title, Role::Dim);
+        }
     }
 
     /// Under the list: what the sizes are, against what is really in use, or

@@ -8,7 +8,7 @@
 //! lead from.
 
 use crate::app::{FrameCtx, Now};
-use crate::modules::sensors;
+use crate::modules::{disk, sensors};
 use crate::screen::Tab;
 use crate::theme::{Role, Roles};
 use crate::ui::eye::{self, Gaze, Look};
@@ -73,6 +73,8 @@ pub struct Facts {
     pub cpu: Option<f64>,
     /// The GPU's temperature, in °C.
     pub gpu: Option<f64>,
+    /// How full the disk is, in %.
+    pub disk: Option<f64>,
 }
 
 /// Where the last frame put things, for the mouse and the look.
@@ -288,12 +290,13 @@ fn figures(facts: &Facts) -> [Figure; 4] {
         (text, n.band.role())
     };
     let load = |l: f64| (format!("{l:.0} %"), Role::Ok);
+    let used = |p: f64| (format!("{p:.0} %"), disk::full(p));
     let temp = |t: f64| (format!("{t:.0} °C"), sensors::heat(t, false));
     [
         figure(Tab::Energy, "ahora", facts.now.map(watts)),
         figure(Tab::System, "CPU", facts.cpu.map(load)),
         figure(Tab::Sensors, "temp. GPU", facts.gpu.map(temp)),
-        figure(Tab::Disk, "usado", None),
+        figure(Tab::Disk, "usado", facts.disk.map(used)),
     ]
 }
 

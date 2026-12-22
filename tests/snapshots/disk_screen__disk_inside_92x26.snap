@@ -1,0 +1,30 @@
+---
+source: tests/disk_screen.rs
+expression: "shot(&d, 92, 26)"
+---
+╭─ aegis ───────────────────────────────────────────────────────────── dom 13 dic · 20:36 ─╮
+│ 95 % usado · 429.0 de 454.0 GiB · +14.0 GiB desde ayer                   24.0 GiB libres │
+│ ●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●····· │
+│ escaneo: hoy 19:36 · 1 863 287 archivos · 3 carpetas sin acceso                          │
+│                                                                                          │
+│  Carpetas   Tipos   Qué creció                                            / › home › ana │
+│  Nombre                                  Tamaño                           %    Archivos  │
+│ ›Steam/                               326.2 GiB  ●●●●●●●●●●●●●●●●···   84.8     260 000  │
+│  vm/                                   37.1 GiB  ●●·················    9.6           2  │
+│  .cache/                               12.1 GiB  ●··················    3.1      81 000  │
+│  lo demás                               9.3 GiB  ●··················    2.4              │
+│                                                                                          │
+│                                                                                          │
+│                                                                                          │
+│                                                                                          │
+│                                                                                          │
+│                                                                                          │
+│                                                                                          │
+│                                                                                          │
+│                                                                                          │
+│                                                                                          │
+│                                                                                          │
+│                                                                                          │
+│ sin comprimir 414.2 GiB · en uso 400.0 GiB · diferencia 14.2 GiB                         │
+│ 5 escaneos guardados · 2.2 MiB                                                           │
+╰─ ←→ vista · ↑↓ elegir · ⏎ entrar · s escanear · r leer · esc subir · q salir ────────────╯

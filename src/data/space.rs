@@ -5,6 +5,7 @@
 //! are only appended, so after a clock correction they may be out of order,
 //! and a power cut can leave a short one.
 
+use crate::hw::Space;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -30,6 +31,70 @@ pub fn record(dir: &Path, now: i64) -> io::Result<()> {
         s.total, s.free, s.available
     );
     f.write_all(row.as_bytes())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Row {
+    pub t: i64,
+    pub space: Space,
+}
+
+/// The rows of `dir/space.tsv`, oldest first. No file: no rows.
+pub fn load(dir: &Path, now: i64) -> Vec<Row> {
+    let Ok(data) = fs::read(dir.join("space.tsv")) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&data);
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 5 {
+            continue;
+        }
+        let (Ok(t), Ok(total), Ok(free), Ok(available)) = (
+            f[0].parse::<i64>(),
+            f[2].parse::<u64>(),
+            f[3].parse::<u64>(),
+            f[4].parse::<u64>(),
+        ) else {
+            continue;
+        };
+        if t <= 0 || t > now || total == 0 || free > total {
+            continue;
+        }
+        rows.push((
+            f[1],
+            Row {
+                t,
+                space: Space {
+                    total,
+                    free,
+                    available,
+                },
+            },
+        ));
+    }
+    let Some(&(volume, _)) = rows.last() else {
+        return Vec::new();
+    };
+    let mut out: Vec<Row> = rows
+        .into_iter()
+        .filter(|(v, _)| *v == volume)
+        .map(|(_, r)| r)
+        .collect();
+    out.sort_by_key(|r| r.t);
+    out
+}
+
+/// How much more (or less, negative) is used at `now`, given as `used` bytes,
+/// than a day before: `None` without a row between 20 and 48 hours old.
+pub fn since_yesterday(rows: &[Row], used: u64, now: i64) -> Option<i64> {
+    const HOUR: i64 = 3600;
+    let day = rows
+        .iter()
+        .filter(|r| (20 * HOUR..=48 * HOUR).contains(&(now - r.t)))
+        .min_by_key(|r| (now - r.t - 24 * HOUR).abs())?;
+    Some(used as i64 - (day.space.total - day.space.free) as i64)
 }
 
 #[cfg(not(windows))]
@@ -68,5 +133,134 @@ mod os {
             available,
         };
         Ok((drive, space))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    const H: i64 = 3600;
+
+    fn write(dir: &Path, bytes: impl AsRef<[u8]>) {
+        fs::write(dir.join("space.tsv"), bytes).unwrap();
+    }
+
+    fn row(t: i64, total: u64, free: u64) -> Row {
+        Row {
+            t,
+            space: Space {
+                total,
+                free,
+                available: free,
+            },
+        }
+    }
+
+    #[test]
+    fn missing_file_has_no_rows() {
+        let dir = tempdir().unwrap();
+        assert!(load(dir.path(), 1000).is_empty());
+    }
+
+    #[test]
+    fn short_and_long_lines_are_skipped() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "100\t/\t1000\t400\n100\t/\t1000\t400\t400\textra\n200\t/\t1000\t400\t400\n",
+        );
+        assert_eq!(load(dir.path(), 1000), vec![row(200, 1000, 400)]);
+    }
+
+    #[test]
+    fn garbage_bytes_are_skipped() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            b"\xff\xfe broken\n200\t/\t1000\t400\t400\n\x80\x81\n",
+        );
+        assert_eq!(load(dir.path(), 1000), vec![row(200, 1000, 400)]);
+    }
+
+    #[test]
+    fn future_rows_are_skipped() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "1000\t/\t1000\t400\t400\n2000\t/\t1000\t400\t400\n",
+        );
+        assert_eq!(load(dir.path(), 1500), vec![row(1000, 1000, 400)]);
+    }
+
+    #[test]
+    fn out_of_order_rows_are_sorted_stably() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "300\t/\t1000\t300\t300\n100\t/\t1000\t500\t500\n200\t/\t1000\t400\t400\n200\t/\t1000\t450\t450\n",
+        );
+        assert_eq!(
+            load(dir.path(), 1000),
+            vec![
+                row(100, 1000, 500),
+                row(200, 1000, 400),
+                row(200, 1000, 450),
+                row(300, 1000, 300),
+            ]
+        );
+    }
+
+    #[test]
+    fn other_volume_is_dropped() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "100\t/a\t1000\t400\t400\n200\t/b\t1000\t400\t400\n300\t/a\t1000\t300\t300\n",
+        );
+        assert_eq!(
+            load(dir.path(), 1000),
+            vec![row(100, 1000, 400), row(300, 1000, 300)]
+        );
+    }
+
+    #[test]
+    fn since_yesterday_picks_closest_to_24h() {
+        let now = 100 * H;
+        let rows = vec![row(now - 23 * H, 1000, 600), row(now - 30 * H, 1000, 400)];
+        assert_eq!(since_yesterday(&rows, 900, now), Some(500));
+    }
+
+    #[test]
+    fn since_yesterday_none_without_a_rows_between_20_and_48h() {
+        let now = 100 * H;
+        assert_eq!(
+            since_yesterday(&[row(now - 19 * H, 1000, 600)], 900, now),
+            None
+        );
+        assert_eq!(
+            since_yesterday(&[row(now - 49 * H, 1000, 600)], 900, now),
+            None
+        );
+    }
+
+    #[test]
+    fn since_yesterday_negative_when_space_was_freed() {
+        let now = 100 * H;
+        let rows = vec![row(now - 24 * H, 1000, 200)];
+        assert_eq!(since_yesterday(&rows, 100, now), Some(-700));
+    }
+
+    #[test]
+    fn record_is_read_back_by_load() {
+        let dir = tempdir().unwrap();
+        let now = 1_700_000_000;
+        record(dir.path(), now).unwrap();
+        let rows = load(dir.path(), now);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].t, now);
+        assert!(rows[0].space.total > 0);
+        assert!(rows[0].space.free <= rows[0].space.total);
     }
 }

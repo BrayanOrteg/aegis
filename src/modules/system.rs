@@ -946,7 +946,7 @@ fn bytes(b: Option<u64>) -> String {
 }
 
 /// `3.5 GiB`, `141 MiB`.
-fn size(b: u64) -> String {
+pub(super) fn size(b: u64) -> String {
     const MIB: f64 = (1 << 20) as f64;
     let mib = b as f64 / MIB;
     if mib < 1000.0 {

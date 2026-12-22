@@ -14,7 +14,7 @@ the keys `0` to `4`, move between them:
 | `1` | Energía | what the PC draws, and what it has used |
 | `2` | Sistema | who uses the CPU, the GPU, the memory and the disk (Linux; dimmed on Windows) |
 | `3` | Sensores | the CPU and the GPU, with their last ten minutes |
-| `4` | Disco | not yet: dimmed |
+| `4` | Disco | what fills the disk, and what grew (Linux; dimmed on Windows) |
 
 Energy has three levels, each one deeper than the last:
 
@@ -60,6 +60,13 @@ app, after asking ("Closing an app", below). In its dialog `←` `→` or `Tab`
 choose, `Enter` or a click on a button answers, `Esc` or a click out of it is
 a no, and no other key does anything.
 
+On Disco, `←` `→` go from one view to the next (folders, kinds, what grew),
+`↑` `↓` (and `PgUp` `PgDn` `Home` `End`) choose a line, and `Enter` goes into
+the folder; on what grew, to where it is. `Esc` leaves the folder, and from
+`/` goes Home. `s` starts a scan, or cancels the one that is running. On what
+grew, `t` `w` `m` compare with a day, a week or a month ago. `r` also reads
+the saved scans again.
+
 `l` and `p` belong to Energy and mean nothing elsewhere.
 
 The mouse clicks: the tabs, a destination on Home, Hoy / Semana / Mes on
@@ -70,8 +77,10 @@ Sistema, a click on a box orders by it (again, stops), on an app selects it,
 twice opens it, and on `/ buscar` starts a search. A right click on an app
 opens its menu there, with what can be done with it: today one item, close,
 or force when it did not answer (an item that cannot be done says why). A
-click on `x cerrar` in the bottom line is `x`. The wheel moves the
-selection on Home and on Sistema. No hover: the only motion followed is the
+click on `x cerrar` in the bottom line is `x`. On Disco, a click on a view, a
+period or a line chooses it, twice on a line is `Enter`, on a name of the
+path goes back to that folder, and on `s escanear` is `s`. The wheel moves the
+selection on Home, on Sistema and on Disco. No hover: the only motion followed is the
 pointer's, by Home's eye, in the window, from one cell to another, while
 Home is up. Elsewhere, and in a terminal, motion would turn every pointer
 move into a redraw, and the eye follows the selection.
@@ -88,8 +97,8 @@ The eye is Lelouch's: a heavy lid with its lashes, the fold over it in
 shadow, and a wide iris the lid cuts, dark so that the sigil is what shines.
 It is a pure drawing (`src/ui/eye.rs`), and all its colors are its own, like
 the cat's orange: `c` does not change them. The figures are the watts,
-the GPU's temperature and the CPU's load; Disk's stays dimmed until its
-screen exists, and System's on Windows.
+the CPU's load, the GPU's temperature and how full the disk is; System's and
+Disk's are dimmed on Windows, which does not have those screens yet.
 
 ## Energy totals and money (COP)
 
@@ -257,6 +266,55 @@ the GPU is found by looking at every open file, every 10 s; a new process is
 looked at as it appears. The disk is asked of each process only with its box
 chosen.
 
+## Disco
+
+The free space on top, with what changed since yesterday (from `space.tsv`, no
+scan needed), and under it the last scan in three views. From 60×21 (with the
+tab bar); from 92 columns with a bar for each line's share.
+
+- **Carpetas**: the folders, the largest first. "lo demás" is what has no line
+  of its own: files under 100 MB and folders under 1 MB.
+- **Tipos**: each file in one of ten kinds, by the folder it is in and only
+  then by its extension (`src/disk/kinds.rs`): a video in `~/.cache` is cache,
+  and everything in a game's folder is the game.
+- **Qué creció**: against the scan closest to a day, a week or a month ago,
+  with its real date. It names the ten folders (or big files) that explain the
+  growth, not every one on the way: a folder gives its place to what is in it
+  while one to three of them make 80 % of what it grew. A folder that was not
+  there before is named itself.
+
+### The scan
+
+`s` runs `aegis --scan` (or `aegis-app --scan`), a process of its own with the
+lowest priority, that tells how far it is every 250 ms. The percentage is
+approximate: it compares what it has counted with the space in use, corrected
+by how the two compared in the last scan. Hiding the window does not cancel
+it. Quitting aegis does, and nothing is saved. Two cannot run at once.
+
+It walks the filesystems of `/` and of the home, each btrfs subvolume once,
+with four threads. It does not go into other partitions, the network, virtual
+filesystems, subvolumes that are not mounted, or snapshots. A folder it may
+not open is "sin acceso": without root, those of other users.
+
+A file's size is the blocks it uses, and one with several names (hard links)
+counts once, in the first of its folders. btrfs tells the size before
+compression, so the total may be more than what is in use; the line under the
+list has both and the difference. Snapshots and what could not be read push
+the other way.
+
+Measured on 2026-12-20, 1.86 million files and 481 GiB on an NVMe: 5.8 s the
+first time and 1.5 s again, 64 MB of memory while it runs. The total was the
+same, to the byte, as `du -x` of each subvolume.
+
+### What is kept
+
+Each scan is a file in `scans/`, next to the history, with mode 0600: it has
+the names of your folders, and it never leaves the PC. The last one of each
+day is kept for a week and the last one of each week for five, some 12 files
+of about 0.5 MB. If they pass 50 MB the oldest go, never the last one. A
+damaged one is ignored. If the disk is too full to write it, the scan is
+shown anyway and the screen says it was not saved.
+
 ## Colours
 
 The UI names roles (`src/theme`), never colours; `tests/no_color_literals.rs`
@@ -285,7 +343,8 @@ seen again. Where aegis cannot know (`Seen::Unknown`), it draws new data.
 - The first of the title bar's buttons is the mini mode: a small window,
   always on top. With the pointer on it, the wheel goes from one view to the
   next: Energy (the watts and the wave), System (who uses the most CPU, GPU,
-  RAM and VRAM; Linux) and Sensors (load, clock, temperature and memory).
+  RAM and VRAM; Linux), Sensors (load, clock, temperature and memory) and Disk
+  (how full it is, and since yesterday; Linux).
   It opens on the screen you were on, or on Energy from Home.
   Drag it anywhere; double-click to go back.
 - Drag the title bar to move it, any side or corner to resize it. It remembers
@@ -436,21 +495,23 @@ reading?". RAPL already includes aegis's own draw; the only question is how
 much it adds, and comparing CSV watts with aegis open vs closed cannot see it
 under this desktop's background drift. So it measures the cause: aegis's own
 CPU time in each view, drawing into a pty, 30 s per view, as % of one core.
-Each screen is reached with its key first. Measured 2026-12-20:
+Each screen is reached with its key first. Measured 2026-12-21:
 
 | view | 100×30 | 281×64 | limit |
 |---|---|---|---|
-| Home, eye still | 0.06 | 0.07 | 1 |
+| Home, eye still | 0.07 | 0.08 | 1 |
 | panel | 0.39 | 0.85 | 1 |
-| panel, out of sight | 0.05 | 0.07 | 0.1 |
-| calendar, day | 0.25 | 0.68 | 1 |
-| calendar, month | 0.05 | 0.70 | 1 |
-| chart | 0.07 | 0.16 | 1 |
-| Sensors | 0.09 | 0.11 | 1 |
-| System | 0.52 | 0.56 | 2 |
-| System, the disk's box | 0.48 | 0.51 | 2 |
+| panel, out of sight | 0.06 | 0.08 | 0.1 |
+| calendar, day | 0.22 | 0.60 | 1 |
+| calendar, month | 0.06 | 0.62 | 1 |
+| chart | 0.09 | 0.16 | 1 |
+| Sensors | 0.10 | 0.11 | 1 |
+| System | 0.56 | 0.58 | 2 |
+| System, the disk's box | 0.51 | 0.53 | 2 |
+| Disk | 0.04 | 0.09 | 1 |
 
-PASS (RSS 7–9 MB). The time is the process's CPU clock, to the nanosecond:
+PASS (RSS 7–10 MB, 13 on Disk). A scan has no limit: it runs apart, with the
+lowest priority. The time is the process's CPU clock, to the nanosecond:
 `/proc`'s count is in 10 ms ticks, and one tick in 30 s is a third of the
 out of sight limit. System was also measured with 16 compilers running at
 once, which start and end all the time: 0.75–0.85 %.
@@ -482,9 +543,10 @@ is 0.7–1.7 ms there, hence its 4 s out of sight.
 
 - Canonical rules R1–R7 live in the design doc; this README never restates
   them, only points to them.
-- Module data loading is always off-thread. Disk scans are scoped to
-  configured roots and cached — never triggered synchronously by a keypress.
-- Only `--ingest` writes derived files. The TUI reads.
+- Module data loading is always off-thread. A disk scan runs in its own
+  process, only when asked for, and its results are kept in `scans/`.
+- Only `--ingest` writes the histories and only `--scan` writes `scans/`. The
+  TUI reads.
 - `live values are the last 5 s sample, not instantaneous`.
 - Measured: CPU (RAPL) + GPU (amdgpu hwmon). Board/RAM/SSD/PSU losses
   (~15–40 W) are not software-measurable.
@@ -492,8 +554,9 @@ is 0.7–1.7 ms there, hence its 4 s out of sight.
   in `$XDG_DATA_HOME/aegis/`.
 - The fold writes three histories: `hourly.tsv` (energy), `profiles.tsv` (the
   same hours split by power profile) and `space.tsv` (free space of the system
-  volume, a row every 10 min, ~2.5 MB a year). No screen reads the last two
-  yet; they are recorded now because they cannot be rebuilt later.
+  volume, a row every 10 min, ~2.5 MB a year). The Disk screen reads
+  `space.tsv`; no screen reads `profiles.tsv` yet: it is recorded now because
+  it cannot be rebuilt later.
 - `hourly.tsv` keeps its six columns: an older aegis would take any other
   number for a corrupt history.
 - v1 prunes nothing from derived data. Raw is pruned by `power-meter` per R4.

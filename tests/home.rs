@@ -264,7 +264,7 @@ fn the_eye_wakes_once_and_looks_at_each_destination() {
         assert!(h.asleep());
         let shut = draw(&h, w, height);
         let (took, looks) = wake(&mut h, w, height);
-        assert!(took < 2.5, "{took}");
+        assert!(took < 3.0, "{took}");
         assert_ne!(draw(&h, w, height), shut);
         assert_eq!(draw(&h, w, height), draw(&Home::default(), w, height));
         assert_eq!(looks.first(), Some(&(0.0, 0.0)));
@@ -280,13 +280,13 @@ fn a_waking_eye_is_roused_but_not_by_the_pointer() {
     h.sleep();
     draw(&h, 112, 35);
     h.animate(0.0);
-    h.animate(1.3);
+    h.animate(2.0);
     let looking = h.gaze.target;
-    h.on_motion(0, 34, 1.3);
+    h.on_motion(0, 34, 2.0);
     assert_eq!(h.gaze.target, looking);
     assert!(h.rouse());
     assert!(!h.rouse(), "it was awake");
-    let (_, frames) = settle(&mut h, 1.3);
+    let (_, frames) = settle(&mut h, 2.0);
     assert!(frames > 0, "it goes to rest");
     assert_eq!(draw(&h, 112, 35), draw(&Home::default(), 112, 35));
 }
@@ -319,14 +319,14 @@ fn the_destinations_obey_the_geass() {
         assert!(!named(&h), "the eye is alone");
         h.animate(10.0);
         let mut most = 0;
-        for i in 1..=33 {
+        for i in 1..=51 {
             h.animate(10.0 + f64::from(i) / 30.0);
             assert!(!named(&h), "frame {i}");
             most = most.max(ink(&h));
         }
         let all = usize::from(w) * usize::from(height);
         assert!(most > all / 2, "it fills the screen: {most} of {all}");
-        for i in 34..=75 {
+        for i in 52..=95 {
             h.animate(10.0 + f64::from(i) / 30.0);
         }
         assert!(named(&h) && !h.waking_up());
@@ -354,7 +354,7 @@ fn pictures() {
             });
         };
         save(&h, &format!("{name}-00"));
-        for i in 0..=72 {
+        for i in 0..=90 {
             h.animate(10.0 + f64::from(i) / 30.0);
             if i % 3 == 0 {
                 save(&h, &format!("{name}-{i:02}"));

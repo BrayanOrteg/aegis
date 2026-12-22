@@ -46,6 +46,8 @@ pub const CAT_COAT: Color = rgb(0xff, 0x6a, 0x00);
 pub const GEASS: Color = rgb(0xff, 0x14, 0x3c);
 pub const GEASS_GLOW: Color = rgb(0xa8, 0x10, 0x30);
 pub const GEASS_DEEP: Color = rgb(0x6a, 0x0c, 0x34);
+/// The light that runs through the iris when the Geass wakes, and its sparks.
+pub const GEASS_LIGHT: Color = rgb(0xff, 0xd6, 0xe0);
 /// The rest of the eye: the fixed palette's accent and dim, kept when the
 /// desktop's colours are on.
 pub const EYE_LID: Color = rgb(0xc0, 0x30, 0xff);

@@ -8,8 +8,9 @@
 //! lead from.
 //!
 //! The first time a window shows it, the eye wakes, alone on the screen: it
-//! opens, and its Geass flies at whoever looks until they pass through its
-//! pupil. The destinations obey: each opens as a lid does, red as the eyes of
+//! opens, light closes on its pupil and the Geass unfolds from a slit in it.
+//! With a beat of its wings it flies at whoever looks, until they pass through
+//! its pupil. The destinations obey: each opens as a lid does, red as the eyes of
 //! those under it, while the eye looks at it. `WAKING` seconds in all; any
 //! key, click or turn of the wheel ends that and does what it always does.
 
@@ -18,7 +19,7 @@ use crate::modules::{disk, sensors};
 use crate::screen::Tab;
 use crate::theme::color::mix;
 use crate::theme::{Role, Roles, palette};
-use crate::ui::eye::{self, Gaze, Look};
+use crate::ui::eye::{self, Cast, Gaze, Look};
 use crate::ui::kit::{Canvas, Line};
 use crate::ui::panel;
 use ratatui::Frame;
@@ -38,16 +39,17 @@ pub const EYE_MAX: (i32, i32) = (60, 16);
 pub const REST: f64 = 3.0;
 
 /// Seconds the eye takes to wake, looks included.
-pub const WAKING: f64 = 2.3;
+pub const WAKING: f64 = 2.9;
 const WAKING_FPS: f64 = 30.0;
 /// When its lids start to part and when they are open: the window needs a
 /// moment to appear.
 const LIDS: (f64, f64) = (0.15, 0.45);
-/// When the Geass leaves the eye, and when it has passed.
-const GEASS: (f64, f64) = (0.60, 1.30);
+/// When the Geass lights in the eye, when it leaves it, when it has passed.
+const LIGHTS: f64 = 0.42;
+const GEASS: (f64, f64) = (1.20, 1.90);
 /// When the first destination opens, as the pupil goes by, and the time from
 /// each to the next.
-const FIRST: f64 = 1.18;
+const FIRST: f64 = 1.78;
 const NEXT: f64 = 0.13;
 /// What one takes to open, and then to lose the red.
 const OPENING: f64 = 0.28;
@@ -395,6 +397,11 @@ impl Home {
                 Wake::Awake => 1.0,
                 _ => self.open,
             },
+            cast: match self.wake {
+                Wake::Awake => Cast::default(),
+                Wake::Asleep => cast(0.0),
+                Wake::Since(from) => cast(self.last_step - from),
+            },
         };
         let s = match self.wake {
             Wake::Asleep => Some(0.0),
@@ -416,6 +423,57 @@ impl Home {
         }
         layout.figures = figures.into();
         *self.layout.borrow_mut() = layout;
+    }
+}
+
+/// How far `s` is from `from` to `to`, 0–1.
+fn part(s: f64, (from, to): (f64, f64)) -> f64 {
+    ((s - from) / (to - from)).clamp(0.0, 1.0)
+}
+
+fn smooth(k: f64) -> f64 {
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// What is in the iris at `s` seconds of the waking.
+fn cast(s: f64) -> Cast {
+    let none = Cast {
+        lit: false,
+        ..Cast::default()
+    };
+    if s >= GEASS.0 {
+        // empty while it flies; then it lights again, with a ring that opens
+        let k = part(s, (GEASS.1 - 0.12, GEASS.1 + 0.14));
+        return Cast {
+            lit: k > 0.0,
+            ring: (k > 0.0 && k < 1.0).then_some(k),
+            ..none
+        };
+    }
+    let u = part(s, (LIGHTS, GEASS.0));
+    let within = |span: (f64, f64)| (u > span.0 && u < span.1).then(|| part(u, span));
+    // two rings close on the pupil, and one opens when it is done
+    let closing = within((0.0, 0.22)).or(within((0.26, 0.46)));
+    let opening = within((0.78, 1.0));
+    // a slit grows, then swells, and is the wings
+    let tall = 0.92 * smooth(part(u, (0.18, 0.40)));
+    let slit = if u < 0.54 {
+        (tall, 0.05 + 0.10 * part(u, (0.42, 0.54)))
+    } else {
+        (0.0, 0.0)
+    };
+    // out and down, up over the pupil, and to their place
+    let wings = (u >= 0.54).then(|| {
+        let up = 2.0 * smooth(part(u, (0.56, 0.78))) - 1.0;
+        up - smooth(part(u, (0.80, 0.98)))
+    });
+    let flash = within((0.70, 0.86)).map_or(0.0, |k| 0.30 * (1.0 - (2.0 * k - 1.0).abs()));
+    Cast {
+        ring: closing.map(|k| 1.0 - k).or(opening),
+        slit,
+        wings,
+        flash,
+        ..none
     }
 }
 
@@ -627,7 +685,12 @@ impl Painter<'_> {
         let at = (from.0 + (x - from.0) * near, from.1 + (y - from.1) * near);
         // darker the more it covers: it must not dazzle
         let color = mix(palette::GEASS, palette::GEASS_DEEP, 0.75 * near * near);
-        eye::geass(&mut self.c, at, size, color);
+        // they fold, beat down as it comes, and open as it passes
+        let fold = smooth(part(k, (0.0, 0.22)));
+        let beat = 2.0 * smooth(part(k, (0.22, 0.60)));
+        let wings = fold - beat + smooth(part(k, (0.60, 0.95)));
+        let sparks = (k * 12.0) as u32;
+        eye::geass(&mut self.c, at, size, wings, color, sparks);
     }
 
     /// The destinations one per row, under a small eye if it fits.

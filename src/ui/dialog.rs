@@ -1,8 +1,10 @@
 //! A small yes/no box: a title, some lines and two buttons. Keys and clicks
 //! return an [`Answer`]; drawing records where the buttons landed.
 
+use crate::theme::color::mix;
 use crate::theme::{Role, Roles};
-use crate::ui::kit::{Canvas, Line, fit};
+use crate::ui::kit::{Canvas, fit};
+use crate::ui::panel;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Position, Rect};
@@ -78,8 +80,8 @@ impl Dialog {
         let buttons = no_w + 2 + yes_w;
         let w = longest.max(len(&title)).max(buttons).max(30) + 6;
         let w = w.min(area.width.saturating_sub(4));
-        let n = (self.lines.len() as u16).min(area.height.saturating_sub(5));
-        let h = n + 5;
+        let n = (self.lines.len() as u16).min(area.height.saturating_sub(6));
+        let h = n + 6;
         if w < buttons + 6 || h > area.height {
             return;
         }
@@ -89,30 +91,26 @@ impl Dialog {
             width: w,
             height: h,
         };
-        // A style adds to what a cell had: nothing under the box may stay.
-        for at in rect.intersection(buf.area).positions() {
-            buf[at].reset();
-        }
+        let inner = roles.layer(2);
+        let rim = mix(inner, roles.get(Role::Warn), 0.6);
+        panel::over(buf, rect, (rim, inner));
 
-        let st = |r: Role| Style::default().fg(roles.get(r)).bg(roles.get(Role::Bg));
+        let st = |r: Role| Style::default().fg(roles.get(r));
         let bold = |r: Role| st(r).add_modifier(Modifier::BOLD);
         let mut c = Canvas::new(buf, rect);
-        let (iw, ih) = (i32::from(w), i32::from(h));
-        c.fill(0, 0, iw, ih, ' ', st(Role::Fg));
-        c.boxed(0, 0, iw, ih, Line::Round, st(Role::Warn));
-        c.text(2, 0, &fit(&title, usize::from(w) - 4), bold(Role::Warn));
-        for (y, (text, role)) in (2..).zip(self.lines.iter().take(usize::from(n))) {
+        c.text(2, 1, &fit(&title, usize::from(w) - 4), bold(Role::Warn));
+        for (y, (text, role)) in (3..).zip(self.lines.iter().take(usize::from(n))) {
             c.text(3, y, &fit(text, usize::from(w) - 6), st(*role));
         }
         let yes_x = w - 3 - yes_w;
         let no_x = yes_x - 2 - no_w;
         for (x, label, on) in [(no_x, "No", !self.on_yes), (yes_x, &self.yes, self.on_yes)] {
             let style = if on {
-                bold(Role::Accent)
+                bold(Role::Accent).bg(roles.chosen())
             } else {
                 st(Role::Dim)
             };
-            c.text(i32::from(x), ih - 2, &button(label, on), style);
+            c.text(i32::from(x), i32::from(h) - 2, &button(label, on), style);
         }
         let hit = |x: u16, w: u16| Rect::new(rect.x + x, rect.y + h - 2, w, 1);
         self.hits
@@ -184,11 +182,11 @@ mod tests {
         let mut bottom = 0;
         for y in 0..buf.area.height {
             for x in 0..buf.area.width {
-                if buf[(x, y)].symbol() == "╭" {
+                if buf[(x, y)].symbol() == "▗" {
                     left = left.min(x);
                     top = top.min(y);
                 }
-                if buf[(x, y)].symbol() == "╯" {
+                if buf[(x, y)].symbol() == "▘" {
                     right = right.max(x);
                     bottom = bottom.max(y);
                 }
@@ -306,11 +304,10 @@ mod tests {
                 assert_ne!(buf[(x, y)].symbol(), "X");
             }
         }
-        // A blank cell inside has the fill colors and no modifiers.
+        // A blank cell inside has the box's ground and no modifiers.
         let blank = &buf[(b.x + 1, b.y + 1)];
         assert_eq!(blank.symbol(), " ");
-        assert_eq!(blank.fg, roles.get(Role::Fg));
-        assert_eq!(blank.bg, roles.get(Role::Bg));
+        assert_eq!(blank.bg, roles.layer(2));
         assert!(blank.modifier.is_empty());
     }
 }

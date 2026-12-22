@@ -8,6 +8,8 @@
 //! does not show on a block.
 
 use super::kit::Canvas;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
 pub const EDGE: Modifier = Modifier::ITALIC;
@@ -34,6 +36,27 @@ pub fn rimmed(
 ) {
     let edge = Style::default().fg(rim).bg(outer).add_modifier(EDGE | RIM);
     outline(c, at, edge, inner);
+}
+
+/// A rimmed panel over whatever is in `rect`, for what opens on top of a
+/// screen: nothing of it stays inside, and its ground stays outside.
+pub fn over(buf: &mut Buffer, rect: Rect, tones: (Color, Color)) {
+    let rect = rect.intersection(buf.area);
+    let ground: Vec<Color> = rect.positions().map(|at| buf[at].bg).collect();
+    // a style adds to what a cell had
+    rect.positions().for_each(|at| buf[at].reset());
+    let (w, h) = (i32::from(rect.width), i32::from(rect.height));
+    rimmed(
+        &mut Canvas::new(buf, rect),
+        (0, 0, w, h),
+        tones,
+        Color::Reset,
+    );
+    for (at, bg) in rect.positions().zip(ground) {
+        if buf[at].modifier.contains(EDGE) {
+            buf[at].bg = bg;
+        }
+    }
 }
 
 fn outline(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), edge: Style, inner: Color) {
@@ -63,8 +86,6 @@ mod tests {
     use super::*;
     use crate::theme::Role;
     use crate::theme::palette::{FIXED, channels};
-    use ratatui::buffer::Buffer;
-    use ratatui::layout::Rect;
 
     #[test]
     fn text_over_a_panel_keeps_its_ground() {

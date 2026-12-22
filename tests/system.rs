@@ -1,6 +1,8 @@
 //! The System screen: one list per box, its sizes, the open app, the search
 //! and the selection. Drawn from made-up apps and a fixed clock.
 
+mod pixels;
+
 use aegis::app::{Action, FrameCtx};
 use aegis::hw::apps::{App, Key, Totals, group};
 use aegis::hw::close::{Id, Outcome};
@@ -163,7 +165,7 @@ fn shot(s: &System, w: u16, h: u16) -> String {
 fn selected(s: &System) -> String {
     let buf = draw_at(s, now(), 92, 26);
     let y = (0..26)
-        .find(|&y| buf[(2, y)].symbol() == "›")
+        .find(|&y| buf[(2, y)].symbol() == "►")
         .expect("no selection");
     (3..90)
         .map(|x| buf[(x, y)].symbol())
@@ -425,7 +427,7 @@ fn one_that_does_not_answer_can_be_forced() {
     };
     let order = yes(&mut s).expect("confirmed");
     assert_eq!((order.force, order.all.len()), (false, 3));
-    assert!(shot(&s, 92, 26).contains("firefox · cerrando…"));
+    assert!(shot(&s, 92, 26).contains("○ cerrando…"));
     press(&mut s, KeyCode::Char('x'));
     assert!(!s.asking(), "once is enough");
     assert!(shot(&s, 92, 26).contains("ya se le pidió a firefox que cierre"));
@@ -479,7 +481,7 @@ fn one_that_ends_late_is_forgotten() {
     let without: Vec<Proc> = procs().into_iter().skip(3).collect();
     s.apply(apps(&without));
     s.apply(apps(&procs()));
-    assert!(!shot(&s, 92, 26).contains("firefox · no responde"));
+    assert!(!shot(&s, 92, 26).contains("● no responde"));
 }
 
 #[test]
@@ -528,7 +530,7 @@ fn the_mouse_closes_too() {
     let order = s.order().expect("its button");
     assert_eq!(order.key, Key::Unit("niri".into()));
 
-    let (x, y) = place(&s, "niri · cerrando…");
+    let (x, y) = place(&s, "○ cerrando…");
     s.on_right_click(x, y);
     assert!(shot(&s, 92, 26).contains("ya se le pidió que cierre"));
     press(&mut s, KeyCode::Enter);
@@ -537,7 +539,7 @@ fn the_mouse_closes_too() {
     assert!(!s.asking());
 
     s.closed(&order.key, Outcome::Alive);
-    let (x, y) = place(&s, "niri · no responde");
+    let (x, y) = place(&s, "● no responde");
     s.on_right_click(x, y);
     assert!(shot(&s, 92, 26).contains("Forzar cierre"));
     press(&mut s, KeyCode::Enter);
@@ -590,4 +592,83 @@ fn an_item_that_cannot_be_done_says_why() {
     assert!(shown.contains("es de otro usuario"), "{shown}");
     press(&mut s, KeyCode::Enter);
     assert_eq!(s.order(), None);
+}
+
+/// The board turns the letters of a state that changed, and says where a
+/// closing is; nothing else moves.
+#[test]
+fn a_closing_can_be_followed() {
+    let mut s = system();
+    assert!(s.frames().is_some(), "the meters rise");
+    s.animate(1.0);
+    let low = shot(&s, 92, 26);
+    s.animate(9.0);
+    assert!(s.frames().is_none(), "and that is all");
+    assert_ne!(low, shot(&s, 92, 26));
+
+    choose(&mut s, "firefox");
+    for key in [KeyCode::Char('x'), KeyCode::Right, KeyCode::Enter] {
+        press(&mut s, key);
+    }
+    let order = s.order().unwrap();
+    s.animate(20.0);
+    let first = shot(&s, 92, 26);
+    assert!(first.contains("firefox ✓ pedir ── ▶ esperar ── · cerrada"));
+    s.animate(20.1);
+    let half = shot(&s, 92, 26);
+    s.animate(29.0);
+    assert!(s.frames().is_none());
+    let end = shot(&s, 92, 26);
+    assert!(end.contains("○ cerrando…") && !half.contains("○ cerrando…"));
+    assert!(shot(&s, 60, 20).contains("firefox · cerrando…"));
+    assert!(shot(&s, 60, 20).contains("✓ pedir ── ▶ esperar"));
+    s.closed(&order.key, Outcome::Alive);
+    assert!(s.frames().is_some());
+}
+
+#[test]
+#[ignore = "pictures to look at: AEGIS_SHOTS=folder"]
+fn pictures() {
+    let save = |name: &str, s: &System, size: (u16, u16)| {
+        pixels::save(name, size, |theme, f| {
+            let ctx = FrameCtx {
+                theme,
+                tariff: &Tariff::default(),
+                now: Utc.timestamp_opt(now(), 0).unwrap(),
+                tz: chrono_tz::UTC,
+                price: Price::default(),
+            };
+            // busier some minutes ago
+            let mut hw = Hardware::default();
+            (0..KEPT).for_each(|i| {
+                let k = if i < 180 { KEPT - 1 } else { 60 + i / 5 };
+                hw.apply(Sample {
+                    t: reading(i).t,
+                    ..reading(k * (i % 180 + 40) / 220)
+                });
+            });
+            s.render(f, f.area(), &ctx, &hw);
+        });
+    };
+    let mut s = system();
+    s.on_right_click(5, 14);
+    save("system-menu", &s, (112, 34));
+    press(&mut s, KeyCode::Esc);
+    press(&mut s, KeyCode::Home);
+    save("system-all", &s, (112, 34));
+    save("system-full", &s, (199, 53));
+    press(&mut s, KeyCode::Right);
+    press(&mut s, KeyCode::Right);
+    save("system-gpu-92", &s, (92, 26));
+    save("system-min", &s, (60, 20));
+    choose(&mut s, "firefox");
+    press(&mut s, KeyCode::Char('x'));
+    save("system-ask", &s, (112, 34));
+    save("system-ask-min", &s, (60, 20));
+    press(&mut s, KeyCode::Right);
+    press(&mut s, KeyCode::Enter);
+    for (i, t) in [0.0, 0.08, 0.16, 9.0].into_iter().enumerate() {
+        s.animate(t);
+        save(&format!("system-closing-{i}"), &s, (112, 34));
+    }
 }

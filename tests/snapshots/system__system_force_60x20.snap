@@ -4,18 +4,18 @@ expression: "shot(&s, 60, 20)"
 ---
 ╭─ aegis ───────────────────────────── dom 13 dic · 20:36 ─╮
 │ CPU 45 % 85°  GPU 99 % 62°  RAM 38 %      Disco 61.0 GiB │
-│ Apps por CPU · 24                              / buscar  │
+│  Apps por CPU · 24                             / buscar  │
 │  App                          CPU %  RAM aprox.   GPU %  │
 │  RDR2.exe                      34.4     3.5 GiB    92.9  │
-│ ›firefox · no responde          2.0     2.3 GiB     2.0  │
-│  niri ╭─ ¿Forzar el cierre de firefox? ──────────╮  0.8  │
-│  ollam│                                          │    —  │
-│  small│  Se le pidió que cerrara y no responde.  │  0.0  │
-│  small│  Se terminarán sus 3 procesos.           │  0.0  │
-│  small│  Lo que no haya guardado se pierde.      │  0.0  │
-│  small│                                          │  0.0  │
-│  small│                      › No ‹    Forzar    │  0.0  │
-│  small╰──────────────────────────────────────────╯  0.0  │
+│ ►firef▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖  2.0◄ │
+│  niri ▐  ¿Forzar el cierre de firefox?           ▌  0.8  │
+│  ollam▐                                          ▌    —  │
+│  small▐  Se le pidió que cerrara y no responde.  ▌  0.0  │
+│  small▐  Se terminarán sus 3 procesos.           ▌  0.0  │
+│  small▐  Lo que no haya guardado se pierde.      ▌  0.0  │
+│  small▐                                          ▌  0.0  │
+│  small▐                      › No ‹    Forzar    ▌  0.0  │
+│  small▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘  0.0  │
 │  small06                        0.0       5 MiB     0.0  │
 │  small07                        0.0       5 MiB     0.0  │
 │  small08                        0.0       5 MiB     0.0  │

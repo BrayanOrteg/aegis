@@ -3,7 +3,8 @@
 //!
 //! The rows come from the hardware thread (`hw::apps`) every 2 s while this
 //! screen can be seen. The selection follows the app, not its place, and
-//! nothing here moves by itself.
+//! nothing here moves by itself: the meters rise when the screen opens, and an
+//! app's state turns its letters when it changes.
 //!
 //! `x` closes the selected app (`hw::close`), after a dialog that holds the
 //! list still and takes every key.
@@ -20,6 +21,9 @@ use crate::ui::dialog::{Answer, Dialog};
 use crate::ui::input::Input;
 use crate::ui::kit::{Canvas, Line, fit};
 use crate::ui::menu::{Item, Menu, Pick};
+use crate::ui::meter::{self, Level};
+use crate::ui::tween::Tween;
+use crate::ui::{flip, panel};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Position, Rect};
@@ -32,9 +36,19 @@ pub const MIN_W: u16 = 60;
 pub const MIN_H: u16 = 20;
 /// From this size the boxes have their curves; smaller, they are one line.
 pub const FULL: (u16, u16) = (92, 26);
-/// The list grows no wider: the eye would lose the row on its way to the
-/// numbers.
-const LIST_W: i32 = 120;
+/// Past this width of the list its columns grow, all of them: the eye would
+/// lose the row on its way from the name to the numbers.
+const LIST_W: i32 = 100;
+/// The column of the state, where there is one.
+const STATE_W: i32 = 15;
+/// Frames a second while something changes.
+const FPS: f64 = 30.0;
+/// Where the list's title starts.
+const TITLE_X: i32 = 3;
+/// With the search from this column on, the title and the steps of a closing
+/// fit in a line.
+const STEPS_BESIDE: i32 = 78;
+const GIB: f64 = (1u64 << 30) as f64;
 
 /// What the list is about, on its box.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,8 +125,40 @@ struct Closing {
     app: Key,
     name: String,
     of: Vec<Id>,
+    force: bool,
     /// It is still there after its time.
     stuck: bool,
+}
+
+/// How an app is, on its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Open,
+    Closing,
+    Stuck,
+    /// "otros": nobody lets aegis look.
+    Shut,
+}
+
+impl State {
+    fn name(self) -> &'static str {
+        match self {
+            State::Open => "abierta",
+            State::Closing => "cerrando…",
+            State::Stuck => "no responde",
+            State::Shut => "sin acceso",
+        }
+    }
+
+    /// Its light, and the colours of the light and of the name.
+    fn look(self) -> (&'static str, Role, Role) {
+        match self {
+            State::Open => ("●", Role::Dim, Role::Dim),
+            State::Closing => ("○", Role::Info, Role::Info),
+            State::Stuck => ("●", Role::Warn, Role::Warn),
+            State::Shut => ("○", Role::Dim, Role::Dim),
+        }
+    }
 }
 
 /// A line over the list, for a key or a few readings.
@@ -151,6 +197,11 @@ pub struct System {
     notice: Option<Notice>,
     /// What was confirmed and nobody took yet.
     order: Option<Order>,
+    /// The meters rise.
+    rise: Tween,
+    /// The app whose state changed last, what it was, and its letters.
+    turned: Option<(Key, State)>,
+    turning: Tween,
 }
 
 /// What a row is made of.
@@ -252,6 +303,9 @@ impl System {
             n.left = n.left.saturating_sub(1);
         }
         self.notice.take_if(|n| n.left == 0);
+        if self.apps.is_none() {
+            self.rise.start();
+        }
         self.apps = Some(apps);
         let Some(place) = &self.selected else {
             return;
@@ -298,6 +352,33 @@ impl System {
     /// Another tab: what was written stays, and the keys are keys again.
     pub fn leave(&mut self) {
         self.typing = false;
+    }
+
+    /// Seconds between frames, while something changes.
+    pub fn frames(&self) -> Option<f64> {
+        (self.rise.running() || self.turning.running()).then_some(1.0 / FPS)
+    }
+
+    pub fn animate(&mut self, t: f64) {
+        self.rise.step(t);
+        self.turning.step(t);
+    }
+
+    fn turn_from(&mut self, app: Key, was: State) {
+        self.turned = Some((app, was));
+        self.turning.start();
+    }
+
+    fn state(&self, app: &App) -> State {
+        if app.key == Key::Rest {
+            return State::Shut;
+        }
+        // the process it was asked of may be gone
+        match self.closing.iter().find(|c| same(app, &c.app, &c.of)) {
+            Some(c) if c.stuck => State::Stuck,
+            Some(_) => State::Closing,
+            None => State::Open,
+        }
     }
 
     /// It was just opened and has nothing to show yet.
@@ -414,12 +495,15 @@ impl System {
         } else {
             Order::ask(app)
         };
+        let was = self.state(app);
         let closing = Closing {
             app: q.app,
             name: app.name.clone(),
             of: order.all.clone(),
+            force: q.force,
             stuck: false,
         };
+        self.turn_from(closing.app.clone(), was);
         self.closing.retain(|c| c.app != closing.app);
         self.closing.push(closing);
         self.order = Some(order);
@@ -439,6 +523,7 @@ impl System {
         };
         if outcome == Outcome::Alive {
             self.closing[i].stuck = true;
+            self.turn_from(app.clone(), State::Closing);
         } else {
             self.closing.remove(i);
         }
@@ -778,14 +863,19 @@ impl System {
         let full = area.width >= FULL.0 && area.height >= FULL.1;
         let mut y = 1;
         y += if full {
-            p.boxes(self, w, 4 + ((h - 22) / 4).clamp(2, 5))
+            p.channels(self, w, 5 + ((h - 19) / 4).clamp(2, 6))
         } else {
             p.summary(self, w)
         };
         let rows = self.rows();
-        let lw = (w - 4).min(LIST_W);
+        let lw = w - 4;
+        if full {
+            p.panel((1, y, w - 2, h - 1 - y));
+            y += 1;
+        }
         p.title(self, &rows, y, lw);
-        p.list(self, &rows, y + 1, lw, (h - y - 3).max(0));
+        let room = h - y - 3 - i32::from(full);
+        p.list(self, &rows, y + 1, lw, room, full);
         p.keys(self, w, h);
         *self.layout.borrow_mut() = p.layout;
         if let Some(m) = &self.menu {
@@ -976,6 +1066,15 @@ fn duration(s: f64) -> String {
     }
 }
 
+/// One channel: its series, now and at its highest, and the top of both.
+struct Scale {
+    series: Series,
+    role: Role,
+    top: f64,
+    now: Option<f64>,
+    peak: Option<f64>,
+}
+
 struct Painter<'a> {
     c: Canvas<'a>,
     roles: Roles,
@@ -1030,109 +1129,167 @@ impl Painter<'_> {
         self.text(w - 2 - right.chars().count() as i32, 0, &right, Role::Dim);
     }
 
-    /// The four boxes, `h` rows tall; returns `h`.
-    fn boxes(&mut self, s: &System, w: i32, h: i32) -> i32 {
+    /// A section of the screen.
+    fn panel(&mut self, at: (i32, i32, i32, i32)) {
+        let (inner, outer) = (self.roles.layer(1), self.roles.layer(0));
+        panel::draw(&mut self.c, at, inner, outer);
+    }
+
+    /// Text that ends before the column `end`.
+    fn right(&mut self, end: i32, y: i32, s: &str, r: Role) {
+        self.text(end - s.chars().count() as i32, y, s, r);
+    }
+
+    /// The four channels, `h` rows tall; returns `h`. Each one: its value,
+    /// two lines about it, and its meter beside its last ten minutes.
+    fn channels(&mut self, s: &System, w: i32, h: i32) -> i32 {
         let empty = Sample::default();
         let hw = self.hw;
         let last = hw.last.as_ref().unwrap_or(&empty);
         let (io, gpu) = (last.disk_io, &last.gpu);
         let moved = |v: Option<f64>| v.map_or(DASH.into(), rate);
         let temp = |t: Option<f64>| (show(t, "°C"), t.map_or(Role::Dim, |t| heat(t, false)));
+        let load = |v: Option<f64>| (show(v, "%"), Role::Ok);
+        let memory = |used, total| (of_total(used, total), Role::Highlight);
         let ram = percent(last.ram.used, last.ram.total);
-        let swap = last.ram.swap.map_or(DASH.into(), gib);
-        let free = last
-            .space
-            .map(|v| format!(" {} libres ", size(v.available)));
         let count: usize = s.apps.iter().flatten().map(|a| a.procs.len()).sum();
         let procs = match count {
             0 => String::new(),
             n => format!("{n} procesos"),
         };
 
-        let gap = 1;
-        let bw = (w - 4 - 3 * gap) / 4;
-        for (i, filter) in (0..).zip(&Filter::ALL[1..]) {
-            let x = 2 + i * (bw + gap);
+        let bw = (w - 2) / 4;
+        for (i, &filter) in (0..).zip(&Filter::ALL[1..]) {
+            let x = 1 + i * bw;
             // the last one takes what does not divide evenly
-            let bw = if i == 3 { w - 2 - x } else { bw };
-            let (ix, iw) = (x + 2, bw - 4);
-            let on = *filter == s.filter;
-            let edge = self.st(if on { Role::Accent } else { Role::Border });
-            let line = if on { Line::Heavy } else { Line::Round };
-            self.c.boxed(x, 1, bw, h, line, edge);
-            let name = format!(" {} ", filter.name());
-            self.text_b(x + 2, 1, &name, if on { Role::Accent } else { Role::Fg });
+            let bw = if i == 3 { w - 1 - x } else { bw };
+            let on = filter == s.filter;
+            if on {
+                let (box_, outer) = (self.roles.chosen_box(), self.roles.layer(0));
+                panel::rimmed(&mut self.c, (x, 1, bw, h), box_, outer);
+            } else {
+                self.panel((x, 1, bw, h));
+            }
             let rect = self.rect(x, 1, bw, h);
-            self.layout.boxes.push((rect, *filter));
+            self.layout.boxes.push((rect, filter));
 
-            // two lines, each with a value at the left and another at the right
-            let none = || (String::new(), Role::Dim);
-            let (first, right, second) = match filter {
+            let (ix, iw) = (x + 2, bw - 4);
+            let end = ix + iw;
+            let (value, side, about) = match filter {
                 Filter::Gpu => (
-                    (show(gpu.load, "%"), Role::Ok),
+                    load(gpu.load),
                     temp(gpu.edge),
-                    (of_total(gpu.vram_used, gpu.vram_total), Role::Highlight),
+                    memory(gpu.vram_used, gpu.vram_total),
                 ),
                 Filter::Ram => (
-                    (of_total(last.ram.used, last.ram.total), Role::Highlight),
-                    none(),
-                    (format!("{} · swap {swap}", show(ram, "%")), Role::Dim),
+                    (show(ram, "%"), Role::Highlight),
+                    (
+                        last.ram
+                            .swap
+                            .map_or(String::new(), |b| format!("swap {}", gib(b))),
+                        Role::Dim,
+                    ),
+                    memory(last.ram.used, last.ram.total),
                 ),
                 Filter::Disk => (
-                    (format!("lee {}", moved(io.map(|d| d.read))), Role::Info),
-                    none(),
+                    (String::new(), Role::Dim),
                     (
-                        format!("escribe {}", moved(io.map(|d| d.written))),
-                        Role::Info,
+                        last.space.map_or(String::new(), |v| {
+                            format!("{:.0} GiB libres", v.available as f64 / GIB)
+                        }),
+                        Role::Fg,
                     ),
+                    (format!("lee {}", moved(io.map(|d| d.read))), Role::Info),
                 ),
                 Filter::None | Filter::Cpu => (
-                    (show(last.cpu.load, "%"), Role::Ok),
+                    load(last.cpu.load),
                     temp(last.cpu.temp),
                     (procs.clone(), Role::Dim),
                 ),
             };
-            let role = self.fresh(&first.0, first.1);
-            self.text_b(ix, 2, &first.0, role);
-            let role = self.fresh(&right.0, right.1);
-            let rx = ix + iw - right.0.chars().count() as i32;
-            self.text_b(rx, 2, &right.0, role);
-            let role = self.fresh(&second.0, second.1);
-            self.text(ix, 3, &second.0, role);
-            if *filter == Filter::Disk
-                && let Some(free) = &free
-            {
-                let fx = x + bw - 2 - free.chars().count() as i32;
-                self.text(fx, h, free, Role::Dim);
+            let name = if on { Role::Accent } else { Role::Fg };
+            let vx = self.text_b(ix, 2, filter.name(), name) + 1;
+            let vx = self.text_b(vx, 2, &value.0, self.fresh(&value.0, value.1));
+            if vx + (side.0.chars().count() as i32) < end {
+                self.right(end, 2, &side.0, self.fresh(&side.0, side.1));
             }
+            self.text(ix, 3, &about.0, self.fresh(&about.0, about.1));
 
-            let curve = self.curve(*filter, last, iw.max(0) as usize);
-            draw_curve(&mut self.c, self.roles, &curve, (ix, h - 1), h - 4);
+            let scale = self.scale(filter, last);
+            let level = Level {
+                now: scale.now.map(|v| v / scale.top * s.rise.k()),
+                peak: scale.peak.map(|v| v / scale.top),
+            };
+            let lit = if self.old.is_some() {
+                Role::Dim
+            } else {
+                scale.role
+            };
+            let ink = meter::Ink {
+                lit: self.st(lit),
+                off: self.st(Role::Off),
+                mark: self.st(Role::Fg),
+            };
+            let (bottom, tall) = (h - 2, h - 5);
+            meter::draw(&mut self.c, (ix, bottom), tall, level, ink);
+            let cx = ix + meter::W + 1;
+            let curve = self.curve(&scale, (end - cx).max(0) as usize);
+            draw_curve(&mut self.c, self.roles, &curve, (cx, bottom), tall);
+
+            // what the mark is
+            let most = match (filter, scale.peak) {
+                (_, None) => String::new(),
+                (Filter::Disk, Some(v)) => format!("máx {}", rate(v)),
+                (_, Some(v)) => format!("máx {:.0} %", 100.0 * v / scale.top),
+            };
+            let foot = if filter == Filter::Disk {
+                let written = format!("escribe {}", moved(io.map(|d| d.written)));
+                self.text(ix, h - 1, &written, self.fresh(&written, Role::Info));
+                Some(most).filter(|m| (written.len() + m.len()) < iw as usize)
+            } else {
+                let long = format!("{most} en 10 min");
+                let fits = !most.is_empty() && long.chars().count() <= iw as usize;
+                Some(if fits { long } else { most })
+            };
+            if let Some(foot) = foot {
+                self.right(end, h - 1, &foot, Role::Dim);
+            }
         }
         h
     }
 
-    /// The last ten minutes of what a box shows.
-    fn curve(&self, f: Filter, last: &Sample, n: usize) -> Vec<Option<(f64, Role)>> {
-        let peak = |s: Series, least: f64| {
-            let values = self.hw.history.series(s).filter_map(|p| p.1);
-            values.fold(least, f64::max)
-        };
+    /// What a channel's meter and curve show, and how much is all of it.
+    fn scale(&self, f: Filter, last: &Sample) -> Scale {
         let (series, top, role) = match f {
-            Filter::None | Filter::Cpu => (Series::CpuLoad, 100.0, Role::Ok),
-            Filter::Gpu => (Series::GpuLoad, 100.0, Role::Ok),
+            Filter::None | Filter::Cpu => (Series::CpuLoad, Some(100.0), Role::Ok),
+            Filter::Gpu => (Series::GpuLoad, Some(100.0), Role::Ok),
             Filter::Ram => {
-                let all = last.ram.total.map_or(f64::MAX, |b| b as f64);
+                let all = last.ram.total.filter(|&b| b > 0).map(|b| b as f64);
                 (Series::Ram, all, Role::Highlight)
             }
-            // no disk says how fast it can be: these minutes' most
-            Filter::Disk => (Series::DiskIo, peak(Series::DiskIo, 10e6), Role::Info),
+            Filter::Disk => (Series::DiskIo, None, Role::Info),
         };
+        let values = || self.hw.history.series(series);
+        let peak = values().filter_map(|p| p.1).reduce(f64::max);
+        let now = values().last().and_then(|p| p.1);
+        // no disk says how fast it can be: these minutes' most
+        let top = top.or((f == Filter::Disk).then(|| peak.unwrap_or(0.0).max(10e6)));
+        Scale {
+            series,
+            role,
+            top: top.unwrap_or(f64::MAX),
+            now: now.filter(|_| top.is_some()),
+            peak: peak.filter(|_| top.is_some()),
+        }
+    }
+
+    /// The last ten minutes of a channel.
+    fn curve(&self, s: &Scale, n: usize) -> Vec<Option<(f64, Role)>> {
         let span = hw::KEPT as f64 * hw::EVERY;
-        let points = self.hw.history.series(series);
+        let points = self.hw.history.series(s.series);
         hw::columns(points, self.now, span, n, hw::MAX_GAP)
             .into_iter()
-            .map(|v| v.map(|v| (v / top, role)))
+            .map(|v| v.map(|v| (v / s.top, s.role)))
             .collect()
     }
 
@@ -1190,33 +1347,65 @@ impl Painter<'_> {
         self.layout.search = Some(self.rect(x, y, n, 1));
         if let Some(age) = self.old {
             let text = format!("no responde · último dato hace {age} s");
-            self.text(2, y, &text, Role::Warn);
+            self.text(TITLE_X, y, &text, Role::Warn);
         } else if let Some(n) = &s.notice {
-            self.text(2, y, &fit(&n.text, (x - 4).max(0) as usize), n.role);
+            self.text(TITLE_X, y, &fit(&n.text, (x - 5).max(0) as usize), n.role);
         } else if s.waiting() {
-            self.text(2, y, "leyendo los procesos…", Role::Dim);
+            self.text(TITLE_X, y, "leyendo los procesos…", Role::Dim);
         } else {
-            let end = self.text_b(2, y, "Apps", Role::Fg);
+            let steps = s.closing.iter().rfind(|c| !c.stuck);
+            if let Some(c) = steps
+                && x < STEPS_BESIDE
+            {
+                self.steps(c, TITLE_X, y, x - 2);
+                return;
+            }
+            let end = self.text_b(TITLE_X, y, "Apps", Role::Fg);
             let apps = rows.iter().filter(|r| r.proc.is_none());
             let n = apps.filter(|r| r.app.key != Key::Rest).count();
             let by = match s.filter {
                 Filter::Disk => "disco",
                 f => f.name(),
             };
-            self.text(end, y, &format!(" por {by} · {n}"), Role::Dim);
+            let end = self.text(end, y, &format!(" por {by} · {n}"), Role::Dim);
+            if let Some(c) = steps {
+                self.steps(c, end + 4, y, x - 2);
+            }
         }
     }
 
+    /// Where the closing of an app is: `✓` done, `▶` now, `·` to come.
+    fn steps(&mut self, c: &Closing, x: i32, y: i32, end: i32) {
+        const REST: &str = "✓ forzar ── ▶ esperar ── · cerrada";
+        let room = end - x - 1 - REST.chars().count() as i32;
+        let x = self.text_b(x, y, &fit(&c.name, room.max(0) as usize), Role::Fg) + 1;
+        let first = if c.force { "✓ forzar" } else { "✓ pedir" };
+        let x = self.text(x, y, first, Role::Ok);
+        let x = self.text(x, y, " ── ", Role::Off);
+        let x = self.text_b(x, y, "▶ esperar", Role::Info);
+        self.text(x, y, " ── · cerrada", Role::Dim);
+    }
+
     /// The columns' titles at `y`, and under them the rows that fit in
-    /// `room`, the selected one always among them.
-    fn list(&mut self, s: &System, rows: &[Row], y: i32, w: i32, room: i32) {
+    /// `room`, the selected one always among them. The state has a column of
+    /// its own when `board`, and goes after the name otherwise.
+    fn list(&mut self, s: &System, rows: &[Row], y: i32, w: i32, room: i32, board: bool) {
         let empty = Sample::default();
         let hw = self.hw;
         let last = hw.last.as_ref().unwrap_or(&empty);
-        let columns: Vec<Column> = columns(s.filter).into_iter().flatten().collect();
-        let name_w = w - columns.iter().map(|c| c.w).sum::<i32>();
+        let mut columns: Vec<Column> = columns(s.filter).into_iter().flatten().collect();
+        let state_w = if board { STATE_W } else { 0 };
+        let more = (w - LIST_W).max(0) / (columns.len() as i32 + 1);
+        columns.iter_mut().for_each(|c| c.w += more);
+        let state_w = state_w + if board { more } else { 0 };
+        let name_w = w - state_w - columns.iter().map(|c| c.w).sum::<i32>();
+        let state_x = 2 + name_w;
+        let numbers = state_x + state_w;
+        if board {
+            self.text(state_x, y, "Estado", Role::Dim);
+        }
         self.text(3, y, "App", Role::Dim);
-        let mut end = 2 + name_w;
+        let mut end = numbers;
         for (i, c) in columns.iter().enumerate() {
             end += c.w;
             let x = end - 1 - c.title.chars().count() as i32;
@@ -1255,24 +1444,32 @@ impl Painter<'_> {
             } else {
                 Role::Fg
             };
-            let closing = s.closing.iter().find(|c| {
-                // the process it was asked of may be gone
-                row.proc.is_none() && same(row.app, &c.app, &c.of)
-            });
-            let (state, state_role) = match closing {
-                Some(c) if c.stuck => (" · no responde", Role::Warn),
-                Some(_) => (" · cerrando…", Role::Info),
-                None => ("", Role::Dim),
-            };
-            let left = name_w - 2 - state.chars().count() as i32;
+            let state = row.proc.is_none().then(|| s.state(row.app));
+            // where there is no column, only what is not as always
+            let beside = state.filter(|s| !board && matches!(s, State::Closing | State::Stuck));
+            let beside = beside.map_or(String::new(), |s| format!(" · {}", s.name()));
+            let left = name_w - 2 - beside.chars().count() as i32;
             let name = fit(&name, left.max(0) as usize);
             if on {
-                // the window draws no background: a mark, and its own colour
-                self.text_b(2, ry, "›", Role::Accent);
+                let st = Style::default().bg(self.roles.chosen());
+                self.c.fill(2, ry, w, 1, ' ', st);
+                self.text_b(2, ry, "►", Role::Accent);
+                self.text_b(1 + w, ry, "◄", Role::Accent);
             }
             self.cell(3, ry, &name, role, on);
-            self.text(3 + name.chars().count() as i32, ry, state, state_role);
-            let mut end = 2 + name_w;
+            let look = state.map_or(Role::Dim, |s| s.look().2);
+            self.text(3 + name.chars().count() as i32, ry, &beside, look);
+            if let Some(state) = state.filter(|_| board) {
+                let (light, color, text) = state.look();
+                let x = self.text(state_x, ry, light, color) + 1;
+                let turned = s.turned.as_ref().filter(|t| t.0 == row.app.key);
+                let name = match turned {
+                    Some((_, was)) => flip::text(was.name(), state.name(), s.turning.k()),
+                    None => state.name().into(),
+                };
+                self.text(x, ry, &name, text);
+            }
+            let mut end = numbers;
             for (k, c) in columns.iter().enumerate() {
                 end += c.w;
                 let text = (c.text)(row, last);

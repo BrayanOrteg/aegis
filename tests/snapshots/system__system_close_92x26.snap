@@ -3,28 +3,28 @@ source: tests/system.rs
 expression: "shot(&s, 92, 26)"
 ---
 ╭─ aegis ───────────────────────────────────────────────────────────── dom 13 dic · 20:36 ─╮
-│ ╭─ CPU ─────────────╮ ╭─ GPU ─────────────╮ ╭─ RAM ─────────────╮ ╭─ Disco ────────────╮ │
-│ │ 45 %        85 °C │ │ 99 %        62 °C │ │ 12.0 / 32.0 GiB   │ │ lee 12.0 MB/s      │ │
-│ │ 26 procesos       │ │ 7.0 / 16.0 GiB    │ │ 38 % · swap 0.5   │ │ escribe 340 kB/s   │ │
-│ │                   │ │         ···•••●●● │ │                   │ │          ···•••●●● │ │
-│ │ ······••••••●●●●● │ │ ··•••●●●●●●●●●●•• │ │ ●●●●●●●●●●●●●●●●● │ │ ··•••●●●●●●●●●●●•• │ │
-│ ╰───────────────────╯ ╰───────────────────╯ ╰───────────────────╯ ╰── 61.0 GiB libres ─╯ │
-│ Apps por CPU · 24                                                              / buscar  │
-│  App                ╭─ ¿Cerrar firefox? ──────────────────────────╮  RAM aprox.   GPU %  │
-│  RDR2.exe           │                                             │     3.5 GiB    92.9  │
-│ ›firefox            │  Son 3 procesos. Los que más memoria usan:  │     2.3 GiB     2.0  │
-│  niri               │    Isolated Web Co           1.4 GiB        │      23 MiB     0.8  │
-│  ollama             │    firefox                   900 MiB        │      14 MiB       —  │
-│  small00            │    RDD Process                90 MiB        │       5 MiB     0.0  │
-│  small01            │                                             │       5 MiB     0.0  │
-│  small02            │                         › No ‹    Cerrar    │       5 MiB     0.0  │
-│  small03            ╰─────────────────────────────────────────────╯       5 MiB     0.0  │
-│  small04                                                        0.0       5 MiB     0.0  │
-│  small05                                                        0.0       5 MiB     0.0  │
-│  small06                                                        0.0       5 MiB     0.0  │
-│  small07                                                        0.0       5 MiB     0.0  │
-│  small08                                                        0.0       5 MiB     0.0  │
-│  small09                                                        0.0       5 MiB     0.0  │
-│  small10                                                        0.0       5 MiB     0.0  │
-│  otros / sin acceso                                             7.2     6.0 GiB     3.0  │
-╰─ ←→ elegir · ⏎ aceptar · esc no cerrar ───────────────────────────────────── 1–15 de 24 ─╯
+│▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖│
+│▐ CPU 45 %     85 °C ▌▐ GPU 99 %     62 °C ▌▐ RAM 38 %  swap 0.5 ▌▐ Disco  61 GiB libres ▌│
+│▐ 26 procesos        ▌▐ 7.0 / 16.0 GiB     ▌▐ 12.0 / 32.0 GiB    ▌▐ lee 12.0 MB/s        ▌│
+│▐ ··                 ▌▐ ●●        ··•••●●● ▌▐ ··                 ▌▐ ●●        ···•••●●●● ▌│
+│▐ ●● ·····•••••●●●●● ▌▐ ●● ··••●●●●●●●●●•• ▌▐ ●● ●●●●●●●●●●●●●●● ▌▐ ●● ··•••●●●●●●●●●••• ▌│
+│▐ máx 45 % en 10 min ▌▐ máx 99 % en 10 min ▌▐ máx 38 % en 10 min ▌▐ escribe 340 kB/s     ▌│
+│▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘│
+│▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖│
+│▐ Apps por CPU · 24  ▐  ¿Cerrar firefox?                           ▌            / buscar ▌│
+│▐ App                ▐                                             ▌  RAM aprox.   GPU % ▌│
+│▐ RDR2.exe           ▐  Son 3 procesos. Los que más memoria usan:  ▌     3.5 GiB    92.9 ▌│
+│▐►firefox            ▐    Isolated Web Co           1.4 GiB        ▌     2.3 GiB     2.0◄▌│
+│▐ niri               ▐    firefox                   900 MiB        ▌      23 MiB     0.8 ▌│
+│▐ ollama             ▐    RDD Process                90 MiB        ▌      14 MiB       — ▌│
+│▐ small00            ▐                                             ▌       5 MiB     0.0 ▌│
+│▐ small01            ▐                         › No ‹    Cerrar    ▌       5 MiB     0.0 ▌│
+│▐ small02            ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘       5 MiB     0.0 ▌│
+│▐ small03                                     ● abierta          0.0       5 MiB     0.0 ▌│
+│▐ small04                                     ● abierta          0.0       5 MiB     0.0 ▌│
+│▐ small05                                     ● abierta          0.0       5 MiB     0.0 ▌│
+│▐ small06                                     ● abierta          0.0       5 MiB     0.0 ▌│
+│▐ small07                                     ● abierta          0.0       5 MiB     0.0 ▌│
+│▐ otros / sin acceso                          ○ sin acceso       7.2     6.0 GiB     3.0 ▌│
+│▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘│
+╰─ ←→ elegir · ⏎ aceptar · esc no cerrar ───────────────────────────────────── 1–12 de 24 ─╯

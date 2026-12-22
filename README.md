@@ -98,7 +98,15 @@ shadow, and a wide iris the lid cuts, dark so that the sigil is what shines.
 It is a pure drawing (`src/ui/eye.rs`), and all its colors are its own, like
 the cat's orange: `c` does not change them. The figures are the watts,
 the CPU's load, the GPU's temperature and how full the disk is; System's and
-Disk's are dimmed on Windows, which does not have those screens yet.
+Disk's are dimmed on Windows, which does not have those screens yet. Between
+the destinations the eye has room for boxes, and each has a meter beside its
+figure.
+
+The first time the window is seen, the eye wakes: it opens, light closes on
+its pupil, the Geass unfolds from a slit in it and flies at you, and the
+destinations open like lids as they obey. 2.9 s, once each time aegis-app
+starts. Any key, click or wheel skips it and does what it does; moving the
+pointer does not.
 
 ## Energy totals and money (COP)
 
@@ -167,6 +175,10 @@ a value that cannot be read is `—`, never 0. When the hardware stops
 answering, the box says since when and the watts go on, because another
 thread reads them; the watts come from the sampler's CSV, never from here.
 
+Beside each curve is its meter, on the same scale: how much it is now, and a
+white line at the most of these ten minutes. Each thread has a bar, its load
+and its clock; from 60×21, where the bars do not fit, only the figures.
+
 Temperatures turn to a warning at 80 °C and critical at 90 °C, 10 °C more for
 the hottest spot and the memory. With several AMD GPUs it shows the one with
 the most memory; NVIDIA and Intel cards are not read yet.
@@ -197,8 +209,14 @@ old. `aegis --sensors` prints each value and where it came from.
 
 ## Sistema
 
-Four boxes (CPU, GPU, RAM, disk) with their last ten minutes, over a list
-with one row per app. Full from 92×27; from 60×21 the boxes are one line.
+Four boxes (CPU, GPU, RAM, disk) over a list with one row per app. Full from
+92×27; from 60×21 the boxes are one line. In a box are its last ten minutes
+and a meter: how much it is now, and a white line at the most of those
+minutes. No disk says how fast it can be, so its meter is full at that most
+(10 MB/s at least).
+
+"Estado" is `abierta`, or how a closing goes: `cerrando…`, `no responde`. Its
+letters turn when it changes, and the title says which step it is at.
 The last row is always "otros / sin acceso": each total minus the rows, never
 under zero, so a column adds up to what its box says.
 
@@ -270,7 +288,12 @@ chosen.
 
 The free space on top, with what changed since yesterday (from `space.tsv`, no
 scan needed), and under it the last scan in three views. From 60×21 (with the
-tab bar); from 92 columns with a bar for each line's share.
+tab bar). From 92 columns, a map of the same lines beside the list, and the
+free space of the last days, one line each, where there is height for it. In
+the map a box's area is its size; the smallest are drawn somewhat larger, to
+be seen, and the figures are exact. While a scan runs a floppy takes the
+map's place: its tracks fill with the approximate percentage, they are not
+the disk's own.
 
 - **Carpetas**: the folders, the largest first. "lo demás" is what has no line
   of its own: files under 100 MB and folders under 1 MB.
@@ -330,6 +353,10 @@ shows (`src/visibility.rs` listens to niri's event stream). Elsewhere (tmux,
 ssh, other compositors) only with focus. Out of sight nothing moves; a
 hidden window keeps new data without drawing it, and draws once when it is
 seen again. Where aegis cannot know (`Seen::Unknown`), it draws new data.
+
+Sistema and Disco move only when something changes, for half a second at most
+(the meters rise when Sistema opens, a state's letters turn, the map goes into
+a folder), and Disco while a scan runs. The mini mode never does.
 
 ## The window
 
@@ -466,9 +493,11 @@ MIT (`LICENSE`).
 
 ## Credits
 
-The three screens are adapted from ascii-magic-art (MIT, © 2026 ASCII Magic):
-smart-home-panel, calendar-month and star-history-climb. The originals, license
-and attribution are in `vendor/ascii-magic/`.
+The screens are adapted from ascii-magic-art (MIT, © 2026 ASCII Magic):
+smart-home-panel, calendar-month and star-history-climb in Energía;
+chiptune-tracker, departures-hall-board and blue-green-deploy in Sistema;
+cpu-cores in Sensores; treemap-shuffle and floppy-drive-read in Disco. The
+originals, license and attribution are in `vendor/ascii-magic/`.
 
 ## The pruner's 3-day case
 
@@ -506,14 +535,16 @@ Each screen is reached with its key first. Measured 2026-12-21:
 | calendar, month | 0.06 | 0.62 | 1 |
 | chart | 0.09 | 0.16 | 1 |
 | Sensors | 0.10 | 0.11 | 1 |
-| System | 0.56 | 0.58 | 2 |
-| System, the disk's box | 0.51 | 0.53 | 2 |
+| System | 0.95 | 0.99 | 2 |
+| System, the disk's box | 1.02 | 1.04 | 2 |
 | Disk | 0.04 | 0.09 | 1 |
 
 PASS (RSS 7–10 MB, 13 on Disk). A scan has no limit: it runs apart, with the
 lowest priority. The time is the process's CPU clock, to the nanosecond:
 `/proc`'s count is in 10 ms ticks, and one tick in 30 s is a third of the
-out of sight limit. System was also measured with 16 compilers running at
+out of sight limit. System's rows are of 2026-12-22, with 566 processes open:
+its cost is reading them, and the version before its meters cost the same
+that day. With fewer it was 0.56 %, and it was also measured with 16 compilers running at
 once, which start and end all the time: 0.75–0.85 %.
 
 The calendar's cost is the cat; at 100×30 the month view

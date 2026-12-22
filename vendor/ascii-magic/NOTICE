@@ -2,6 +2,10 @@ aegis's screens are adapted from these pieces of ascii-magic-art:
   panel     smart-home-panel    https://www.ascii-magic.com/ascii/smart-home-panel
   calendar  calendar-month      https://www.ascii-magic.com/ascii/calendar-month
   chart     star-history-climb  https://www.ascii-magic.com/ascii/star-history-climb
+  System    chiptune-tracker    https://www.ascii-magic.com/ascii/chiptune-tracker
+            departures-hall-board  https://www.ascii-magic.com/ascii/departures-hall-board
+            blue-green-deploy   https://www.ascii-magic.com/ascii/blue-green-deploy
+  Sensors   cpu-cores           https://www.ascii-magic.com/ascii/cpu-cores
   Disk      treemap-shuffle     https://www.ascii-magic.com/ascii/treemap-shuffle
             floppy-drive-read   https://www.ascii-magic.com/ascii/floppy-drive-read
   https://github.com/kailashsr38/ascii-magic-art (commit b324cb0)

@@ -8,11 +8,11 @@ expression: "shot(&d, 60, 20)"
 │ escaneo: hoy 19:36 · 3 carpetas sin acceso               │
 │                                                          │
 │  Carpetas   Tipos   Qué creció            / › home › ana │
-│  Nombre                                  Tamaño       %  │
-│ ›Steam/                               326.2 GiB    84.8  │
-│  vm/                                   37.1 GiB     9.6  │
-│  .cache/                               12.1 GiB     3.1  │
-│  lo demás                               9.3 GiB     2.4  │
+│  Nombre                       Tamaño      %    Archivos  │
+│ ►Steam/                    326.2 GiB   84.8     260 000◄ │
+│  vm/                        37.1 GiB    9.6           2  │
+│  .cache/                    12.1 GiB    3.1      81 000  │
+│  lo demás                    9.3 GiB    2.4              │
 │                                                          │
 │                                                          │
 │                                                          │

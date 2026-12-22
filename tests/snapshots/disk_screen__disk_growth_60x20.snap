@@ -8,11 +8,11 @@ expression: "shot(&d, 60, 20)"
 │ escaneo: hoy 19:36 · 3 carpetas sin acceso               │
 │                                                          │
 │  Carpetas   Tipos   Qué creció         día  semana  mes  │
-│  Carpeta                             Creció      Tamaño  │
-│ ›…team/common/New Game/ · nueva   +13.7 GiB    13.7 GiB  │
-│  /home/ana/vm/windows.qcow2        +7.8 GiB    37.1 GiB  │
-│  /home/ana/.cache/                 +400 MiB    12.1 GiB  │
-│  /usr/                             +100 MiB    22.6 GiB  │
+│  Carpeta                              Creció     Tamaño  │
+│ ►…/Steam/common/New Game/ · nueva  +13.7 GiB   13.7 GiB◄ │
+│  /home/ana/vm/windows.qcow2         +7.8 GiB   37.1 GiB  │
+│  /home/ana/.cache/                  +400 MiB   12.1 GiB  │
+│  /usr/                              +100 MiB   22.6 GiB  │
 │                                                          │
 │                                                          │
 │                                                          │

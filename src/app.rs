@@ -931,6 +931,10 @@ fn event_loop<B: Backend<Error = io::Error>>(
                     .home
                     .wait(app.t())
                     .map(|s| Duration::from_secs_f64(s).max(gap(pacer.interval()))),
+                (Tab::Disk, _) => app
+                    .disk
+                    .frames()
+                    .map(|s| gap(Duration::from_secs_f64(s).max(pacer.interval()))),
                 (Tab::Energy, Screen::Live) => Some(gap(pacer.interval())),
                 (Tab::Energy, Screen::Calendar) => app.calendar.animated().then(|| gap(cat_frame)),
                 (Tab::Energy, Screen::Chart) => app.chart.animated().then(|| gap(chart_frame)),
@@ -1003,6 +1007,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
             match (tab, screen) {
                 // the eye asks for a frame only when it moved
                 (Tab::Home, _) => app.dirty |= app.home.animate(t),
+                (Tab::Disk, _) => app.disk.animate(t),
                 (_, Screen::Live) => app.live.animate(t),
                 (_, Screen::Calendar) => app.calendar.animate(t),
                 (_, Screen::Chart) => app.chart.animate(t),

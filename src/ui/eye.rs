@@ -431,12 +431,48 @@ pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), look: Look) -> b
     true
 }
 
+/// The sigil's right half with its sides curved between its corners: near,
+/// `SIGIL`'s straight ones would show.
+fn curved() -> &'static [Pt] {
+    /// The notch, the wing's tip, where the wing meets the ring, the point
+    /// below and the pupil.
+    const CORNERS: [usize; 5] = [0, 4, 7, 11, 12];
+    const STEPS: usize = 5;
+    static CURVED: std::sync::OnceLock<Vec<Pt>> = std::sync::OnceLock::new();
+    CURVED.get_or_init(|| {
+        let mut out = Vec::new();
+        for ends in CORNERS.windows(2) {
+            let side = &SIGIL[ends[0]..=ends[1]];
+            let last = side.len() - 1;
+            for i in 0..last {
+                // Catmull–Rom, which goes through every point
+                let (a, d) = (side[i.saturating_sub(1)], side[(i + 2).min(last)]);
+                let (b, c) = (side[i], side[i + 1]);
+                let at = |t: f64, a: f64, b: f64, c: f64, d: f64| {
+                    let (t2, t3) = (t * t, t * t * t);
+                    0.5 * (2.0 * b
+                        + (c - a) * t
+                        + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+                        + (3.0 * b - a - 3.0 * c + d) * t3)
+                };
+                out.extend((0..STEPS).map(|s| {
+                    let t = s as f64 / STEPS as f64;
+                    (at(t, a.0, b.0, c.0, d.0), at(t, a.1, b.1, c.1, d.1))
+                }));
+            }
+        }
+        out.push(SIGIL[SIGIL.len() - 1]);
+        out
+    })
+}
+
 /// The sigil alone, flying at whoever looks: over what is drawn, centred on
 /// `at` (in cells), `half` its width in dots. Its pupil and all around it are
 /// clear, so a sigil larger than the screen is passed through.
 pub fn geass(c: &mut Canvas, at: Pt, half: f64, color: Color) {
     let (cx, cy) = (at.0 * 2.0, at.1 * 4.0);
     let st = Style::default().fg(color);
+    let sides = curved();
     // only the cells it can reach
     let reach = |mid: f64, per: f64, all: i32| {
         let first = ((mid - half) / per).floor().clamp(0.0, f64::from(all));
@@ -448,7 +484,8 @@ pub fn geass(c: &mut Canvas, at: Pt, half: f64, color: Color) {
         for x in reach(cx, 2.0, c.width()) {
             let cell = dots::cell(x, y, &[()], |dx, dy| {
                 let p = (f64::from(dx) + 0.5 - cx, f64::from(dy) + 0.5 - cy);
-                in_sigil((p.0 / half, p.1 / half)).then_some(())
+                let (x, y) = (p.0.abs() / half, p.1 / half);
+                (x.hypot(y) >= PUPIL && inside(sides, (x, y))).then_some(())
             });
             if let Some((glyph, ())) = cell {
                 c.set(x, y, glyph, st);

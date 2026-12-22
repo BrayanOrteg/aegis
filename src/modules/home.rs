@@ -626,7 +626,7 @@ impl Painter<'_> {
         let near = (size / dw).min(1.0);
         let at = (from.0 + (x - from.0) * near, from.1 + (y - from.1) * near);
         // darker the more it covers: it must not dazzle
-        let color = mix(palette::GEASS, palette::GEASS_DEEP, 0.85 * near);
+        let color = mix(palette::GEASS, palette::GEASS_DEEP, 0.75 * near * near);
         eye::geass(&mut self.c, at, size, color);
     }
 

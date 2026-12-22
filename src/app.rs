@@ -931,10 +931,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
                     .home
                     .wait(app.t())
                     .map(|s| Duration::from_secs_f64(s).max(gap(pacer.interval()))),
-                (Tab::Disk, _) => app
-                    .disk
-                    .frames()
-                    .map(|s| gap(Duration::from_secs_f64(s).max(pacer.interval()))),
+                (Tab::Disk, _) => app.disk.frames().map(|s| gap(Duration::from_secs_f64(s))),
                 (Tab::Energy, Screen::Live) => Some(gap(pacer.interval())),
                 (Tab::Energy, Screen::Calendar) => app.calendar.animated().then(|| gap(cat_frame)),
                 (Tab::Energy, Screen::Chart) => app.chart.animated().then(|| gap(chart_frame)),

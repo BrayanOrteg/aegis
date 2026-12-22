@@ -174,8 +174,8 @@ fn keys(d: &mut Disk, codes: &[KeyCode]) {
 /// The line the selection is on, up to its first number.
 fn selected(d: &Disk) -> String {
     let shot = shot(d, 91, 26); // the widest without the map
-    let line = shot.lines().find(|l| l.starts_with("│ ►")).expect("none");
-    let name = line.trim_start_matches("│ ►");
+    let line = shot.lines().find(|l| l.starts_with("│▐►")).expect("none");
+    let name = line.trim_start_matches("│▐►");
     name.split("  ").next().unwrap().to_string()
 }
 
@@ -420,6 +420,43 @@ fn only_a_running_scan_keeps_moving() {
     assert_eq!(d.frames(), None);
 }
 
+/// A scan ends at once, often from its half: the floppy fills in what was
+/// left before the map is back, and that takes no more than 0.2 s.
+#[test]
+fn the_end_of_a_scan_can_be_seen() {
+    let mut d = disk();
+    keys(&mut d, &[KeyCode::Char('s')]);
+    d.apply(Report::Walking(Walking {
+        files: 1_000_000,
+        bytes: 207 * GIB,
+        used: 400 * GIB,
+    }));
+    for i in 0..20 {
+        d.animate(1.0 + f64::from(i) * 0.1);
+    }
+    assert!(shot(&d, 92, 26).contains("~50 %"));
+    d.apply(Report::Ended(End::Saved));
+    assert!(!d.scanning(), "another can start already");
+    let mut seen = Vec::new();
+    for i in 0..=6 {
+        d.animate(3.0 + f64::from(i) * 0.033);
+        let text = shot(&d, 92, 26);
+        let percent = text.split('~').nth(1).and_then(|t| t.split(' ').next());
+        seen.extend(percent.and_then(|p| p.parse::<u32>().ok()));
+    }
+    assert!(seen.len() >= 5 && seen.is_sorted(), "{seen:?}");
+    assert!(seen.last() > Some(&90), "{seen:?}");
+    d.animate(3.21);
+    assert!(shot(&d, 92, 26).contains("escaneo: hoy"), "and it is over");
+    assert!(frames(&mut d).last().unwrap().contains("home/"));
+    assert_eq!(d.frames(), None);
+
+    // a cancelled one has no such end
+    keys(&mut d, &[KeyCode::Char('s')]);
+    d.apply(Report::Ended(End::Cancelled));
+    assert_eq!(d.frames(), None);
+}
+
 /// Every size from the smallest up draws, whatever is on screen.
 #[test]
 fn it_draws_at_any_size() {
@@ -457,10 +494,12 @@ fn pictures() {
         });
     };
     let mut d = disk();
-    let week = (0..288).map(|i| space::Row {
-        t: now() - 2 * DAY + i * 600,
-        space: space((39 - (i as u64 / 40) * 2 + u64::from(i > 150) * 3) * GIB),
+    // a week, with the PC off for a day
+    let week = (0..1008).map(|i| space::Row {
+        t: now() - 7 * DAY + i * 600,
+        space: space((39 - (i as u64 / 130) * 2 + u64::from(i > 500) * 3) * GIB),
     });
+    let week = week.filter(|r| !(3..4).contains(&((now() - r.t + DAY / 2) / DAY)));
     d.apply(Report::Space(week.collect()));
     save("disk-folders", &d, (112, 34));
     // the scans of this PC, when asked for: they name its folders
@@ -495,9 +534,16 @@ fn pictures() {
         bytes: 207 * GIB,
         used: 400 * GIB,
     }));
-    d.animate(1.3);
+    for i in 0..9 {
+        d.animate(10.0 + f64::from(i) * 0.1);
+    }
     save("disk-scan", &d, (112, 34));
     save("disk-scan-full", &d, (200, 55));
+    d.apply(Report::Ended(End::Saved));
+    for i in 0..9 {
+        d.animate(10.83 + f64::from(i) * 0.05);
+        save(&format!("disk-end-{i}"), &d, (112, 34));
+    }
 }
 
 /// `cargo test --release --test disk_screen -- --ignored --nocapture costs`

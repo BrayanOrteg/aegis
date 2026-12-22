@@ -10,16 +10,31 @@ enum State {
     Done,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tween {
     state: State,
+    seconds: f64,
     /// How much of it has passed, 0–1.
     at: f64,
+}
+
+impl Default for Tween {
+    fn default() -> Tween {
+        Tween::lasting(Tween::SECONDS)
+    }
 }
 
 impl Tween {
     /// Long enough to see where a thing went, short enough not to wait.
     pub const SECONDS: f64 = 0.35;
+
+    pub fn lasting(seconds: f64) -> Tween {
+        Tween {
+            state: State::Done,
+            seconds,
+            at: 0.0,
+        }
+    }
 
     pub fn start(&mut self) {
         self.state = State::Due;
@@ -37,12 +52,21 @@ impl Tween {
             State::Due => t,
             State::Since(from) => from,
         };
-        self.at = ((t - from) / Self::SECONDS).clamp(0.0, 1.0);
+        self.at = ((t - from) / self.seconds).clamp(0.0, 1.0);
         self.state = if self.at < 1.0 {
             State::Since(from)
         } else {
             State::Done
         };
+    }
+
+    /// How much of its time has passed, from 0 to 1; 0 before its first step.
+    pub fn part(&self) -> f64 {
+        match self.state {
+            State::Due => 0.0,
+            State::Since(_) => self.at,
+            State::Done => 1.0,
+        }
     }
 
     /// From 0 to 1, fast and then slow; 1 when there is nothing to change.

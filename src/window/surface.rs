@@ -66,12 +66,15 @@ fn role(r: Role) -> Rgb {
 struct Ink {
     ch: char,
     fg: Rgb,
+    /// `None`: the screen's own ground.
+    bg: Option<Rgb>,
     bold: bool,
 }
 
 const BLANK: Ink = Ink {
     ch: ' ',
     fg: (0, 0, 0),
+    bg: None,
     bold: false,
 };
 
@@ -103,6 +106,10 @@ pub struct Surface {
     pub hover: Option<Button>,
     pub maximized: bool,
     back: u32,
+    /// Of the ground, 0–1.
+    opacity: f32,
+    /// The ground as the screens name it: the one of their first corner.
+    ground: Option<Color>,
     fonts: [Font; 2],
     cache: HashMap<(char, bool), Raster>,
     dirty: Option<Area>,
@@ -128,6 +135,8 @@ impl Surface {
             hover: None,
             maximized: false,
             back: premultiplied(role(Role::Bg), opacity),
+            opacity,
+            ground: None,
             fonts: [font(REGULAR), font(BOLD)],
             cache: HashMap::new(),
             dirty: None,
@@ -139,6 +148,7 @@ impl Surface {
     /// For a system without the blur.
     pub fn make_solid(&mut self) {
         self.back = premultiplied(role(Role::Bg), 1.0);
+        self.opacity = 1.0;
     }
 
     /// Pixels that `(cols, rows)` need at `scale`.
@@ -248,7 +258,8 @@ impl Surface {
             l = if left { 0 } else { l };
             r = if right { self.w } else { r };
         }
-        self.fill((l, t, r, b), self.back);
+        let ground = ink.bg.map_or(self.back, |c| self.wash(c));
+        self.fill((l, t, r, b), ground);
         self.touch((l, t, r, b));
         let is_box = ('\u{2500}'..='\u{257f}').contains(&ink.ch);
         if !self.mini && is_box && y + 1 == self.rows {
@@ -263,6 +274,38 @@ impl Surface {
         self.glyph((l, t, r, b), ink);
     }
 
+    /// A section's ground: it lets through half of what the window does, so
+    /// that it stands out over any wallpaper.
+    fn wash(&self, c: Rgb) -> u32 {
+        premultiplied(c, (1.0 + self.opacity) / 2.0)
+    }
+
+    /// The half or quarter of a cell that a section's edge covers, with its
+    /// corners round.
+    fn section(&mut self, (l, t, r, b): Area, ch: char, c: u32) {
+        let (mx, my) = (l + (r - l) / 2, t + (b - t) / 2);
+        // the quarters have their round corner in the cell's centre
+        let at = match ch {
+            '▄' => return self.fill((l, my, r, b), c),
+            '▐' => return self.fill((mx, t, r, b), c),
+            '▌' => return self.fill((l, t, mx, b), c),
+            '▗' => (mx, my, r, b),
+            '▖' => (l, my, mx, b),
+            '▝' => (mx, t, r, my),
+            _ => (l, t, mx, my),
+        };
+        let rad = ((r - l) / 2) as f32;
+        for y in at.1..at.3.min(self.h) {
+            for x in at.0..at.2.min(self.w) {
+                let from = |v: usize, c: usize| rad - (v as f32 + 0.5 - c as f32).abs();
+                let (dx, dy) = (from(x, mx).max(0.0), from(y, my).max(0.0));
+                let a = (rad - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
+                let p = &mut self.px[y * self.w + x];
+                *p = between(*p, c, a);
+            }
+        }
+    }
+
     fn glyph(&mut self, at: Area, ink: Ink) {
         let (l, t, r, b) = at;
         let (w, h) = ((r - l) as f32, (b - t) as f32);
@@ -275,6 +318,14 @@ impl Surface {
             '▀' => {
                 let c = premultiplied(ink.fg, 1.0);
                 self.fill((l, t, r, t + (b - t) / 2), c);
+            }
+            '▄' | '▐' | '▌' | '▗' | '▖' | '▝' | '▘' => {
+                let c = if self.ground.is_some_and(|g| channels(g) == ink.fg) {
+                    self.back
+                } else {
+                    self.wash(ink.fg)
+                };
+                self.section(at, ink.ch, c);
             }
             '╲' => {
                 let half = self.thin() as f32 / 2.0;
@@ -551,6 +602,13 @@ fn premultiplied((r, g, b): Rgb, a: f32) -> u32 {
     ((a * 255.0).round() as u32) << 24 | m(r) << 16 | m(g) << 8 | m(b)
 }
 
+/// From the pixel `a` to `b`, both premultiplied.
+fn between(a: u32, b: u32, k: f32) -> u32 {
+    let k = (k * 256.0) as u32;
+    let mix = |s: u32| ((((a >> s) & 0xff) * (256 - k) + ((b >> s) & 0xff) * k) >> 8) << s;
+    mix(24) | mix(16) | mix(8) | mix(0)
+}
+
 /// `fg` with coverage `a` over the pixel `under`.
 fn over(under: u32, fg: Rgb, a: f32) -> u32 {
     let a = (a * 256.0) as u32;
@@ -624,9 +682,14 @@ impl<F: FnMut(&mut Surface)> Backend for Cells<F> {
         let mut title = false;
         for (x, y, c) in content {
             title |= y == 0;
+            if (x, y) == (0, 0) {
+                s.ground = Some(c.bg);
+            }
+            let ground = c.bg == Color::Reset || s.ground.is_none_or(|g| g == c.bg);
             let ink = Ink {
                 ch: c.symbol().chars().next().unwrap_or(' '),
                 fg: channels(c.fg),
+                bg: (!ground).then(|| channels(c.bg)),
                 bold: c.modifier.contains(Modifier::BOLD),
             };
             s.put(x.into(), y.into(), ink);
@@ -748,6 +811,44 @@ mod tests {
         let r = row("╭─ aegis ───╮");
         let (a, b) = title_parts(&r);
         assert_eq!((text(a), text(b)), ("aegis".into(), "".into()));
+    }
+
+    /// A section is lighter than the window, and as translucent as a ground
+    /// can be; its edge covers half a cell.
+    #[test]
+    fn sections_have_their_own_ground() {
+        use crate::theme::palette::FIXED;
+        use crate::ui::{kit::Canvas, panel};
+        let surface = Box::leak(Box::new(std::sync::Mutex::new(Surface::new(0.8))));
+        let (w, h) = Surface::size_for((20, 8), 1.0, false);
+        surface
+            .lock()
+            .unwrap()
+            .layout(w as usize, h as usize, 1.0, false);
+        let mut term = ratatui::Terminal::new(Cells {
+            surface,
+            flush: |_: &mut Surface| {},
+        })
+        .unwrap();
+        term.draw(|f| {
+            let area = f.area();
+            let back = ratatui::style::Style::default().bg(FIXED.layer(0));
+            f.buffer_mut().set_style(area, back);
+            let mut c = Canvas::new(f.buffer_mut(), area);
+            panel::draw(&mut c, (4, 2, 10, 4), FIXED.layer(1), FIXED.layer(0));
+        })
+        .unwrap();
+        let s = surface.lock().unwrap();
+        let at = |col: usize, row: usize, dx: usize, dy: usize| {
+            s.px[(s.oy + (row - 1) * s.ch + dy) * s.w + s.ox + col * s.cw + dx]
+        };
+        let lit = s.wash(channels(FIXED.layer(1)));
+        assert_ne!(lit, s.back);
+        assert_eq!((at(1, 1, 4, 9), at(8, 3, 4, 9)), (s.back, lit));
+        // the top edge, the bottom one, and a corner
+        assert_eq!((at(8, 2, 4, 1), at(8, 2, 4, 18)), (s.back, lit));
+        assert_eq!((at(8, 5, 4, 1), at(8, 5, 4, 18)), (lit, s.back));
+        assert_eq!((at(4, 2, 1, 1), at(4, 2, 8, 18)), (s.back, lit));
     }
 
     #[test]

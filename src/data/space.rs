@@ -97,6 +97,21 @@ pub fn since_yesterday(rows: &[Row], used: u64, now: i64) -> Option<i64> {
     Some(used as i64 - (day.space.total - day.space.free) as i64)
 }
 
+/// What could be used one, two… days before `now`, up to `days`, each at about
+/// this time of its day; `None` when nothing was noted then.
+pub fn days_before(rows: &[Row], now: i64, days: i64) -> Vec<Option<u64>> {
+    const HOUR: i64 = 3600;
+    let near = |k: i64| {
+        let ages = (24 * k - 4) * HOUR..(24 * k + 20) * HOUR;
+        rows.iter()
+            .filter(|r| ages.contains(&(now - r.t)))
+            .min_by_key(|r| (now - r.t - 24 * k * HOUR).abs())
+    };
+    (1..=days)
+        .map(|k| near(k).map(|r| r.space.available))
+        .collect()
+}
+
 #[cfg(not(windows))]
 mod os {
     use crate::hw::Space;
@@ -156,6 +171,23 @@ mod tests {
                 available: free,
             },
         }
+    }
+
+    #[test]
+    fn a_day_without_rows_has_nothing_to_say() {
+        let now = 100 * 24 * H;
+        let rows = [
+            row(now - 73 * H, 100, 9),
+            row(now - 70 * H, 100, 8),
+            row(now - 25 * H, 100, 5),
+            row(now - 21 * H, 100, 4),
+            row(now - H, 100, 1),
+        ];
+        assert_eq!(
+            days_before(&rows, now, 4),
+            [Some(5), None, Some(9), None],
+            "the nearest to the same hour"
+        );
     }
 
     #[test]

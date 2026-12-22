@@ -92,6 +92,24 @@ impl Roles {
         self.0[r.idx()] = c;
     }
 
+    /// The ground of a section `n` levels above the screen's own (0).
+    pub fn layer(self, n: usize) -> Color {
+        self.above(self.get(Role::Bg), n.min(5) as f64)
+    }
+
+    /// The ground of what is on `under`, `n` levels up. A level is as easy to
+    /// see in any palette, however light its `Off` is.
+    pub fn above(self, under: Color, n: f64) -> Color {
+        let (bg, off) = (self.get(Role::Bg), self.get(Role::Off));
+        let level = 0.052 / color::apart(bg, off).max(0.052);
+        color::mix(under, off, (level * n).min(0.9))
+    }
+
+    /// The ground of what is chosen, on any layer.
+    pub fn chosen(self) -> Color {
+        color::mix(self.get(Role::Bg), self.get(Role::Accent), 0.24)
+    }
+
     pub fn iter(self) -> impl Iterator<Item = (Role, Color)> {
         Role::ALL.into_iter().map(move |r| (r, self.get(r)))
     }

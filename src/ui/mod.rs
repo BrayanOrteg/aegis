@@ -10,6 +10,7 @@ pub mod halftone;
 pub mod input;
 pub mod kit;
 pub mod menu;
+pub mod panel;
 pub mod tabs;
 pub mod treemap;
 pub mod tween;

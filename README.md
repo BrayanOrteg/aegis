@@ -102,7 +102,7 @@ Disk's are dimmed on Windows, which does not have those screens yet.
 
 Around the eye, the ring (`src/ui/ring.rs`): a quarter for each screen, drawn
 its way. The last ten minutes of the watts in dots, of the CPU's load in a
-line over a grid (a square is a minute by a quarter of the load) and of the
+line under two dotted ones (all of the load, and half) and of the
 GPU's temperature in lamps, each point the highest of its seconds; for the
 disk, blocks: what each kind of file takes in the last scan,
 the largest first, and at the end what is free (without a scan, only used and

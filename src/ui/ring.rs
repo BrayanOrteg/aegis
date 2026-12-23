@@ -39,8 +39,6 @@ const PLANETS: [f64; 4] = [222.0, 318.0, 138.0, 42.0];
 /// Rows of dots and of lamps, and the pieces of a line.
 const DOTS: f64 = 7.0;
 const LAMPS: f64 = 12.0;
-/// The squares behind the line: a quarter of the load by a minute.
-const GRID: (f64, f64) = (10.0, 4.0);
 const PIECES: usize = 240;
 
 /// Oldest first: a height, 0–1, and its colour.
@@ -328,7 +326,7 @@ impl Ring {
                 }
             }
             Graph::Line(_) => {
-                self.grid(spot, q, (t, h, long), cover);
+                self.guides(spot, q, (t, h, long), cover);
                 self.trace(spot, q, (t, h, long), cover);
             }
             Graph::Lamps(v) => {
@@ -368,26 +366,26 @@ impl Ring {
         }
     }
 
-    /// The scope's grid behind the line: all the room it may take, as the
-    /// other graphs show theirs.
-    fn grid(
+    /// Two dotted lines behind the line, as in System's box: all of the load,
+    /// at the top, and half of it.
+    fn guides(
         &self,
         spot: &mut Spot,
         q: &Quarter,
         (t, h, long): (f64, f64, f64),
         cover: &impl Fn(f64) -> f64,
     ) {
-        let inside = (h.min(TALL - h)).min(t.min(1.0 - t) * long);
-        // under a terminal's line it would only make it fat
-        if scope::in_window() {
-            let there = 0.3 * cover(inside + 0.5).clamp(0.0, 1.0);
-            spot.put(there, || self.off(0.4 + 0.3 * q.lit));
-        }
-        let (wide, tall) = (long / GRID.0, TALL / GRID.1);
-        let (x, y) = (t * long / wide, h / tall);
-        let gone = ((x - x.round()).abs() * wide).min((y - y.round()).abs() * tall);
-        let there = cover((0.5 - gone).min(inside + 0.5));
-        spot.put(there, || self.off(0.45 + 0.25 * q.lit));
+        // a terminal's dots are larger
+        let (pitch, r) = if scope::in_window() {
+            (4.0, 0.8)
+        } else {
+            (12.0, 1.5)
+        };
+        let near = if h > TALL * 0.75 { TALL } else { TALL / 2.0 };
+        let n = (long / pitch).round();
+        let x = ((t * n).fract() - 0.5) * long / n;
+        let there = cover(r - x.hypot(h - near));
+        spot.put(there, || self.off(0.8 + 0.2 * q.lit));
     }
 
     /// The line, the ground under it and the dot where it is now. `long` is

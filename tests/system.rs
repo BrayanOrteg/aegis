@@ -634,7 +634,7 @@ fn a_closing_can_be_followed() {
     assert!(s.frames().is_some());
 }
 
-/// An open app's processes go in from it on both sides.
+/// An open app's processes go in from it, and their figures the same way.
 #[test]
 fn the_processes_go_in_with_their_figures() {
     let mut s = system();
@@ -644,7 +644,10 @@ fn the_processes_go_in_with_their_figures() {
     let mut lines = shot.lines().filter(|l| l.contains("RDR2.exe"));
     let (app, process) = (lines.next().unwrap(), lines.next().unwrap());
     let at = |l: &str, what: &str| l[..l.find(what).unwrap()].chars().count();
-    assert_eq!(at(process, "34.4") + 2, at(app, "34.4"));
+    for figure in ["34.4", "3.5 GiB"] {
+        assert_eq!(at(process, figure), at(app, figure) + 2);
+    }
+    assert_eq!(at(process, "92.9"), at(app, "92.9"), "the last one stays");
     assert_eq!(at(process, "20 RDR2.exe"), at(app, "RDR2.exe") + 2);
 }
 

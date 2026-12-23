@@ -1510,10 +1510,15 @@ impl Painter<'_> {
                     _ if k == 0 || row.proc.is_none() => c.role,
                     _ => Role::Dim,
                 };
-                // a process's figures go in from its app's, as its name does
-                let inwards = if row.proc.is_some() { 2 } else { 0 };
                 let n = text.chars().count() as i32;
-                let x = (end - 1 - inwards - n).max(end - c.w);
+                let mut x = end - 1 - n;
+                // a process's figures go in as its name does, but for the last
+                // column, which has the edge beside it
+                if let Some(next) = columns.get(k + 1).filter(|_| row.proc.is_some()) {
+                    let beside = (next.text)(row, last).chars().count() as i32;
+                    let room = next.w - 1 - beside; // up to the next figure
+                    x += (room - 1).clamp(0, 2);
+                }
                 self.cell(x, ry, &text, role, on);
             }
             let rect = self.rect(2, ry, w, 1);

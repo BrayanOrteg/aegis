@@ -223,7 +223,7 @@ draws in its own way: the CPU's line and the GPU's lamps, as in Sensores; the
 RAM, a field of which the used part is lit; and the disk, a wave that goes up by
 what it reads and down by what it writes. No disk says how fast it can be, so
 its wave is full at the most of these ten minutes (10 MB/s at least). The
-processes of an open app go in from it, names and figures.
+processes of an open app go in from it, names and figures (the last column has no room for it).
 
 "Estado" is `abierta`, or how a closing goes: `cerrando…`, `no responde`. Its
 letters turn when it changes, and the title says which step it is at.

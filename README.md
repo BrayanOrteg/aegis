@@ -51,14 +51,14 @@ nothing), `c` switches fixed ↔ dynamic colours, `r` re-reads the data now,
 On Sensores, `←` `→` go from the CPU to the GPU when both do not fit, and
 `r` also reads the hardware now.
 
-On Sistema, `←` `→` choose the box that orders the list, `↑` `↓` (and
-`PgUp` `PgDn` `Home` `End`) the app, `Enter` shows its processes or hides
-them, and `/` searches. While the search is being written every key is text,
-digits and `q` too: `Enter` keeps it, `Esc` clears it. `Esc` undoes the
-search, then the open app, then the box, and then goes Home. `x` closes the
-app, after asking ("Closing an app", below). In its dialog `←` `→` or `Tab`
-choose, `Enter` or a click on a button answers, `Esc` or a click out of it is
-a no, and no other key does anything.
+On Sistema, `←` `→` choose the box that orders the list, `↑` `↓` (and `PgUp`
+`PgDn` `Home` `End`) the app; one by one, as with the wheel, the first follows
+the last. `Enter` shows its processes or hides them, and `/` searches. While
+the search is being written every key is text, digits and `q` too: `Enter`
+keeps it, `Esc` clears it. `Esc` undoes the search, then the open app, then the
+box, and then goes Home. `x` closes the app, after asking ("Closing an app",
+below). In its dialog `←` `→` or `Tab` choose, `Enter` or a click on a button
+answers, `Esc` or a click out of it is a no, and no other key does anything.
 
 On Disco, `←` `→` go from one view to the next (folders, kinds, what grew),
 `↑` `↓` (and `PgUp` `PgDn` `Home` `End`) choose a line, and `Enter` goes into
@@ -90,7 +90,7 @@ move into a redraw, and the eye follows the selection.
 The eye looks at what was used last, the pointer or the selection, and
 after 3 s without either it goes back to its resting look. It moves at most
 20 frames a second, paced like the panel's wave, and draws nothing while
-still. From 84×24 the eye sits between the destinations; smaller, they are
+still. From 84×24 the eye sits inside the ring; smaller, the destinations are
 a list under a small eye; smaller still, the list alone (from 30×8). The
 sigil needs an eye of 23×7 cells to read: with less, the pupil is a red disc.
 The eye is Lelouch's: a heavy lid with its lashes, the fold over it in
@@ -99,6 +99,25 @@ It is a pure drawing (`src/ui/eye.rs`), and all its colors are its own, like
 the cat's orange: `c` does not change them. The figures are the watts,
 the CPU's load, the GPU's temperature and how full the disk is; System's and
 Disk's are dimmed on Windows, which does not have those screens yet.
+
+Around the eye, the ring (`src/ui/ring.rs`): a quarter for each screen, drawn
+its way. The last ten minutes of the watts in dots, of the CPU's load in a
+line under two dotted ones (all of the load, and half) and of the
+GPU's temperature in lamps, each point the highest of its seconds; for the
+disk, blocks: what each kind of file takes in the last scan,
+the largest first, and at the end what is free (without a scan, only used and
+free). The chosen quarter is lit, in a quarter of a second, and its figure is
+large under the eye; the others are dimmed, each with its figure beside its
+name and a small planet that fills with it. A click on a quarter, on its
+planet or on its name opens the screen. The window draws the ring on its own
+pixels, and the terminal in braille.
+
+The first time the window is seen, the eye wakes: it opens, light closes on
+its pupil, the Geass unfolds from a slit in it and flies at you, its wings
+out of the window before its point, and the quarters of the ring (in the
+list, its rows) open as they obey. 3.1 s, once each time aegis-app starts.
+Any key, click or wheel skips it and does what it does; moving the pointer
+does not.
 
 ## Energy totals and money (COP)
 
@@ -167,8 +186,20 @@ a value that cannot be read is `—`, never 0. When the hardware stops
 answering, the box says since when and the watts go on, because another
 thread reads them; the watts come from the sampler's CSV, never from here.
 
-Temperatures turn to a warning at 80 °C and critical at 90 °C, 10 °C more for
-the hottest spot and the memory. With several AMD GPUs it shows the one with
+Every sensor has a box of its own, and each side a way to draw: the CPU is an
+oscilloscope, a line with its colour fading under it, and the GPU an equaliser,
+columns of small lamps. Each point is the highest of its seconds, so a short
+peak keeps its height. The window draws the line smooth and each lamp; a
+terminal gets the line in braille dots and whole bars. The memories are a field,
+of which the used part is lit.
+
+The two temperatures move by themselves, like the watts of Energía: a ripple
+over the curve, larger and faster the hotter it is. The figure is the reading;
+the ripple is only on the drawing. Each thread has a bar, its load and its clock; from 60×21, where the bars do not fit,
+only the figures.
+
+Temperatures have the colours of the watts: they change at 50, 65, 80 (warning)
+and 90 °C (critical), 10 °C more for the hottest spot and the memory. With several AMD GPUs it shows the one with
 the most memory; NVIDIA and Intel cards are not read yet.
 
 | value | on Linux | on Windows |
@@ -186,7 +217,7 @@ shows its busiest engine instead, and reads a few points less at idle (6 for
 
 The memory clock is the one LACT and AMD's own program show: for GDDR6,
 twice the Linux kernel's figure.
-Beside the VRAM is its bandwidth, `~148 de 322 GB/s`: how busy the card says
+`Banda` is the VRAM's bandwidth, `~148 de 322 GB/s`: how busy the card says
 its memory is, times what that memory can move at its present clock. It is an
 estimate, the card does not count the bytes.
 
@@ -197,8 +228,16 @@ old. `aegis --sensors` prints each value and where it came from.
 
 ## Sistema
 
-Four boxes (CPU, GPU, RAM, disk) with their last ten minutes, over a list
-with one row per app. Full from 92×27; from 60×21 the boxes are one line.
+Four boxes (CPU, GPU, RAM, disk) over a list with one row per app. Full from
+92×27; from 60×21 the boxes are one line. Each box
+draws in its own way: the CPU's line and the GPU's lamps, as in Sensores; the
+RAM, a field of which the used part is lit; and the disk, a wave that goes up by
+what it reads and down by what it writes. No disk says how fast it can be, so
+its wave is full at the most of these ten minutes (10 MB/s at least). The
+processes of an open app go in from it, names and figures (the last column has no room for it).
+
+"Estado" is `abierta`, or how a closing goes: `cerrando…`, `no responde`. Its
+letters turn when it changes, and the title says which step it is at.
 The last row is always "otros / sin acceso": each total minus the rows, never
 under zero, so a column adds up to what its box says.
 
@@ -270,7 +309,12 @@ chosen.
 
 The free space on top, with what changed since yesterday (from `space.tsv`, no
 scan needed), and under it the last scan in three views. From 60×21 (with the
-tab bar); from 92 columns with a bar for each line's share.
+tab bar). From 92 columns, a map of the same lines beside the list, and the
+free space of the last days, one line each, where there is height for it. In
+the map a box's area is its size; the smallest are drawn somewhat larger, to
+be seen, and the figures are exact. While a scan runs a floppy takes the
+map's place: its tracks fill with the approximate percentage, they are not
+the disk's own.
 
 - **Carpetas**: the folders, the largest first. "lo demás" is what has no line
   of its own: files under 100 MB and folders under 1 MB.
@@ -330,6 +374,11 @@ shows (`src/visibility.rs` listens to niri's event stream). Elsewhere (tmux,
 ssh, other compositors) only with focus. Out of sight nothing moves; a
 hidden window keeps new data without drawing it, and draws once when it is
 seen again. Where aegis cannot know (`Seen::Unknown`), it draws new data.
+
+On Sensores the temperatures' ripple moves, seven to ten frames a second.
+Sistema and Disco move only when something changes, for half a second at most
+(the boxes' drawings rise when Sistema opens, a state's letters turn, the map goes into
+a folder), and Disco while a scan runs. The mini mode never does.
 
 ## The window
 
@@ -466,9 +515,12 @@ MIT (`LICENSE`).
 
 ## Credits
 
-The three screens are adapted from ascii-magic-art (MIT, © 2026 ASCII Magic):
-smart-home-panel, calendar-month and star-history-climb. The originals, license
-and attribution are in `vendor/ascii-magic/`.
+The screens are adapted from ascii-magic-art (MIT, © 2026 ASCII Magic):
+smart-home-panel, calendar-month and star-history-climb in Energía;
+chiptune-tracker, departures-hall-board and blue-green-deploy in Sistema;
+cpu-cores, oscilloscope-morph, graphic-eq-peak-hold and core-memory-plane in
+Sensores; polar-clock in Inicio; treemap-shuffle and floppy-drive-read in Disco. The
+originals, license and attribution are in `vendor/ascii-magic/`.
 
 ## The pruner's 3-day case
 
@@ -499,21 +551,23 @@ Each screen is reached with its key first. Measured 2026-12-21:
 
 | view | 100×30 | 281×64 | limit |
 |---|---|---|---|
-| Home, eye still | 0.07 | 0.08 | 1 |
+| Home, eye still | 0.08 | 0.12 | 1 |
 | panel | 0.39 | 0.85 | 1 |
 | panel, out of sight | 0.06 | 0.08 | 0.1 |
 | calendar, day | 0.22 | 0.60 | 1 |
 | calendar, month | 0.06 | 0.62 | 1 |
 | chart | 0.09 | 0.16 | 1 |
-| Sensors | 0.10 | 0.11 | 1 |
-| System | 0.56 | 0.58 | 2 |
-| System, the disk's box | 0.51 | 0.53 | 2 |
+| Sensors | 0.32 | 0.87 | 1 |
+| System | 0.95 | 0.99 | 2 |
+| System, the disk's box | 1.02 | 1.04 | 2 |
 | Disk | 0.04 | 0.09 | 1 |
 
 PASS (RSS 7–10 MB, 13 on Disk). A scan has no limit: it runs apart, with the
 lowest priority. The time is the process's CPU clock, to the nanosecond:
 `/proc`'s count is in 10 ms ticks, and one tick in 30 s is a third of the
-out of sight limit. System was also measured with 16 compilers running at
+out of sight limit. Home's, Sensors' and System's rows are of 2026-12-22, System's with 566 processes open:
+its cost is reading them, and the version before its meters cost the same
+that day. With fewer it was 0.56 %, and it was also measured with 16 compilers running at
 once, which start and end all the time: 0.75–0.85 %.
 
 The calendar's cost is the cat; at 100×30 the month view
@@ -521,9 +575,10 @@ has no room for it. `Pacer` (`src/app.rs`) measures each frame of the
 panel's wave and of Home's eye and slows them to stay near 0.8 % of a core,
 between 20 and 12 fps; `AEGIS_FPS` (1–60) fixes the rate instead. A
 terminal sends no pointer moves, so a moving eye is not in the table: drawn
-in-process, a frame takes 0.10 ms at 112×35 (0.2 % at 20 fps) and 0.55 ms
-at 281×64 (1.1 % at 20 fps, which the pacer brings to 0.8 %), and only
-while it moves.
+by the window, a frame takes 0.7 ms at 112×35 and 1.4 ms at 281×64, which
+the pacer brings to 12 fps (0.8 and 1.7 % of a core), and only while it
+moves. Choosing another quarter paints two of them again for a quarter of a
+second, at 10 to 16 ms a frame; new data, every 2 s, about 4 to 6 ms.
 
 `bash tools/selfcost.sh --app hidden` (or `shown`, or `system`) measures the `aegis-app`
 already running, for as long as `SECS`, without touching it; the mini window

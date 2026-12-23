@@ -2,7 +2,15 @@
 //! three views: by folders, by kinds of file, and what grew.
 //!
 //! The scans come from the disk's thread (`disk::run`). `s` starts one, in a
-//! process of its own, or cancels it. Nothing here moves by itself.
+//! process of its own, or cancels it.
+//!
+//! Where there is room the list has a map beside it (`ui::treemap`): a box
+//! for each line, as large as its share, with what is inside. Going into a
+//! folder its map grows out of its box, once and fast. While a scan runs, a
+//! floppy takes the map's place and says how far it is.
+//!
+//! Each of these is a section with its own ground (`ui::panel`), and so are
+//! the map's boxes: what is chosen is the only one with the accent's.
 
 use super::sensors::{DASH, gib};
 use super::system::size;
@@ -14,15 +22,20 @@ use crate::disk::run::{Ask, End, Found, Report, Unsaved, Walking};
 use crate::disk::{Scan, What};
 use crate::hw::{Hardware, Space};
 use crate::modules::energy::live;
+use crate::theme::color::mix;
 use crate::theme::{Role, Roles};
 use crate::ui::es;
 use crate::ui::kit::{Canvas, Line, fit};
+use crate::ui::treemap;
+use crate::ui::tween::Tween;
+use crate::ui::{floppy, halftone, panel};
 use chrono::{TimeZone, Utc};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Smallest area drawn (the tab bar takes one more row).
@@ -31,6 +44,21 @@ pub const MIN_H: u16 = 20;
 /// The list grows no wider: the eye would lose the row on its way to the
 /// numbers.
 const LIST_W: i32 = 120;
+/// From here the map fits beside the list.
+const MAP: (i32, i32) = (92, 24);
+/// The list counts the files from this width.
+const FILES_W: i32 = 56;
+/// Frames a second of a running scan, and of what lasts an instant.
+const SCAN_FPS: f64 = 10.0;
+const QUICK_FPS: f64 = 30.0;
+/// A scan ends all at once, often from its half: the time the floppy takes to
+/// fill in what was left, in seconds. The new list does not wait for it.
+const CLOSING: f64 = 0.2;
+/// How far behind the scan's own count the one on screen goes, in seconds, to
+/// move and not jump.
+const EASE: f64 = 0.15;
+/// Days in the table of free space.
+const DAYS: i64 = 7;
 /// Seconds between two looks at `space.tsv` while the screen is up; it has a
 /// new row as often.
 const EVERY: f64 = 600.0;
@@ -82,6 +110,8 @@ struct Layout {
     hits: Vec<(Rect, Hit)>,
     /// Rows that fit.
     page: usize,
+    /// The map's boxes, the place of each on it and its first line.
+    tiles: Vec<(treemap::View, Range<usize>)>,
 }
 
 /// A line of the list.
@@ -116,7 +146,50 @@ pub struct Disk {
     order: Option<Ask>,
     /// When the thread was last asked to load, on the app's clock.
     asked: Option<f64>,
+    /// It was asked to for Home.
+    told: bool,
     layout: RefCell<Layout>,
+    /// The map changes, and the part of it that was on screen before.
+    turn: Tween,
+    from: From,
+    /// The animation clock, for a running scan.
+    clock: f64,
+    /// How far the scan is on screen, in %.
+    done: Option<f64>,
+    closing: Closing,
+}
+
+/// The end of a scan, for the eye.
+#[derive(Debug)]
+struct Closing {
+    fill: Tween,
+    /// Where it was, in %, and its last count.
+    from: f64,
+    last: Walking,
+}
+
+impl Default for Closing {
+    fn default() -> Closing {
+        Closing {
+            fill: Tween::lasting(CLOSING),
+            from: 0.0,
+            last: Walking::default(),
+        }
+    }
+}
+
+/// Where the map comes from.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum From {
+    /// Another map: this one takes its place, dot by dot.
+    #[default]
+    Other,
+    /// The box of the folder just opened, on the map it was in.
+    Box(treemap::View),
+    /// The folder of this name, which filled the map.
+    Inside(String),
+    /// The floppy of a scan that ended.
+    Floppy,
 }
 
 impl Disk {
@@ -130,9 +203,57 @@ impl Disk {
         self.found.as_ref()?.as_ref()?.growth[i].as_ref()
     }
 
+    /// Seconds between the frames it needs now, if it needs any.
+    pub fn frames(&self) -> Option<f64> {
+        if self.turn.running() || self.closing.fill.running() {
+            return Some(1.0 / QUICK_FPS);
+        }
+        self.scanning().then_some(1.0 / SCAN_FPS)
+    }
+
+    /// Moves what moves to clock time `t`.
+    pub fn animate(&mut self, t: f64) {
+        let passed = (t - self.clock).clamp(0.0, 0.5);
+        self.clock = t;
+        self.turn.step(t);
+        if self.closing.fill.running() {
+            self.closing.fill.step(t);
+            let from = self.closing.from;
+            self.done = Some(from + (100.0 - from) * self.closing.fill.part());
+            if !self.closing.fill.running() {
+                self.done = None;
+                self.change(From::Floppy);
+                self.turn.step(t);
+            }
+        } else if let Some(p) = self.progress() {
+            let at = self.done.unwrap_or(0.0);
+            // never back, even if the count to reach was corrected
+            self.done = Some(at + (p - at).max(0.0) * (1.0 - (-passed / EASE).exp()));
+        }
+    }
+
+    /// The scan the screen shows: the one running, or the end of the last.
+    fn on_floppy(&self) -> Option<Walking> {
+        let closing = self.closing.fill.running().then_some(self.closing.last);
+        self.walking.or(closing)
+    }
+
+    fn change(&mut self, from: From) {
+        self.from = from;
+        self.turn.start();
+    }
+
     /// It was just opened and has nothing to show yet.
     pub fn waiting(&self) -> bool {
         self.found.is_none()
+    }
+
+    /// What the last scan found of each kind, in bytes, the largest first.
+    pub fn kinds(&self) -> Vec<u64> {
+        let mut all = self.scan().map_or(Vec::new(), |s| s.kinds.to_vec());
+        all.retain(|&b| b > 0);
+        all.sort_by_key(|&b| std::cmp::Reverse(b));
+        all
     }
 
     pub fn scanning(&self) -> bool {
@@ -142,6 +263,11 @@ impl Disk {
     /// What the disk's thread has to be told, once.
     pub fn order(&mut self) -> Option<Ask> {
         self.order.take()
+    }
+
+    /// Home needs the last scan too, but once is enough.
+    pub fn due_at_home(&mut self) -> bool {
+        self.waiting() && !std::mem::replace(&mut self.told, true)
     }
 
     /// Whether to load now, at `t` on the app's clock: just on screen, or
@@ -168,7 +294,14 @@ impl Disk {
             }
             Report::Walking(w) => self.walking = Some(w),
             Report::Ended(end) => {
-                self.walking = None;
+                let last = self.walking.take();
+                if let Some(last) = last.filter(|_| matches!(end, End::Saved | End::Unsaved(_))) {
+                    self.closing.last = last;
+                    self.closing.from = self.done.unwrap_or(0.0);
+                    self.closing.fill.start();
+                } else {
+                    self.done = None;
+                }
                 self.end = (end != End::Saved).then_some(end);
             }
             Report::Found(found) => {
@@ -274,6 +407,8 @@ impl Disk {
             Ask::Cancel
         } else {
             self.walking = Some(Walking::default());
+            self.done = None;
+            self.closing = Closing::default();
             Ask::Scan
         });
         Action::Redraw
@@ -283,14 +418,24 @@ impl Disk {
         let at = self.view as usize;
         match at.checked_add_signed(by).and_then(|i| View::ALL.get(i)) {
             Some(&v) => {
-                self.view = v;
+                self.set_view(v);
                 Action::Redraw
             }
             None => Action::None,
         }
     }
 
+    fn set_view(&mut self, v: View) {
+        if self.view != v {
+            self.view = v;
+            self.change(From::Other);
+        }
+    }
+
     fn set_period(&mut self, p: Period) -> Action {
+        if self.period != p {
+            self.change(From::Other);
+        }
         self.period = p;
         self.at[View::Growth as usize] = 0;
         Action::Redraw
@@ -314,6 +459,12 @@ impl Disk {
         match row {
             Row::Node(i) if matches!(scan.nodes[i].what, What::Folder { .. }) => {
                 let name = scan.nodes[i].name.clone();
+                let at = self.at[View::Folders as usize];
+                let layout = self.layout.borrow();
+                let tile = layout.tiles.iter().find(|t| t.1.contains(&at));
+                let from = tile.map_or(From::Other, |t| From::Box(t.0));
+                drop(layout);
+                self.change(from);
                 self.path.push(name);
                 self.at[View::Folders as usize] = 0;
             }
@@ -321,7 +472,7 @@ impl Disk {
                 let (mut path, file) = (b.path.clone(), b.file);
                 let name = if file { path.pop() } else { None };
                 self.path = path;
-                self.view = View::Folders;
+                self.set_view(View::Folders);
                 self.at[View::Folders as usize] = 0;
                 if let Some(name) = name {
                     self.select_name(&name);
@@ -346,8 +497,9 @@ impl Disk {
     /// it was.
     fn up_to(&mut self, level: usize) {
         if level < self.path.len() {
-            let from = self.path.split_off(level);
+            let mut from = self.path.split_off(level);
             self.select_name(&from[0]);
+            self.change(From::Inside(from.swap_remove(0)));
         }
     }
 
@@ -363,7 +515,7 @@ impl Disk {
         let hit = layout.hits.iter().find(|h| h.0.contains(at)).map(|h| h.1);
         drop(layout);
         match hit {
-            Some(Hit::View(v)) => self.view = v,
+            Some(Hit::View(v)) => self.set_view(v),
             Some(Hit::Period(p)) => {
                 self.set_period(p);
             }
@@ -395,6 +547,19 @@ impl Disk {
     fn since_yesterday(&self, space: Option<Space>, now: i64) -> Option<i64> {
         let s = space?;
         space::since_yesterday(&self.space, s.total.saturating_sub(s.free), now)
+    }
+
+    /// The free space now and on the days before, as many as `room` lines
+    /// take. Nothing when there is no day to compare with.
+    fn days(&self, space: Option<Space>, now: i64, room: i32) -> Vec<Option<u64>> {
+        let before = space::days_before(&self.space, now, DAYS.min(i64::from(room) - 1));
+        let known = before.iter().rposition(Option::is_some);
+        match (space, known) {
+            (Some(s), Some(last)) => std::iter::once(Some(s.available))
+                .chain(before[..=last].iter().copied())
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// The always-on-top window. 30 columns.
@@ -453,17 +618,103 @@ impl Disk {
             layout: Layout::default(),
         };
         p.frame(w, h, &live::clock(ctx));
-        let lw = (w - 4).min(LIST_W);
-        let now = ctx.now.timestamp();
-        p.space(self, hw.fresh(now).and_then(|s| s.space), lw);
-        p.state(self, 3, lw);
-        p.views(self, 5, lw);
-        // two lines of notes under the list, where there is room for them
+        // two lines of notes under the sections, where there is room for them
         let notes = if h >= 24 { 2 } else { 1 };
-        p.list(self, 6, lw, h - 8 - notes);
-        p.notes(self, h - 1 - notes, notes, lw);
+        // the sections' first row and last, edges included
+        let (top, bottom) = (4, h - 2 - notes);
+        // the list keeps what it needs, the map gets the rest
+        let floppy = self.on_floppy().is_some();
+        let map = w >= MAP.0 && h >= MAP.1 && (self.scan().is_some() || floppy);
+        let (lw, wide) = if map {
+            let share = if self.view == View::Growth { 50 } else { 45 };
+            (((w - 4) * share / 100).clamp(40, 64), w - 4)
+        } else {
+            let all = (w - 4).min(LIST_W);
+            (all, all)
+        };
+        let space = hw.fresh(ctx.now.timestamp()).and_then(|s| s.space);
+        p.space(self, space, wide);
+        p.state(self, 3, wide);
+        let mut room = bottom - top - 3;
+        let days = if map {
+            let spare = room - self.rows().len() as i32;
+            self.days(space, ctx.now.timestamp(), spare - 3)
+        } else {
+            Vec::new()
+        };
+        if !days.is_empty() {
+            let used = days.len() as i32 + 3;
+            room -= used;
+            p.panel((1, bottom + 1 - used, lw + 2, used));
+            p.free(&days, bottom + 2 - used, lw);
+        }
+        p.panel((1, top, lw + 2, room + 4));
+        let x = p.views(self, top + 1);
+        p.list(self, top + 2, lw, room);
+        if map {
+            let left = lw + 4;
+            p.panel((left, top, w - 1 - left, bottom + 1 - top));
+            let title = if floppy { "Escaneo" } else { "Mapa" };
+            let x = p.text_b(left + 2, top + 1, title, Role::Fg);
+            p.about(self, x + 2, top + 1, w - 3);
+        } else {
+            p.about(self, x + 1, top + 1, 2 + lw - 1);
+        }
+        p.notes(self, h - 1 - notes, notes, wide, lw < FILES_W);
         p.keys(self, w, h);
-        *self.layout.borrow_mut() = p.layout;
+        let mut layout = p.layout;
+        if map {
+            let x = lw + 5;
+            let place = Rect::new(
+                area.x + x as u16,
+                area.y + top as u16 + 2,
+                (w - 2 - x) as u16,
+                (bottom - top - 2) as u16,
+            );
+            let (roles, k) = (ctx.theme.roles(), self.turn.k());
+            let wipe = k < 1.0 && matches!(self.from, From::Other | From::Floppy);
+            let ended = wipe && self.from == From::Floppy;
+            let buf = f.buffer_mut();
+            let all = (0, 0, i32::from(place.width), i32::from(place.height));
+            if floppy || ended {
+                let done = self.done.or_else(|| self.progress());
+                let done = if ended {
+                    Some(1.0)
+                } else {
+                    done.map(|p| p / 100.0)
+                };
+                floppy::draw(&mut Canvas::new(buf, place), all, roles, done, self.clock);
+            }
+            if !floppy {
+                // what the map has not reached yet, from the first corner to
+                // the last
+                let (w, h) = (f64::from(place.width), f64::from(place.height));
+                let far = |p: &Position| {
+                    let (x, y) = (f64::from(p.x - place.x), f64::from(p.y - place.y));
+                    (x + 2.0 * y) / (w + 2.0 * h) > k
+                };
+                let old: Vec<_> = place
+                    .positions()
+                    .filter(|p| wipe && far(p))
+                    .map(|p| (p, buf[p].clone()))
+                    .collect();
+                if ended {
+                    let blank = Style::default().bg(roles.layer(1));
+                    Canvas::new(buf, place).fill(0, 0, all.2, all.3, ' ', blank);
+                }
+                let mut m = Map {
+                    c: Canvas::new(buf, place),
+                    roles,
+                    w: all.2,
+                    h: all.3,
+                };
+                m.draw(self, place, &mut layout);
+                for (p, cell) in old {
+                    buf[p] = cell;
+                }
+            }
+        }
+        *self.layout.borrow_mut() = layout;
     }
 }
 
@@ -545,6 +796,243 @@ fn tail(text: &str, n: usize) -> String {
     format!("…{kept}")
 }
 
+/// The map of what the list has.
+struct Map<'a> {
+    c: Canvas<'a>,
+    roles: Roles,
+    w: i32,
+    h: i32,
+}
+
+/// What a box says of itself.
+struct Label {
+    name: String,
+    lines: Vec<(String, Role)>,
+    /// A folder of the scan, whose own map goes inside.
+    folder: Option<usize>,
+}
+
+impl Map<'_> {
+    fn st(&self, r: Role) -> Style {
+        Style::default().fg(self.roles.get(r))
+    }
+
+    fn draw(&mut self, d: &Disk, place: Rect, layout: &mut Layout) {
+        let Some(scan) = d.scan() else {
+            return;
+        };
+        let rows = d.rows();
+        let weight = |r: &Row| match *r {
+            Row::Node(j) => scan.nodes[j].bytes,
+            Row::Rest(b) | Row::Kind(_, b) => b,
+            Row::Grew(b) => b.grew,
+        };
+        // "lo demás" is last in the list, and has its own place here
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        order.sort_by_key(|&i| (std::cmp::Reverse(weight(&rows[i])), i));
+        let weights: Vec<f64> = order.iter().map(|&i| weight(&rows[i]) as f64).collect();
+        let total = weights.iter().sum::<f64>().max(1.0);
+        let tiles = treemap::tiles(&weights, self.w, self.h);
+
+        let k = d.turn.k();
+        let from = match &d.from {
+            From::Box(v) => Some(treemap::inside(*v)),
+            From::Inside(name) => tiles.iter().find_map(|t| {
+                let row = rows.get(order[t.of.start])?;
+                let it = matches!(*row, Row::Node(j) if scan.nodes[j].name == *name);
+                it.then(|| treemap::view_of(t, self.w, self.h))
+            }),
+            From::Other | From::Floppy => None,
+        };
+        let view = from.map_or(treemap::ALL, |v| treemap::between(v, treemap::ALL, k));
+
+        let at = d.at[d.view as usize].min(rows.len().saturating_sub(1));
+        for t in &tiles {
+            let of = &order[t.of.clone()];
+            let on = of.contains(&at);
+            let bytes: f64 = weights[t.of.clone()].iter().sum();
+            let label = match of {
+                [i] => label(d, scan, &rows[*i], bytes / total, t.w - 4),
+                _ => Label {
+                    name: format!("{} más", of.len()),
+                    lines: vec![(size(bytes as u64), Role::Dim)],
+                    folder: None,
+                },
+            };
+            let (x, y, w, h) = treemap::seen(t, view, self.w, self.h);
+            self.tile((x, y, w, h), &label, bytes / total, on, scan);
+            // what a click reaches: the box where it ends
+            let rect = Rect::new(
+                place.x + t.x as u16,
+                place.y + t.y as u16,
+                t.w as u16,
+                t.h as u16,
+            );
+            let row = if on { at } else { of[0] };
+            layout.hits.push((rect, Hit::Row(row)));
+            let home = treemap::view_of(t, self.w, self.h);
+            let (first, last) = (of[0], of[of.len() - 1]);
+            layout
+                .tiles
+                .push((home, first.min(last)..first.max(last) + 1));
+        }
+    }
+
+    /// One box: its name and figures, and either its own map or dots, denser
+    /// the larger its share.
+    fn tile(
+        &mut self,
+        (x, y, w, h): (i32, i32, i32, i32),
+        label: &Label,
+        share: f64,
+        on: bool,
+        scan: &Scan,
+    ) {
+        let (at, under) = ((x, y, w, h), self.roles.layer(1));
+        let ground = if on {
+            let two = self.roles.chosen_box();
+            panel::rimmed(&mut self.c, at, two, under);
+            two.1
+        } else {
+            let ground = self.roles.layer(2);
+            panel::draw(&mut self.c, at, ground, under);
+            ground
+        };
+        let room = (w - 4).max(0) as usize;
+        if room == 0 || h < 3 {
+            return;
+        }
+        let name = if on { Role::Accent } else { Role::Fg };
+        let name = self.st(name).add_modifier(Modifier::BOLD);
+        let put = |c: &mut Canvas, row: i32, text: &str, st: Style| {
+            c.text(x + 1, y + row, &format!(" {} ", fit(text, room)), st);
+        };
+        put(&mut self.c, 1, &label.name, name);
+        let fits = (h - 3).max(0) as usize;
+        // a box of one line has its size at the right
+        if let (0, Some((text, role))) = (fits, label.lines.first()) {
+            let size = text.split(" · ").next().unwrap_or(text);
+            let n = size.chars().count() as i32;
+            if label.name.chars().count() as i32 + n + 2 <= w - 4 {
+                let st = self.st(*role);
+                self.c.text(x + w - 2 - n, y + 1, size, st);
+            }
+        }
+        for (row, (text, role)) in (2..).zip(label.lines.iter().take(fits)) {
+            if text.chars().count() <= room {
+                let st = self.st(*role);
+                put(&mut self.c, row, text, st);
+            }
+        }
+        let used = 2 + label.lines.len().min(fits) as i32;
+        let rest = (x + 1, y + used, w - 2, h - used - 1);
+        let inside = label
+            .folder
+            .is_some_and(|folder| self.inner(scan, folder, rest, 1, (ground, self.roles.layer(2))));
+        if !inside {
+            self.dots(rest, share, ground);
+        }
+    }
+
+    /// The ground of what has nothing more to show, a cell from its edges.
+    fn dots(&mut self, (x, y, w, h): (i32, i32, i32, i32), share: f64, ground: Color) {
+        let ink = mix(ground, self.roles.get(Role::Off), 0.55);
+        let glyph = halftone::dot(0.15 + 0.5 * share);
+        let st = Style::default().fg(ink);
+        self.c.fill(x + 1, y, w - 2, h, glyph, st);
+    }
+
+    /// The boxes in a folder's box: what is in it, without figures, and in
+    /// the large ones what is in those. False when there is no room for them.
+    fn inner(
+        &mut self,
+        scan: &Scan,
+        folder: usize,
+        (x, y, w, h): (i32, i32, i32, i32),
+        depth: i32,
+        // what is under the boxes, and the layer they are one above
+        (under, layer): (Color, Color),
+    ) -> bool {
+        if w < 2 * treemap::MIN.0 * depth || h <= treemap::MIN.1 * depth || depth > 3 {
+            return false;
+        }
+        let mut nodes: Vec<usize> = scan.children(folder).collect();
+        nodes.sort_by_key(|&i| (std::cmp::Reverse(scan.nodes[i].bytes), i));
+        let mut weights: Vec<f64> = nodes.iter().map(|&i| scan.nodes[i].bytes as f64).collect();
+        let rest = scan.nodes[folder].bytes as f64 - weights.iter().sum::<f64>();
+        let at = weights.partition_point(|&v| v >= rest);
+        if rest > 0.0 {
+            weights.insert(at, rest);
+            nodes.insert(at, usize::MAX);
+        }
+        let whole = weights.iter().sum::<f64>().max(1.0);
+        // between the box's own name and what is dim: its ground is lighter
+        let text = mix(self.roles.get(Role::Dim), self.roles.get(Role::Fg), 0.3);
+        let text = Style::default().fg(text);
+        // the same whether the box they are in is chosen or not
+        let ground = self.roles.above(layer, 1.2);
+        let tiles = treemap::tiles(&weights, w, h);
+        for t in &tiles {
+            let all = (x + t.x, y + t.y, t.w, t.h);
+            panel::draw(&mut self.c, all, ground, under);
+            let of = &nodes[t.of.clone()];
+            let name = match of {
+                [usize::MAX] => "lo demás".into(),
+                [i] => scan.nodes[*i].name.clone(),
+                _ => format!("{} más", of.len()),
+            };
+            let name = fit(&name, (t.w - 4).max(0) as usize);
+            self.c
+                .text(x + t.x + 1, y + t.y + 1, &format!(" {name} "), text);
+            let place = (x + t.x + 1, y + t.y + 2, t.w - 2, t.h - 3);
+            let inside = matches!(of, [i] if *i != usize::MAX
+                && self.inner(scan, *i, place, depth + 1, (ground, ground)));
+            if !inside {
+                let share = weights[t.of.clone()].iter().sum::<f64>() / whole;
+                self.dots(place, share, ground);
+            }
+        }
+        !tiles.is_empty()
+    }
+}
+
+/// `room`: the cells of a line.
+fn label(d: &Disk, scan: &Scan, row: &Row, share: f64, room: i32) -> Label {
+    let percent = format!("{:.1} %", 100.0 * share);
+    let plain = |name: String, bytes: u64, role: Role| Label {
+        name,
+        lines: vec![(size(bytes), role), (percent.clone(), Role::Dim)],
+        folder: None,
+    };
+    match *row {
+        Row::Node(j) => {
+            let n = &scan.nodes[j];
+            let slash = matches!(n.what, What::Folder { .. });
+            let name = format!("{}{}", n.name, if slash { "/" } else { "" });
+            let mut l = plain(name, n.bytes, Role::Highlight);
+            // in one line, to leave its own map the rest
+            let one = format!("{} · {percent}", size(n.bytes));
+            if one.chars().count() as i32 <= room {
+                l.lines = vec![(one, Role::Highlight)];
+            }
+            l.folder = slash.then_some(j);
+            l
+        }
+        Row::Rest(b) => plain("lo demás".into(), b, Role::Dim),
+        Row::Kind(k, b) => plain(k.name().into(), b, Role::Highlight),
+        Row::Grew(b) => {
+            let name = b.path.last().map_or("/", String::as_str);
+            let mut l = plain(name.into(), b.bytes, Role::Dim);
+            l.lines = vec![
+                (signed(b.grew as i64), Role::Warn),
+                (format!("ahora {}", size(b.bytes)), Role::Dim),
+            ];
+            debug_assert_eq!(d.view, View::Growth);
+            l
+        }
+    }
+}
+
 struct Painter<'a> {
     c: Canvas<'a>,
     roles: Roles,
@@ -586,6 +1074,12 @@ impl Painter<'_> {
             1,
         );
         self.layout.hits.push((rect, hit));
+    }
+
+    /// A section of the screen.
+    fn panel(&mut self, at: (i32, i32, i32, i32)) {
+        let (inner, outer) = (self.roles.layer(1), self.roles.layer(0));
+        panel::draw(&mut self.c, at, inner, outer);
     }
 
     fn frame(&mut self, w: i32, h: i32, clock: &str) {
@@ -639,9 +1133,13 @@ impl Painter<'_> {
 
     /// The scan on screen, or the one that is running.
     fn state(&mut self, d: &Disk, y: i32, w: i32) {
-        if let Some(walking) = d.walking {
-            let x = self.text_b(2, y, "Escaneando", Role::Info);
-            let text = match d.progress() {
+        if let Some(walking) = d.on_floppy() {
+            // it moves, so that nobody takes it for stopped
+            const DOTS: [&str; 8] = ["⣷", "⣯", "⣟", "⡿", "⢿", "⣻", "⣽", "⣾"];
+            let dots = DOTS[(d.clock * SCAN_FPS) as usize % DOTS.len()];
+            self.text(2, y, dots, Role::Highlight);
+            let x = self.text_b(4, y, "Escaneando", Role::Info);
+            let text = match d.done.or_else(|| d.progress()) {
                 Some(p) => format!(
                     " ~{p:.0} % · {} archivos · {}",
                     thousands(walking.files),
@@ -688,16 +1186,16 @@ impl Painter<'_> {
         };
     }
 
-    /// The three views, and what the one on screen is about: its folder, or
-    /// how far back it looks.
-    fn views(&mut self, d: &Disk, y: i32, w: i32) {
+    /// The three views; returns the column after them.
+    fn views(&mut self, d: &Disk, y: i32) -> i32 {
         let mut x = 2;
         for v in View::ALL {
             let label = format!(" {} ", v.name());
             let n = label.chars().count() as i32;
             let st = if v == d.view {
                 self.st(Role::Accent)
-                    .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                    .bg(self.roles.chosen())
+                    .add_modifier(Modifier::BOLD)
             } else {
                 self.st(Role::Dim)
             };
@@ -705,9 +1203,14 @@ impl Painter<'_> {
             self.hit(x, y, n, Hit::View(v));
             x += n + 1;
         }
-        let end = 2 + w;
+        x
+    }
+
+    /// What the view on screen is about, up to the column `end`: its folder,
+    /// or how far back it looks.
+    fn about(&mut self, d: &Disk, x: i32, y: i32, end: i32) {
         match d.view {
-            View::Folders if d.scan().is_some() => self.path(d, x + 1, y, end),
+            View::Folders if d.scan().is_some() => self.path(d, x, y, end),
             View::Growth => {
                 let labels = Period::ALL.map(|p| format!(" {} ", period_name(p)));
                 let all: usize = labels.iter().map(|l| l.chars().count()).sum();
@@ -779,14 +1282,14 @@ impl Painter<'_> {
         // from the right: files, share, its bar, size
         let grown = d.view == View::Growth;
         let bar = if w >= 88 { 20 } else { 0 };
-        let files = if d.view == View::Folders && w >= 72 {
+        let files = if d.view == View::Folders && w >= FILES_W {
             12
         } else {
             0
         };
-        let share = if grown { 0 } else { 8 };
+        let share = if grown { 0 } else { 7 };
         let bar = if grown { 0 } else { bar };
-        let (size_w, grew_w) = (12, if grown { 12 } else { 0 });
+        let (size_w, grew_w) = (11, if grown { 11 } else { 0 });
         let title = match d.view {
             View::Folders => "Nombre",
             View::Kinds => "Tipo",
@@ -859,8 +1362,10 @@ impl Painter<'_> {
                 name = fit(&name, name_w);
             }
             if on {
-                // the window draws no background: a mark, and its own colour
-                self.text_b(2, ry, "›", Role::Accent);
+                let st = Style::default().bg(self.roles.chosen());
+                self.c.fill(2, ry, w, 1, ' ', st);
+                self.text_b(2, ry, "►", Role::Accent);
+                self.text_b(end - 1, ry, "◄", Role::Accent);
                 role = Role::Accent;
             }
             if on {
@@ -903,9 +1408,50 @@ impl Painter<'_> {
         }
     }
 
+    /// The free space now and at this time of the days before: a line each,
+    /// and what it changed since the one under it.
+    fn free(&mut self, days: &[Option<u64>], y: i32, w: i32) {
+        let end = 2 + w;
+        self.text_b(3, y, "Espacio libre", Role::Fg);
+        self.right(end - 1, y, "en un día", Role::Dim);
+        let most = days.iter().flatten().copied().max().unwrap_or(0).max(1);
+        // the name, the bar, the size and the change
+        let (name_w, size_w, change_w) = (12, 10, 11);
+        let bar = w - 2 - name_w - size_w - change_w;
+        for (i, day) in days.iter().enumerate() {
+            let ry = y + 1 + i as i32;
+            let name = match i {
+                0 => "ahora".into(),
+                1 => "ayer".into(),
+                n => format!("hace {n} días"),
+            };
+            self.text(3, ry, &name, if i == 0 { Role::Fg } else { Role::Dim });
+            let Some(free) = *day else {
+                self.text(3 + name_w, ry, "sin datos", Role::Dim);
+                continue;
+            };
+            let role = if i == 0 {
+                Role::Accent
+            } else {
+                Role::ChartFill
+            };
+            self.bar(3 + name_w, ry, bar, free as f64 / most as f64, role);
+            self.right(end - 1 - change_w, ry, &size(free), Role::Fg);
+            if let Some(Some(before)) = days.get(i + 1) {
+                let change = free as i64 - *before as i64;
+                let role = match change {
+                    c if c.abs() < 1 << 30 => Role::Dim,
+                    c if c < 0 => Role::Warn,
+                    _ => Role::Ok,
+                };
+                self.right(end - 1, ry, &signed(change), role);
+            }
+        }
+    }
+
     /// Under the list: what the sizes are, against what is really in use, or
     /// since when it grew; and what the scans take.
-    fn notes(&mut self, d: &Disk, y: i32, lines: i32, w: i32) {
+    fn notes(&mut self, d: &Disk, y: i32, lines: i32, w: i32, files: bool) {
         let Some(Some(found)) = &d.found else {
             return;
         };
@@ -946,6 +1492,15 @@ impl Painter<'_> {
             };
             let text = format!("{n} {what} · {mib:.1} MiB");
             self.text(2, y + 1, &text, Role::Dim);
+            // the list beside the map has no room for them
+            if files
+                && let Some(Row::Node(j)) = d.rows().get(d.at[d.view as usize])
+                && let What::Folder { files } = s.nodes[*j].what
+            {
+                let name = fit(&s.nodes[*j].name, 24);
+                let text = format!("{name}/ · {} archivos", thousands(files));
+                self.right(2 + w, y + 1, &text, Role::Dim);
+            }
         }
     }
 

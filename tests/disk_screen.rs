@@ -2,6 +2,8 @@
 //! and a scan from its start to its end. Drawn from a made-up scan and a
 //! fixed clock.
 
+mod pixels;
+
 use aegis::app::{Action, FrameCtx};
 use aegis::data::space;
 use aegis::disk::growth::growth;
@@ -171,9 +173,9 @@ fn keys(d: &mut Disk, codes: &[KeyCode]) {
 
 /// The line the selection is on, up to its first number.
 fn selected(d: &Disk) -> String {
-    let shot = shot(d, 92, 26);
-    let line = shot.lines().find(|l| l.starts_with("│ ›")).expect("none");
-    let name = line.trim_start_matches("│ ›");
+    let shot = shot(d, 91, 26); // the widest without the map
+    let line = shot.lines().find(|l| l.starts_with("│▐►")).expect("none");
+    let name = line.trim_start_matches("│▐►");
     name.split("  ").next().unwrap().to_string()
 }
 
@@ -350,6 +352,111 @@ fn a_new_scan_keeps_the_place() {
     assert_eq!(selected(&d), "home/");
 }
 
+/// The box that says `text` on the map, at 92×26.
+fn click_box(d: &mut Disk, text: &str, double: bool) -> bool {
+    let shot = shot(d, 92, 26);
+    let find = |l: &str| Some(l[..l.rfind(text)?].chars().count());
+    let hit = shot
+        .lines()
+        .enumerate()
+        .skip(7)
+        .find_map(|(y, l)| Some((find(l).filter(|&x| x > 42)?, y)));
+    let (x, y) = hit.unwrap_or_else(|| panic!("no box {text:?} in\n{shot}"));
+    d.on_click(x as u16, y as u16, double)
+}
+
+#[test]
+fn a_click_on_a_box_is_one_on_its_line() {
+    let mut d = disk();
+    assert!(click_box(&mut d, "usr/", false));
+    assert_eq!(selected(&d), "usr/");
+    assert!(click_box(&mut d, "home/", false));
+    assert!(click_box(&mut d, "home/", true));
+    assert_eq!(selected(&d), "ana/", "twice goes in");
+}
+
+/// Runs what moves, drawing each frame; returns them.
+fn frames(d: &mut Disk) -> Vec<String> {
+    let mut all = Vec::new();
+    for i in 0..60 {
+        if d.frames().is_none() {
+            return all;
+        }
+        d.animate(100.0 + f64::from(i) * 0.05);
+        all.push(shot(d, 92, 26));
+    }
+    panic!("it never ends");
+}
+
+#[test]
+fn the_map_moves_from_one_folder_to_the_next_and_stops() {
+    let mut d = disk();
+    let root = shot(&d, 92, 26);
+    assert_eq!(d.frames(), None, "still until something changes");
+    keys(&mut d, &[KeyCode::Enter]);
+    let end = shot(&d, 92, 26);
+    let seen = frames(&mut d);
+    assert!((3..=9).contains(&seen.len()), "{}", seen.len());
+    assert_ne!(seen[0], end);
+    assert_eq!(seen.last(), Some(&end));
+    keys(&mut d, &[KeyCode::Esc]);
+    assert_eq!(frames(&mut d).last(), Some(&root), "and back");
+    keys(&mut d, &[KeyCode::Down]);
+    assert_eq!(d.frames(), None, "choosing a line is not a change of map");
+    keys(&mut d, &[KeyCode::Right]);
+    assert!(d.frames().is_some());
+}
+
+#[test]
+fn only_a_running_scan_keeps_moving() {
+    let mut d = disk();
+    keys(&mut d, &[KeyCode::Char('s')]);
+    d.animate(1.0);
+    let one = shot(&d, 92, 26);
+    d.animate(1.3);
+    assert_ne!(shot(&d, 92, 26), one);
+    assert!(d.frames().is_some());
+    d.apply(Report::Ended(End::Cancelled));
+    assert_eq!(d.frames(), None);
+}
+
+/// A scan ends at once, often from its half: the floppy fills in what was
+/// left before the map is back, and that takes no more than 0.2 s.
+#[test]
+fn the_end_of_a_scan_can_be_seen() {
+    let mut d = disk();
+    keys(&mut d, &[KeyCode::Char('s')]);
+    d.apply(Report::Walking(Walking {
+        files: 1_000_000,
+        bytes: 207 * GIB,
+        used: 400 * GIB,
+    }));
+    for i in 0..20 {
+        d.animate(1.0 + f64::from(i) * 0.1);
+    }
+    assert!(shot(&d, 92, 26).contains("~50 %"));
+    d.apply(Report::Ended(End::Saved));
+    assert!(!d.scanning(), "another can start already");
+    let mut seen = Vec::new();
+    for i in 0..=6 {
+        d.animate(3.0 + f64::from(i) * 0.033);
+        let text = shot(&d, 92, 26);
+        let percent = text.split('~').nth(1).and_then(|t| t.split(' ').next());
+        seen.extend(percent.and_then(|p| p.parse::<u32>().ok()));
+    }
+    assert!(seen.len() >= 5 && seen.is_sorted(), "{seen:?}");
+    assert!(seen.last() > Some(&90), "{seen:?}");
+    d.animate(3.21);
+    assert!(shot(&d, 92, 26).contains("escaneo: hoy"), "and it is over");
+    assert!(frames(&mut d).last().unwrap().contains("home/"));
+    assert_eq!(d.frames(), None);
+
+    // a cancelled one has no such end
+    keys(&mut d, &[KeyCode::Char('s')]);
+    d.apply(Report::Ended(End::Cancelled));
+    assert_eq!(d.frames(), None);
+}
+
 /// Every size from the smallest up draws, whatever is on screen.
 #[test]
 fn it_draws_at_any_size() {
@@ -362,5 +469,122 @@ fn it_draws_at_any_size() {
                 assert!(text.contains("esc "), "{w}×{h}\n{text}");
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "writes pictures to look at"]
+fn pictures() {
+    let save = |name: &str, d: &Disk, size: (u16, u16)| {
+        pixels::save(name, size, |theme, f| {
+            let ctx = FrameCtx {
+                theme,
+                tariff: &Tariff::default(),
+                now: Utc.timestamp_opt(now(), 0).unwrap(),
+                tz: chrono_tz::UTC,
+                price: Price::default(),
+            };
+            let mut hw = Hardware::default();
+            hw.apply(Sample {
+                t: now(),
+                space: Some(space(25 * GIB)),
+                ..Sample::default()
+            });
+            d.render(f, f.area(), &ctx, &hw);
+        });
+    };
+    let mut d = disk();
+    // a week, with the PC off for a day
+    let week = (0..1008).map(|i| space::Row {
+        t: now() - 7 * DAY + i * 600,
+        space: space((39 - (i as u64 / 130) * 2 + u64::from(i > 500) * 3) * GIB),
+    });
+    let week = week.filter(|r| !(3..4).contains(&((now() - r.t + DAY / 2) / DAY)));
+    d.apply(Report::Space(week.collect()));
+    save("disk-folders", &d, (112, 34));
+    // the scans of this PC, when asked for: they name its folders
+    if let Ok(data) = std::env::var("AEGIS_DATA") {
+        let saved = aegis::disk::store::list(std::path::Path::new(&data));
+        let real = Found::newest(&saved, i64::MAX).map(Arc::new);
+        let mut d = disk();
+        d.apply(Report::Found(real));
+        save("real", &d, (112, 34));
+        keys(&mut d, &[KeyCode::Enter, KeyCode::Enter]);
+        save("real-inside", &d, (200, 55));
+    }
+    save("disk-folders-min", &d, (60, 20));
+    save("disk-folders-92", &d, (92, 26));
+    save("disk-folders-full", &d, (200, 55));
+    keys(&mut d, &[KeyCode::Enter, KeyCode::Enter]);
+    save("disk-inside", &d, (112, 34));
+    keys(&mut d, &[KeyCode::Down, KeyCode::Enter]);
+    for (i, t) in [0.0, 0.05, 0.12].into_iter().enumerate() {
+        d.animate(t);
+        save(&format!("disk-in-{i}"), &d, (112, 34));
+    }
+    d.animate(9.0);
+    save("disk-in-3", &d, (112, 34));
+    d.view = View::Kinds;
+    save("disk-kinds", &d, (112, 34));
+    d.view = View::Growth;
+    save("disk-growth", &d, (112, 34));
+    keys(&mut d, &[KeyCode::Char('s')]);
+    d.apply(Report::Walking(Walking {
+        files: 1_000_000,
+        bytes: 207 * GIB,
+        used: 400 * GIB,
+    }));
+    for i in 0..9 {
+        d.animate(10.0 + f64::from(i) * 0.1);
+    }
+    save("disk-scan", &d, (112, 34));
+    save("disk-scan-full", &d, (200, 55));
+    d.apply(Report::Ended(End::Saved));
+    for i in 0..9 {
+        d.animate(10.83 + f64::from(i) * 0.05);
+        save(&format!("disk-end-{i}"), &d, (112, 34));
+    }
+}
+
+/// `cargo test --release --test disk_screen -- --ignored --nocapture costs`
+#[test]
+#[ignore = "a measure, not a check"]
+fn what_moving_costs() {
+    for (w, h) in [(112, 34), (281, 63)] {
+        let mut d = disk();
+        let run = |what: &str, d: &mut Disk, step: f64| {
+            let theme = Theme::load("/nonexistent/aegis-test/dms-colors.json");
+            let ctx = FrameCtx {
+                theme: &theme,
+                tariff: &Tariff::default(),
+                now: Utc.timestamp_opt(now(), 0).unwrap(),
+                tz: chrono_tz::UTC,
+                price: Price::default(),
+            };
+            let hw = Hardware::default();
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let began = std::time::Instant::now();
+            for i in 0..200 {
+                if what == "map" && i % 8 == 0 {
+                    let k = if i % 16 == 0 {
+                        KeyCode::Enter
+                    } else {
+                        KeyCode::Esc
+                    };
+                    d.on_key(k);
+                }
+                d.animate(f64::from(i) * step);
+                term.draw(|f| d.render(f, f.area(), &ctx, &hw)).unwrap();
+            }
+            println!("{what} {w}x{h}: {:?} a frame", began.elapsed() / 200);
+        };
+        run("map", &mut d, 0.05);
+        d.on_key(KeyCode::Char('s'));
+        d.apply(Report::Walking(Walking {
+            files: 1,
+            bytes: 207 * GIB,
+            used: 400 * GIB,
+        }));
+        run("scan", &mut d, 0.1);
     }
 }

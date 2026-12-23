@@ -210,7 +210,7 @@ impl Live {
 }
 
 /// A partial sum would be a lie: if either component is unknown, the total is.
-fn total(s: &Sample) -> Option<f64> {
+pub fn total(s: &Sample) -> Option<f64> {
     match (s.cpu_w, s.gpu_w) {
         (Some(c), Some(g)) => Some(c + g),
         _ => None,

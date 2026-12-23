@@ -6,19 +6,19 @@ expression: "shot(&d, 60, 20)"
 │ 95 % usado · +14.0 GiB desde ayer        24.0 GiB libres │
 │ ●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●··· │
 │ escaneo: hoy 19:36 · 3 carpetas sin acceso               │
-│                                                          │
-│  Carpetas   Tipos   Qué creció                           │
-│  Tipo                                    Tamaño       %  │
-│ ›Juegos                               207.1 GiB    50.0  │
-│  Modelos de IA                        103.5 GiB    25.0  │
-│  Vídeo                                 51.8 GiB    12.5  │
-│  Fotos y audio                         25.9 GiB     6.2  │
-│  Código y compilación                  12.9 GiB     3.1  │
-│  Cachés                                 6.5 GiB     1.6  │
-│  Programas y sistema                    3.2 GiB     0.8  │
-│  Comprimidos e imágenes de disco        1.6 GiB     0.4  │
-│  Documentos                             828 MiB     0.2  │
-│  Otros                                  828 MiB     0.2  │
-│                                                          │
+│▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖│
+│▐ Carpetas   Tipos   Qué creció                          ▌│
+│▐ Tipo                                     Tamaño      % ▌│
+│▐►Juegos                                207.1 GiB   50.0◄▌│
+│▐ Modelos de IA                         103.5 GiB   25.0 ▌│
+│▐ Vídeo                                  51.8 GiB   12.5 ▌│
+│▐ Fotos y audio                          25.9 GiB    6.2 ▌│
+│▐ Código y compilación                   12.9 GiB    3.1 ▌│
+│▐ Cachés                                  6.5 GiB    1.6 ▌│
+│▐ Programas y sistema                     3.2 GiB    0.8 ▌│
+│▐ Comprimidos e imágenes de disco         1.6 GiB    0.4 ▌│
+│▐ Documentos                              828 MiB    0.2 ▌│
+│▐ Otros                                   828 MiB    0.2 ▌│
+│▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘│
 │ sin comprimir 414.2 GiB · en uso 400.0 GiB · −14.2 GiB   │
 ╰─ ←→ vista · s escanear · esc inicio · q salir ───────────╯

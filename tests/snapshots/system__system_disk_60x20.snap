@@ -4,9 +4,9 @@ expression: "shot(&s, 60, 20)"
 ---
 ╭─ aegis ───────────────────────────── dom 13 dic · 20:36 ─╮
 │ CPU 45 % 85°  GPU 99 % 62°  RAM 38 %      Disco 61.0 GiB │
-│ Apps por disco · 24                            / buscar  │
+│  Apps por disco · 24                           / buscar  │
 │  App                                Leído/s   Escrito/s  │
-│ ›RDR2.exe                         11.0 MB/s           0  │
+│ ►RDR2.exe                         11.0 MB/s           0◄ │
 │  firefox                           120 kB/s           0  │
 │  niri                                     0           0  │
 │  small00                                  0           0  │

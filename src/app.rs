@@ -13,7 +13,7 @@ use crate::modules::disk::{self, Disk};
 use crate::modules::energy::calendar::{self, Calendar, Go, Span};
 use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
-use crate::modules::home::{self, Facts, Home};
+use crate::modules::home::{self, Facts, Home, Past};
 use crate::modules::sensors::{self, Sensors};
 use crate::modules::system::{self, System};
 use crate::screen::{Clicks, Nav, Range, Screen, Tab};
@@ -88,11 +88,16 @@ impl Pacer {
 
     /// Time between frames.
     pub fn interval(&self) -> Duration {
+        self.within((Self::MIN_FPS, Self::MAX_FPS))
+    }
+
+    /// The same between other rates, for what moves slowly.
+    pub fn within(&self, (least, most): (u32, u32)) -> Duration {
         if let Some(f) = self.fixed {
             return f;
         }
-        let fastest = Duration::from_secs(1) / Self::MAX_FPS;
-        let slowest = Duration::from_secs(1) / Self::MIN_FPS;
+        let fastest = Duration::from_secs(1) / most;
+        let slowest = Duration::from_secs(1) / least;
         self.cost
             .map_or(fastest, |c| c.div_f64(Self::BUDGET))
             .clamp(fastest, slowest)
@@ -168,6 +173,11 @@ pub trait Host {
     /// Whether the screen wants pointer motion (Home's eye follows it). Only
     /// a window sends it, and only when it moves to another cell.
     fn want_motion(&mut self, _on: bool) {}
+    /// Whether Home's eye wakes the first time it is seen: in a window, that
+    /// starts once with the session, not in a terminal.
+    fn wakes(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -229,6 +239,9 @@ pub fn run_in<B: Backend<Error = io::Error>>(
     };
     let mut app = App::new(theme, tariff, bands, local_tz(), threads);
     app.system.context = close::Context::here();
+    if host.wakes() {
+        app.home.sleep();
+    }
     event_loop(terminal, host, &mut app, rx)
 }
 
@@ -358,6 +371,17 @@ impl App {
     /// must not cancel a draw that was already due.
     pub fn on_event(&mut self, event: Event, host: &mut impl Host) -> bool {
         let screen = self.nav.current();
+        let acts = match &event {
+            Event::Key(k) => k.kind == KeyEventKind::Press,
+            Event::Mouse(m) => matches!(
+                m.kind,
+                MouseEventKind::Down(_) | MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
+            ),
+            _ => false,
+        };
+        if acts && !self.mini && self.nav.tab() == Tab::Home {
+            self.dirty |= self.home.rouse();
+        }
         match event {
             Event::Key(k) if k.kind == KeyEventKind::Press => return self.on_key(k, host),
             Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
@@ -696,7 +720,8 @@ impl App {
             let _ = self.threads.ask.send(Request::Want(want));
         }
         let (shown, t) = (self.disk_shown(), self.t());
-        if self.disk.due(shown, t) {
+        let home = !self.hidden && self.on_screen() == Tab::Home;
+        if self.disk.due(shown, t) || home && self.disk.due_at_home() {
             let _ = self.threads.disk.send(Ask::Load);
         }
     }
@@ -741,6 +766,7 @@ impl App {
             cpu: hw.and_then(|s| s.cpu.load),
             gpu: hw.and_then(|s| s.gpu.edge),
             disk: hw.and_then(|s| s.space).and_then(disk::used_percent),
+            past: Past::read(&self.live, &self.hw, &self.disk, now),
         }
     }
 
@@ -906,14 +932,21 @@ fn event_loop<B: Backend<Error = io::Error>>(
             let gap = |f: Duration| f.saturating_sub(since);
             match (app.nav.tab(), app.nav.current()) {
                 _ if !$shown || host.mini() => None,
-                (Tab::Home, _) => app
-                    .home
-                    .wait(app.t())
-                    .map(|s| Duration::from_secs_f64(s).max(gap(pacer.interval()))),
+                // focus alone is not being seen: a window starts hidden
+                (Tab::Home, _) if app.home.asleep() && host.seen() == Seen::Hidden => None,
+                (Tab::Home, _) => app.home.wait(app.t()).map(|s| match app.home.waking_up() {
+                    true => Duration::from_secs_f64(s),
+                    false => Duration::from_secs_f64(s).max(gap(pacer.interval())),
+                }),
+                (Tab::Disk, _) => app.disk.frames().map(|s| gap(Duration::from_secs_f64(s))),
+                (Tab::Sensors, _) => app
+                    .sensors
+                    .moves(&app.hw, SystemClock.now().timestamp())
+                    .then(|| gap(pacer.within(sensors::FRAMES))),
+                (Tab::System, _) => app.system.frames().map(|s| gap(Duration::from_secs_f64(s))),
                 (Tab::Energy, Screen::Live) => Some(gap(pacer.interval())),
                 (Tab::Energy, Screen::Calendar) => app.calendar.animated().then(|| gap(cat_frame)),
                 (Tab::Energy, Screen::Chart) => app.chart.animated().then(|| gap(chart_frame)),
-                _ => None,
             }
         }};
     }
@@ -982,6 +1015,12 @@ fn event_loop<B: Backend<Error = io::Error>>(
             match (tab, screen) {
                 // the eye asks for a frame only when it moved
                 (Tab::Home, _) => app.dirty |= app.home.animate(t),
+                (Tab::Disk, _) => app.disk.animate(t),
+                (Tab::Sensors, _) => {
+                    let now = SystemClock.now().timestamp();
+                    app.sensors.animate(t, &app.hw, now);
+                }
+                (Tab::System, _) => app.system.animate(t),
                 (_, Screen::Live) => app.live.animate(t),
                 (_, Screen::Calendar) => app.calendar.animate(t),
                 (_, Screen::Chart) => app.chart.animate(t),
@@ -1003,7 +1042,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
         let started = Instant::now();
         let mini = host.mini();
         terminal.draw(|f| app.draw(f, now, mini))?;
-        if panel || tab == Tab::Home {
+        if panel || matches!(tab, Tab::Home | Tab::Sensors) {
             pacer.record(started.elapsed());
         }
     }

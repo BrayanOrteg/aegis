@@ -3,7 +3,8 @@
 //! The screen decides what each item means: here it is only a value.
 
 use crate::theme::{Role, Roles};
-use crate::ui::kit::{Canvas, Line, fit};
+use crate::ui::kit::{Canvas, fit};
+use crate::ui::panel;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Position, Rect};
@@ -132,15 +133,9 @@ impl<T: Copy> Menu<T> {
         let x = (self.at.x + 1).clamp(area.x, area.right() - w);
         let y = (self.at.y + 1).clamp(area.y, area.bottom() - h);
         let rect = Rect::new(x, y, w, h);
-        // a style adds to what a cell had: nothing under it may stay
-        for at in rect.intersection(buf.area).positions() {
-            buf[at].reset();
-        }
-        let st = |r: Role| Style::default().fg(roles.get(r)).bg(roles.get(Role::Bg));
+        panel::over(buf, rect, (roles.layer(5), roles.layer(2)));
+        let st = |r: Role| Style::default().fg(roles.get(r));
         let mut c = Canvas::new(buf, rect);
-        let (iw, ih) = (i32::from(w), i32::from(h));
-        c.fill(0, 0, iw, ih, ' ', st(Role::Fg));
-        c.boxed(0, 0, iw, ih, Line::Round, st(Role::Border));
         let mut items = Vec::new();
         let mut row = 1;
         for (i, item) in self.items.iter().enumerate() {
@@ -150,6 +145,10 @@ impl<T: Copy> Menu<T> {
                 _ if on => ("›", st(Role::Accent).add_modifier(Modifier::BOLD)),
                 _ => (" ", st(Role::Fg)),
             };
+            if on && item.off.is_none() {
+                let chosen = Style::default().bg(roles.chosen());
+                c.fill(1, row, i32::from(w) - 2, 1, ' ', chosen);
+            }
             c.text(1, row, mark, style);
             c.text(3, row, &fit(&item.label, usize::from(w) - 5), style);
             if let Some(why) = &item.off {
@@ -222,13 +221,13 @@ mod tests {
     fn under_the_pointer_and_inside_the_screen() {
         let m = menu();
         let rows = drawn(&m, 60, 20);
-        assert_eq!(rows[6].find('╭'), Some(11), "{rows:#?}");
+        assert_eq!(rows[6].find('▗'), Some(11), "{rows:#?}");
         assert!(rows[7].contains("› Cerrar"));
         assert!(rows[9].contains("no se puede ahora"));
 
         let corner = Menu::new(m.items.clone(), Position::new(58, 19));
         let rows = drawn(&corner, 60, 20);
-        assert!(rows[19].ends_with('╯'), "{rows:#?}");
+        assert!(rows[19].ends_with('▘'), "{rows:#?}");
         assert!(drawn(&corner, 8, 3).iter().all(|r| r.trim().is_empty()));
     }
 

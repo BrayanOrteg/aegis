@@ -12,6 +12,8 @@
 
 use super::dots;
 use super::kit::Canvas;
+use super::scope::FINE;
+use crate::theme::color::mix;
 use crate::theme::palette;
 use ratatui::style::{Color, Style};
 
@@ -35,6 +37,122 @@ const SIGIL: [Pt; 13] = [
     (0.00, 0.64),
     (0.00, 0.19),
 ];
+/// The same corners while it is cast: ribbons for wings, as it is light then.
+const CAST: [Pt; 13] = [
+    (0.14, -0.15),
+    (0.19, -0.23),
+    (0.42, -0.36),
+    (0.70, -0.51),
+    (1.00, -0.70),
+    (0.75, -0.45),
+    (0.55, -0.31),
+    (0.33, -0.12),
+    (0.33, 0.12),
+    (0.26, 0.28),
+    (0.12, 0.42),
+    (0.00, 0.58),
+    (0.00, 0.19),
+];
+/// Its flight, after the first beat up: the wings spread, come down past the
+/// eye, and grow over it into an arch while the point below hardly drops.
+/// Each with when, 0–1, and its pupil.
+const FLIGHT: [(f64, f64, [Pt; 13]); 4] = [
+    (
+        0.22,
+        0.20,
+        [
+            (0.13, -0.15),
+            (0.20, -0.27),
+            (0.50, -0.38),
+            (0.88, -0.34),
+            (1.35, -0.05),
+            (0.88, -0.23),
+            (0.55, -0.24),
+            (0.34, -0.10),
+            (0.33, 0.12),
+            (0.26, 0.29),
+            (0.12, 0.44),
+            (0.00, 0.60),
+            (0.00, 0.19),
+        ],
+    ),
+    (
+        0.32,
+        0.18,
+        [
+            (0.11, -0.14),
+            (0.16, -0.27),
+            (0.30, -0.27),
+            (0.88, 0.40),
+            (1.68, 1.27),
+            (0.80, 0.52),
+            (0.52, 0.22),
+            (0.38, 0.12),
+            (0.33, 0.24),
+            (0.24, 0.38),
+            (0.12, 0.52),
+            (0.00, 0.66),
+            (0.00, 0.17),
+        ],
+    ),
+    (
+        0.46,
+        0.18,
+        [
+            (0.14, -0.18),
+            (0.27, -0.52),
+            (0.52, -0.76),
+            (1.18, 0.00),
+            (2.28, 2.07),
+            (1.10, 0.18),
+            (0.82, -0.14),
+            (0.66, 0.00),
+            (0.58, 0.16),
+            (0.42, 0.34),
+            (0.21, 0.56),
+            (0.00, 0.79),
+            (0.00, 0.17),
+        ],
+    ),
+    (
+        0.60,
+        0.22,
+        [
+            (0.18, -0.22),
+            (0.34, -1.05),
+            (0.85, -1.46),
+            (2.30, -0.72),
+            (4.40, 2.30),
+            (2.55, -0.10),
+            (1.30, -0.85),
+            (0.90, -0.42),
+            (0.80, 0.00),
+            (0.58, 0.32),
+            (0.29, 0.68),
+            (0.00, 1.04),
+            (0.00, 0.20),
+        ],
+    ),
+];
+/// Then all the window, in halves of it: when, and the same corners.
+const FILLS: (f64, [Pt; 13]) = (
+    0.82,
+    [
+        (0.12, -0.22),
+        (0.15, -0.68),
+        (0.36, -0.94),
+        (0.80, -0.62),
+        (1.60, 0.90),
+        (0.92, -0.22),
+        (0.52, -0.62),
+        (0.34, -0.36),
+        (0.31, 0.00),
+        (0.23, 0.28),
+        (0.11, 0.48),
+        (0.00, 0.68),
+        (0.00, 0.25),
+    ],
+);
 /// The pupil: the hole the sigil goes round.
 const PUPIL: f64 = 0.20;
 /// Half the width of the smallest sigil that still reads as one, in dots.
@@ -109,6 +227,34 @@ pub const MIN: (i32, i32) = (12, 4);
 pub struct Look {
     pub gaze: Pt,
     pub open: f64,
+    pub cast: Cast,
+}
+
+/// The Geass as it wakes in the iris. Lengths are over the iris's radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cast {
+    /// The sigil is in its place. Without it, an iris like any other.
+    pub lit: bool,
+    /// A ring of light, this far from the pupil's centre.
+    pub ring: Option<f64>,
+    /// A slit down the pupil: half its height and half its width.
+    pub slit: (f64, f64),
+    /// The sigil with its wings in some pose (`posed`).
+    pub wings: Option<f64>,
+    /// A flash in the pupil, its radius.
+    pub flash: f64,
+}
+
+impl Default for Cast {
+    fn default() -> Self {
+        Cast {
+            lit: true,
+            ring: None,
+            slit: (0.0, 0.0),
+            wings: None,
+            flash: 0.0,
+        }
+    }
 }
 
 impl Default for Look {
@@ -116,6 +262,7 @@ impl Default for Look {
         Look {
             gaze: (0.0, 0.0),
             open: 1.0,
+            cast: Cast::default(),
         }
     }
 }
@@ -130,16 +277,18 @@ enum Part {
     Iris,
     Lid,
     Sigil,
+    Light,
 }
 
 impl Part {
-    const ALL: [Part; 6] = [
+    const ALL: [Part; 7] = [
         Part::Shade,
         Part::White,
         Part::Deep,
         Part::Iris,
         Part::Lid,
         Part::Sigil,
+        Part::Light,
     ];
 
     /// Its own colours, not the theme's: the eye is the same in both modes.
@@ -151,6 +300,7 @@ impl Part {
             Part::Iris => palette::GEASS_GLOW,
             Part::Lid => palette::EYE_LID,
             Part::Sigil => palette::GEASS,
+            Part::Light => palette::GEASS_LIGHT,
         }
     }
 }
@@ -193,6 +343,7 @@ struct Shape {
     ri: f64,
     /// Half the sigil's width in dots, or `None` for a plain pupil.
     sigil: Option<f64>,
+    lit: bool,
     open: f64,
     lashes: Vec<[Pt; 3]>,
 }
@@ -223,6 +374,7 @@ impl Shape {
             iris,
             ri,
             sigil: (sigil >= SIGIL_MIN).then_some(sigil),
+            lit: look.cast.lit,
             open: look.open.clamp(0.0, 1.0),
             lashes: Vec::new(),
         };
@@ -297,15 +449,19 @@ impl Shape {
         if r > 1.0 - gap - ring {
             return Iris::In(Some(Part::Iris));
         }
-        let Some(half) = self.sigil else {
-            return Iris::In((r <= 0.45).then_some(Part::Sigil));
-        };
-        let p = (x.abs() / half, y / half);
-        if in_sigil(p) {
-            return Iris::In(Some(Part::Sigil));
-        }
-        // dark in the pupil and round the sigil, so it is what shines
-        if p.0.hypot(p.1) < PUPIL || distance(&SIGIL, p) * half < 2.0 {
+        if self.lit {
+            let Some(half) = self.sigil else {
+                return Iris::In((r <= 0.45).then_some(Part::Sigil));
+            };
+            let p = (x.abs() / half, y / half);
+            if in_sigil(p) {
+                return Iris::In(Some(Part::Sigil));
+            }
+            // dark in the pupil and round the sigil, so it is what shines
+            if p.0.hypot(p.1) < PUPIL || distance(&SIGIL, p) * half < 2.0 {
+                return Iris::In(None);
+            }
+        } else if r < 1.3 * PUPIL {
             return Iris::In(None);
         }
         // fibres from the ring toward the pupil, each its own length; the
@@ -338,7 +494,7 @@ enum Iris {
 /// dot, and the iris around its centre. A moving eye then costs lookups, not
 /// a polygon test per dot (2.3 % of a core at 281×64 before).
 struct Cache {
-    key: (i32, i32, u32),
+    key: Key,
     /// Width in dots.
     dw: i32,
     lens: Vec<Lens>,
@@ -347,8 +503,11 @@ struct Cache {
     iris: Vec<Iris>,
 }
 
+/// Its size in cells, how open it is and whether it has the sigil.
+type Key = (i32, i32, u32, bool);
+
 impl Cache {
-    fn new(shape: &Shape, key: (i32, i32, u32)) -> Cache {
+    fn new(shape: &Shape, key: Key) -> Cache {
         let (dw, dh) = (key.0 * 2, key.1 * 4);
         let lens = (0..dh)
             .flat_map(|y| (0..dw).map(move |x| (x, y)))
@@ -394,7 +553,7 @@ thread_local! {
 }
 
 fn cached(shape: &Shape, w: i32, h: i32) -> std::rc::Rc<Cache> {
-    let key = (w, h, (shape.open * 1000.0) as u32);
+    let key = (w, h, (shape.open * 1000.0) as u32, shape.lit);
     CACHE.with(|c| {
         let mut slot = c.borrow_mut();
         match &*slot {
@@ -411,14 +570,19 @@ pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), look: Look) -> b
         return false;
     };
     let cache = cached(&shape, w, h);
+    let spell = Spell::new(&look.cast, &shape);
     for cy in 0..h {
         for cx in 0..w {
             // A cell has one colour: where the sigil or a lid is, the rest is
             // left out, so their edges stay
             // sharp. The lid is in front.
-            let all = |dx, dy| cache.ink(dx, dy, shape.iris);
+            let all = |dx: i32, dy: i32| {
+                let over = spell.as_ref().and_then(|s| s.ink(&cache, dx, dy));
+                over.or_else(|| cache.ink(dx, dy, shape.iris))
+            };
             let has = |part| (0..8).any(|i| all(cx * 2 + i % 2, cy * 4 + i / 2) == Some(part));
-            let only = [Part::Lid, Part::Sigil].into_iter().find(|&p| has(p));
+            let front = [Part::Lid, Part::Light, Part::Sigil];
+            let only = front.into_iter().find(|&p| has(p));
             let cell = dots::cell(cx, cy, &Part::ALL, |dx, dy| {
                 all(dx, dy).filter(|&p| only.is_none_or(|o| o == p))
             });
@@ -429,6 +593,194 @@ pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), look: Look) -> b
         }
     }
     true
+}
+
+/// A right half with its sides curved between its corners: near, straight
+/// ones would show.
+fn curved(corners: &[Pt; 13]) -> Vec<Pt> {
+    /// The notch, the wing's tip, where the wing meets the ring, the point
+    /// below and the pupil.
+    const CORNERS: [usize; 5] = [0, 4, 7, 11, 12];
+    const STEPS: usize = 5;
+    let mut out = Vec::new();
+    for ends in CORNERS.windows(2) {
+        let side = &corners[ends[0]..=ends[1]];
+        let last = side.len() - 1;
+        for i in 0..last {
+            // Catmull–Rom, which goes through every point
+            let (a, d) = (side[i.saturating_sub(1)], side[(i + 2).min(last)]);
+            let (b, c) = (side[i], side[i + 1]);
+            let at = |t: f64, a: f64, b: f64, c: f64, d: f64| {
+                let (t2, t3) = (t * t, t * t * t);
+                0.5 * (2.0 * b
+                    + (c - a) * t
+                    + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+                    + (3.0 * b - a - 3.0 * c + d) * t3)
+            };
+            out.extend((0..STEPS).map(|s| {
+                let t = s as f64 / STEPS as f64;
+                (at(t, a.0, b.0, c.0, d.0), at(t, a.1, b.1, c.1, d.1))
+            }));
+        }
+    }
+    out.push(corners[12]);
+    out
+}
+
+/// The right half with its wings moved: 0 as they are, 1 up and together, -1
+/// down past the shoulders. The tips bend more than what is by the ring.
+fn posed(wings: f64) -> [Pt; 13] {
+    const SHOULDER: Pt = (0.34, -0.14);
+    let turn = |p: &Pt| {
+        let (x, y) = (p.0 - SHOULDER.0, p.1 - SHOULDER.1);
+        if x <= 0.0 || y > 0.12 {
+            return *p;
+        }
+        let far = x.hypot(y) / 0.87;
+        let angle = if wings > 0.0 {
+            -wings * (0.65 * far + 0.25 * far * far)
+        } else {
+            -wings * (1.1 * far + 0.9 * far * far)
+        };
+        let (sin, cos) = angle.sin_cos();
+        (
+            SHOULDER.0 + x * cos - y * sin,
+            SHOULDER.1 + x * sin + y * cos,
+        )
+    };
+    CAST.each_ref().map(turn)
+}
+
+/// The right half at `k` of its flight, 0–1, and its pupil. `room`: from its
+/// centre to the window's side, top and foot, all in half widths.
+fn flying(k: f64, (side, top, foot): (f64, f64, f64)) -> ([Pt; 13], f64) {
+    let on = |far: f64| {
+        FILLS.1.map(|(x, y)| {
+            let tall = if y < 0.0 { top } else { foot };
+            (x * side * far, y * tall * far)
+        })
+    };
+    let mut keys = vec![(0.0, PUPIL, posed(0.0)), (0.12, PUPIL, posed(0.7))];
+    keys.extend(FLIGHT);
+    keys.push((FILLS.0, 0.30 * foot, on(1.0)));
+    // it leaves by every side at once, the window in its pupil
+    let last = side.hypot(top.max(foot));
+    keys.push((1.0, last * 1.05, on(3.2)));
+    let i = keys
+        .partition_point(|key| key.0 <= k)
+        .clamp(1, keys.len() - 1);
+    let (a, b) = (keys[i - 1], keys[i]);
+    let t = ((k - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+    let mid = |a: f64, b: f64| a + (b - a) * t;
+    let at = |n: usize| (mid(a.2[n].0, b.2[n].0), mid(a.2[n].1, b.2[n].1));
+    // on its way out the pupil opens last, or it would cut it to pieces
+    let late = if i + 1 == keys.len() { t.powf(1.5) } else { t };
+    (std::array::from_fn(at), a.1 + (b.1 - a.1) * late)
+}
+
+/// `Cast`, ready to be asked dot by dot. It stays between the lids.
+struct Spell {
+    cast: Cast,
+    sides: Option<Vec<Pt>>,
+    iris: (i32, i32),
+    ri: f64,
+}
+
+impl Spell {
+    fn new(cast: &Cast, shape: &Shape) -> Option<Spell> {
+        (*cast != Cast::default()).then(|| Spell {
+            cast: *cast,
+            sides: cast.wings.map(|w| curved(&posed(w))),
+            iris: shape.iris,
+            ri: shape.ri,
+        })
+    }
+
+    fn ink(&self, cache: &Cache, dx: i32, dy: i32) -> Option<Part> {
+        let (x, y) = (f64::from(dx - self.iris.0), f64::from(dy - self.iris.1));
+        let (x, y) = (x / self.ri, y / self.ri);
+        let r = x.hypot(y);
+        if r > 1.4 || !matches!(cache.lens[(dy * cache.dw + dx) as usize], Lens::In(_)) {
+            return None;
+        }
+        if r < self.cast.flash {
+            return Some(Part::Light);
+        }
+        if let Some(at) = self.cast.ring.filter(|_| r < 1.0) {
+            // a thin line, and rays out of it that fade, each its own length
+            let turn = (y.atan2(x) / std::f64::consts::TAU + 0.5) * 44.0;
+            let ray = 0.15 + 0.85 * (turn.floor() * 2.4).sin().abs();
+            let out = (r - at) / ((0.08 + 0.28 * at) * ray);
+            let line = (r - at).abs() < 1.1 / self.ri;
+            if line || (0.0..1.0).contains(&out) && dither(dx, dy, 1.1 - out) {
+                return Some(Part::Light);
+            }
+        }
+        let (tall, wide) = self.cast.slit;
+        if y.abs() < tall && x.abs() < (wide * (1.0 - (y / tall).powi(2))).max(0.5 / self.ri) {
+            return Some(Part::Sigil);
+        }
+        let p = (x.abs() / SIGIL_W, y / SIGIL_W);
+        let sides = self.sides.as_ref()?;
+        (p.0.hypot(p.1) >= PUPIL && inside(sides, p)).then_some(Part::Sigil)
+    }
+}
+
+/// The sigil alone, at `k` of its flight at whoever looks, over what is drawn:
+/// from `at` (in cells), `half` its width in dots, until the canvas is in its
+/// pupil. That and all around it are clear. Sparks run through it, others each
+/// time `beat` changes.
+pub fn geass(c: &mut Canvas, at: Pt, half: f64, k: f64, color: Color, beat: u32) {
+    let (cx, cy) = (at.0 * 2.0, at.1 * 4.0);
+    // whatever finer drawing was in a cell is covered
+    let st = Style::default()
+        .fg(color)
+        .underline_color(Color::Reset)
+        .remove_modifier(FINE);
+    let light = st.fg(mix(color, palette::GEASS_LIGHT, 0.32));
+    let (w, h) = (f64::from(c.width()) * 2.0, f64::from(c.height()) * 4.0);
+    let room = (cx.max(w - cx) / half, cy / half, (h - cy) / half);
+    let (corners, pupil) = flying(k, room);
+    let sides = curved(&corners);
+    let most = |of: fn(&Pt) -> f64| sides.iter().map(of).fold(f64::MIN, f64::max) * half;
+    let (wide, up, down) = (most(|p| p.0), most(|p| -p.1), most(|p| p.1));
+    // only the cells it can reach
+    let reach = |from: f64, to: f64, per: f64, all: i32| {
+        let first = (from / per).floor().clamp(0.0, f64::from(all));
+        let last = (to / per).ceil().clamp(0.0, f64::from(all));
+        first as i32..last as i32
+    };
+    // not on the first row: in a window it is the title bar
+    for y in reach(cy - up, cy + down, 4.0, c.height()).skip_while(|&y| y == 0) {
+        for x in reach(cx - wide, cx + wide, 2.0, c.width()) {
+            let cell = dots::cell(x, y, &[()], |dx, dy| {
+                let p = (f64::from(dx) + 0.5 - cx, f64::from(dy) + 0.5 - cy);
+                let (x, y) = (p.0.abs() / half, p.1 / half);
+                (x.hypot(y) >= pupil && inside(&sides, (x, y))).then_some(())
+            });
+            if let Some((glyph, ())) = cell {
+                let spark = noise(x, y, beat).is_multiple_of(13);
+                c.set(x, y, glyph, if spark { light } else { st });
+            }
+        }
+    }
+}
+
+/// A number that looks random, the same for the same cell and beat.
+pub fn noise(x: i32, y: i32, beat: u32) -> u32 {
+    let mut n = (x as u32).wrapping_mul(0x9e37_79b1)
+        ^ (y as u32).wrapping_mul(0x85eb_ca77)
+        ^ beat.wrapping_mul(0xc2b2_ae3d);
+    n = (n ^ (n >> 15)).wrapping_mul(0x2c1b_3c6d);
+    n ^ (n >> 13)
+}
+
+/// The sigil in the eye of `w`×`h` cells: its centre in cells from the box's
+/// corner, looking ahead, and half its width in dots.
+pub fn sigil(w: i32, h: i32) -> Option<(Pt, f64)> {
+    let s = Shape::new(w, h, Look::default())?;
+    let at = (f64::from(s.iris.0) + 0.5, f64::from(s.iris.1) + 0.5);
+    Some(((at.0 / 2.0, at.1 / 4.0), s.ri * SIGIL_W))
 }
 
 /// Whether the eye at `w`×`h` cells carries the sigil, not a plain pupil.
@@ -587,7 +939,7 @@ mod tests {
             16,
             Look {
                 gaze: (-1.0, 0.0),
-                open: 1.0,
+                ..Look::default()
             },
         )
         .1;
@@ -596,7 +948,7 @@ mod tests {
             16,
             Look {
                 gaze: (1.0, 0.0),
-                open: 1.0,
+                ..Look::default()
             },
         )
         .1;
@@ -627,6 +979,62 @@ mod tests {
             assert!(!has(&buf, red));
         }
         assert!(!has(&buf, palette::EYE_WHITE));
+    }
+
+    #[test]
+    fn the_wings_fold_up_and_beat_down() {
+        let tip = |wings| {
+            let far = |p: &&Pt| (p.0 - 0.34).hypot(p.1 + 0.14);
+            let p = posed(wings);
+            *p.iter()
+                .filter(|p| p.1 < 0.6)
+                .max_by(|a, b| far(a).total_cmp(&far(b)))
+                .unwrap()
+        };
+        let (rest, up, down) = (tip(0.0), tip(1.0), tip(-1.0));
+        assert!((rest.0 - 1.0).abs() < 1e-9 && (rest.1 + 0.7).abs() < 1e-9);
+        assert!(up.0 < 0.5 && up.1 < rest.1, "together over it: {up:?}");
+        assert!(down.1 > 0.4, "under the shoulders: {down:?}");
+    }
+
+    /// Its point is seen while its wings already leave the window.
+    #[test]
+    fn a_flying_geass_fills_the_window_before_it_leaves() {
+        for room in [(4.4, 2.6, 3.0), (1.3, 0.9, 1.2), (9.0, 5.0, 5.5)] {
+            let (side, top, foot) = room;
+            let (sides, _) = flying(FILLS.0, room);
+            assert!(sides[4].0 > side, "a wing out by the side");
+            assert!(sides[2].1 < -0.9 * top, "its shoulder at the top");
+            assert!(sides[11].1 < 0.7 * foot, "its point well inside");
+            let (_, pupil) = flying(1.0, room);
+            assert!(pupil > side.hypot(top.max(foot)), "all passed");
+        }
+    }
+
+    #[test]
+    fn a_waking_geass_stays_between_the_lids() {
+        let dark = Cast {
+            lit: false,
+            ..Cast::default()
+        };
+        let look = |cast| Look {
+            cast,
+            ..Look::default()
+        };
+        let plain = frame(60, 16, look(dark)).1;
+        assert!(!has(&plain, palette::GEASS), "an iris like any other");
+        let cast = Cast {
+            ring: Some(0.8),
+            wings: Some(-1.0),
+            ..dark
+        };
+        let lit = frame(60, 16, look(cast)).1;
+        assert!(has(&lit, palette::GEASS) && has(&lit, palette::GEASS_LIGHT));
+        let lids = |b: &Buffer| -> Vec<bool> {
+            let lid = palette::EYE_LID;
+            b.content().iter().map(|c| c.fg == lid).collect()
+        };
+        assert_eq!(lids(&lit), lids(&plain));
     }
 
     #[test]

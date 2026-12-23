@@ -3,28 +3,28 @@ source: tests/system.rs
 expression: "shot(&s, 92, 26)"
 ---
 ╭─ aegis ───────────────────────────────────────────────────────────── dom 13 dic · 20:36 ─╮
-│ ┏━ CPU ━━━━━━━━━━━━━┓ ╭─ GPU ─────────────╮ ╭─ RAM ─────────────╮ ╭─ Disco ────────────╮ │
-│ ┃ 45 %        85 °C ┃ │ 99 %        62 °C │ │ 12.0 / 32.0 GiB   │ │ lee 12.0 MB/s      │ │
-│ ┃ 26 procesos       ┃ │ 7.0 / 16.0 GiB    │ │ 38 % · swap 0.5   │ │ escribe 340 kB/s   │ │
-│ ┃                   ┃ │         ···•••●●● │ │                   │ │          ···•••●●● │ │
-│ ┃ ······••••••●●●●● ┃ │ ··•••●●●●●●●●●●•• │ │ ●●●●●●●●●●●●●●●●● │ │ ··•••●●●●●●●●●●●•• │ │
-│ ┗━━━━━━━━━━━━━━━━━━━┛ ╰───────────────────╯ ╰───────────────────╯ ╰── 61.0 GiB libres ─╯ │
-│ Apps por CPU · 24                                                              / buscar  │
-│  App                                                      CPU %  Procesos    Tiempo CPU  │
-│ ›RDR2.exe                                                  34.4         1    20 min 0 s  │
-│  firefox                                                    2.0         3    33 min 0 s  │
-│  niri                                                       1.2         1    30 min 0 s  │
-│  ollama                                                     0.0         1    40 min 0 s  │
-│  small00                                                    0.0         1    1 h 40 min  │
-│  small01                                                    0.0         1    1 h 41 min  │
-│  small02                                                    0.0         1    1 h 42 min  │
-│  small03                                                    0.0         1    1 h 43 min  │
-│  small04                                                    0.0         1    1 h 44 min  │
-│  small05                                                    0.0         1    1 h 45 min  │
-│  small06                                                    0.0         1    1 h 46 min  │
-│  small07                                                    0.0         1    1 h 47 min  │
-│  small08                                                    0.0         1    1 h 48 min  │
-│  small09                                                    0.0         1    1 h 49 min  │
-│  small10                                                    0.0         1    1 h 50 min  │
-│  otros / sin acceso                                         7.2         —             —  │
-╰─ ←→ filtrar · x cerrar · / buscar · esc quitar filtro ────────────────────── 1–15 de 24 ─╯
+│▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖│
+│▐ CPU 45 %     85 °C ▌▐ GPU 99 %     62 °C ▌▐ RAM 38 %  swap 0.5 ▌▐ Disco  61 GiB libres ▌│
+│▐ 26 procesos        ▌▐ 7.0 / 16.0 GiB     ▌▐ 12.0 / 32.0 GiB    ▌▐ lee 12.0 MB/s        ▌│
+│▐                    ▌▐ ▁▁▁▁▁▁▁▁▁▁▂▂▂▅▅▅▇▇ ▌▐ ●●●●●●●●●●●●●●···· ▌▐ ····╻╻╻╻╻╻╻╻╻╻┃┃┃┃┃┃ ▌│
+│▐ ⣀⣀⡠⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉ ▌▐ ▂▂▂▂▅▅▅▇▇▇▇▇▇▇▇▇▇▇ ▌▐ ·················· ▌▐ ···················· ▌│
+│▐ máx 45 % en 10 min ▌▐ máx 99 % en 10 min ▌▐ máx 38 % en 10 min ▌▐ escribe 340 kB/s     ▌│
+│▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘│
+│▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖│
+│▐ Apps por CPU · 24                                                             / buscar ▌│
+│▐ App                                     Estado           CPU %  Procesos    Tiempo CPU ▌│
+│▐►RDR2.exe                                ● abierta         34.4         1    20 min 0 s◄▌│
+│▐ firefox                                 ● abierta          2.0         3    33 min 0 s ▌│
+│▐ niri                                    ● abierta          1.2         1    30 min 0 s ▌│
+│▐ ollama                                  ● abierta          0.0         1    40 min 0 s ▌│
+│▐ small00                                 ● abierta          0.0         1    1 h 40 min ▌│
+│▐ small01                                 ● abierta          0.0         1    1 h 41 min ▌│
+│▐ small02                                 ● abierta          0.0         1    1 h 42 min ▌│
+│▐ small03                                 ● abierta          0.0         1    1 h 43 min ▌│
+│▐ small04                                 ● abierta          0.0         1    1 h 44 min ▌│
+│▐ small05                                 ● abierta          0.0         1    1 h 45 min ▌│
+│▐ small06                                 ● abierta          0.0         1    1 h 46 min ▌│
+│▐ small07                                 ● abierta          0.0         1    1 h 47 min ▌│
+│▐ otros / sin acceso                      ○ sin acceso       7.2         —             — ▌│
+│▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘│
+╰─ ←→ filtrar · x cerrar · / buscar · esc quitar filtro ────────────────────── 1–12 de 24 ─╯

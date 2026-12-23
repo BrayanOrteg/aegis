@@ -429,7 +429,7 @@ fn sensors_uses_the_arrows_only_when_one_part_shows() {
 
     let rows = frame(&mut a, 60, 21);
     assert!(rows[1].contains(" 3 Sensores "), "{}", rows[1]);
-    let x = rows[2].chars().position(|c| c == '›').unwrap() as u16;
+    let x = rows[3].chars().position(|c| c == '›').unwrap() as u16;
     a.on_event(key(KeyCode::Right), &mut h);
     assert_eq!(a.sensors.part, Part::Gpu);
     a.on_event(key(KeyCode::Left), &mut h);
@@ -441,7 +441,7 @@ fn sensors_uses_the_arrows_only_when_one_part_shows() {
                 ratatui::crossterm::event::MouseButton::Left,
             ),
             column: x,
-            row: 2,
+            row: 3,
             modifiers: KeyModifiers::NONE,
         }),
         &mut h,
@@ -729,7 +729,9 @@ fn the_disk_thread_is_told_what_the_screen_needs() {
     let (mut a, _asked, _orders, scans) = app_and_disk();
     let mut h = Fake::new();
     a.ask(false);
-    assert!(scans.try_recv().is_err(), "Home needs no scan");
+    a.ask(false);
+    let told: Vec<_> = scans.try_iter().collect();
+    assert_eq!(told, [Ask::Load], "Home's ring: once");
     a.on_event(key(KeyCode::Char('4')), &mut h);
     assert_eq!(a.nav.tab(), Tab::Disk);
     a.ask(false);
@@ -789,4 +791,38 @@ fn disk_draws_with_its_bar_and_answers_the_mouse() {
     assert_eq!(a.disk.view, aegis::modules::disk::View::Kinds);
     a.ask(true);
     assert!(mini_frame(&mut a).contains("Escaneando"));
+}
+
+/// The key that ends the eye's waking also does what it says.
+#[test]
+fn a_key_rouses_the_eye_and_acts() {
+    let mut h = Fake::new();
+    let mut a = app();
+    a.home.sleep();
+    a.on_event(key(KeyCode::Char('1')), &mut h);
+    assert!(!a.home.asleep());
+    assert_eq!(a.nav.tab(), Tab::Energy);
+
+    let mut a = app();
+    a.home.sleep();
+    a.on_event(key(KeyCode::Right), &mut h);
+    assert!(!a.home.asleep());
+    assert_eq!(a.home.sel, 1);
+}
+
+/// The mini mode does not show it, so it does not use it up.
+#[test]
+fn the_mini_mode_leaves_the_eye_asleep() {
+    use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
+    let mut a = app();
+    a.home.sleep();
+    a.ask(true);
+    let wheel = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 1,
+        row: 1,
+        modifiers: KeyModifiers::NONE,
+    };
+    a.on_event(Event::Mouse(wheel), &mut Fake::new());
+    assert!(a.home.asleep());
 }

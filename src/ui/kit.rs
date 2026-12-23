@@ -75,6 +75,17 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Adds `style` to a cell and keeps its glyph.
+    pub fn patch(&mut self, x: i32, y: i32, style: Style) {
+        if x < 0 || y < 0 || x >= self.width() || y >= self.height() {
+            return;
+        }
+        let at = (self.area.x + x as u16, self.area.y + y as u16);
+        if let Some(cell) = self.buf.cell_mut(at) {
+            cell.set_style(style);
+        }
+    }
+
     /// Write `s` left to right, one cell per char; clipped char by char, so text
     /// starting at `x < 0` shows its visible tail.
     pub fn text(&mut self, x: i32, y: i32, s: &str, style: Style) {

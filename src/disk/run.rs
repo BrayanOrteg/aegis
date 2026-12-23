@@ -276,7 +276,7 @@ mod linux {
     /// Reads what is saved. `shown` is the list that was last read: the scans
     /// are read again only when it changed.
     fn load(tx: &Sender<ModuleEvent>, data: &Path, shown: &mut Option<Vec<Saved>>) -> bool {
-        const KEPT: i64 = 49 * 3600;
+        const KEPT: i64 = 8 * 24 * 3600; // Disk tells the last week
         let now = SystemClock.now().timestamp();
         let mut rows = space::load(data, now);
         rows.retain(|r| now - r.t <= KEPT);

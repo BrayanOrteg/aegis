@@ -350,7 +350,7 @@ fn the_eye_wakes_once_and_looks_at_each_destination() {
         assert!(h.asleep());
         let shut = draw(&h, w, height);
         let (took, looks) = wake(&mut h, w, height);
-        assert!(took < 3.0, "{took}");
+        assert!(took < 3.2, "{took}");
         assert_ne!(draw(&h, w, height), shut);
         assert_eq!(draw(&h, w, height), draw(&Home::default(), w, height));
         assert_eq!(looks.first(), Some(&(0.0, 0.0)));
@@ -405,14 +405,18 @@ fn the_destinations_obey_the_geass() {
         assert!(!named(&h), "the eye is alone");
         h.animate(10.0);
         let mut most = 0;
-        for i in 1..=51 {
+        for i in 1..=57 {
             h.animate(10.0 + f64::from(i) / 30.0);
             assert!(!named(&h), "frame {i}");
             most = most.max(ink(&h));
         }
         let all = usize::from(w) * usize::from(height);
-        assert!(most > all * 2 / 5, "it fills the screen: {most} of {all}");
-        for i in 52..=95 {
+        // ribbons: it is as wide as the screen, and not a wall
+        assert!(
+            (all / 5..all / 2).contains(&most),
+            "it fills the screen: {most} of {all}"
+        );
+        for i in 58..=95 {
             h.animate(10.0 + f64::from(i) / 30.0);
         }
         assert!(named(&h) && !h.waking_up());

@@ -47,17 +47,17 @@ const LIGHTING: f64 = 0.25;
 pub const REST: f64 = 3.0;
 
 /// Seconds the eye takes to wake, looks included.
-pub const WAKING: f64 = 2.9;
+pub const WAKING: f64 = 3.1;
 const WAKING_FPS: f64 = 30.0;
 /// When its lids start to part and when they are open: the window needs a
 /// moment to appear.
 const LIDS: (f64, f64) = (0.15, 0.45);
 /// When the Geass lights in the eye, when it leaves it, when it has passed.
 const LIGHTS: f64 = 0.42;
-const GEASS: (f64, f64) = (1.20, 1.90);
+const GEASS: (f64, f64) = (1.20, 2.10);
 /// When the first destination opens, as the pupil goes by, and the time from
 /// each to the next.
-const FIRST: f64 = 1.78;
+const FIRST: f64 = 1.98;
 const NEXT: f64 = 0.13;
 /// What one takes to open, and then to lose the red.
 const OPENING: f64 = 0.28;
@@ -503,7 +503,7 @@ impl Home {
             _ => {}
         }
         if let Some(s) = s {
-            p.geass(w, h, (s - GEASS.0) / (GEASS.1 - GEASS.0), &layout);
+            p.geass((s - GEASS.0) / (GEASS.1 - GEASS.0), &layout);
         }
         layout.figures = figures.into();
         layout.past = facts.past.clone();
@@ -870,26 +870,15 @@ impl Painter<'_> {
     }
 
     /// The Geass on its way, from 0, in the eye, to 1, when it has passed.
-    fn geass(&mut self, w: i32, h: i32, k: f64, l: &Layout) {
+    fn geass(&mut self, k: f64, l: &Layout) {
         let Some((from, half)) = l.sigil.filter(|_| k > 0.0 && k < 1.0) else {
             return;
         };
-        let (dw, dh) = (f64::from(w) * 2.0, f64::from(h) * 4.0);
-        // it comes at an even speed: what is near grows faster
-        let last = eye::passed(dw.hypot(dh) / 2.0);
-        let size = half * (last / half).powf(k * k * (1.6 - 0.6 * k));
-        // from the eye to the middle of the screen
-        let (x, y) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
-        let near = (size / dw).min(1.0);
-        let at = (from.0 + (x - from.0) * near, from.1 + (y - from.1) * near);
         // darker the more it covers: it must not dazzle
-        let color = mix(palette::GEASS, palette::GEASS_DEEP, 0.75 * near * near);
-        // they fold, beat down as it comes, and open as it passes
-        let fold = smooth(part(k, (0.0, 0.22)));
-        let beat = 2.0 * smooth(part(k, (0.22, 0.60)));
-        let wings = fold - beat + smooth(part(k, (0.60, 0.95)));
+        let near = part(k, (0.55, 1.0));
+        let color = mix(palette::GEASS, palette::GEASS_DEEP, 0.75 * near);
         let sparks = (k * 12.0) as u32;
-        eye::geass(&mut self.c, at, size, wings, color, sparks);
+        eye::geass(&mut self.c, from, half, k, color, sparks);
     }
 
     /// The destinations one per row, under a small eye if it fits.

@@ -37,6 +37,122 @@ const SIGIL: [Pt; 13] = [
     (0.00, 0.64),
     (0.00, 0.19),
 ];
+/// The same corners while it is cast: ribbons for wings, as it is light then.
+const CAST: [Pt; 13] = [
+    (0.14, -0.15),
+    (0.19, -0.23),
+    (0.42, -0.36),
+    (0.70, -0.51),
+    (1.00, -0.70),
+    (0.75, -0.45),
+    (0.55, -0.31),
+    (0.33, -0.12),
+    (0.33, 0.12),
+    (0.26, 0.28),
+    (0.12, 0.42),
+    (0.00, 0.58),
+    (0.00, 0.19),
+];
+/// Its flight, after the first beat up: the wings spread, come down past the
+/// eye, and grow over it into an arch while the point below hardly drops.
+/// Each with when, 0–1, and its pupil.
+const FLIGHT: [(f64, f64, [Pt; 13]); 4] = [
+    (
+        0.22,
+        0.20,
+        [
+            (0.13, -0.15),
+            (0.20, -0.27),
+            (0.50, -0.38),
+            (0.88, -0.34),
+            (1.35, -0.05),
+            (0.88, -0.23),
+            (0.55, -0.24),
+            (0.34, -0.10),
+            (0.33, 0.12),
+            (0.26, 0.29),
+            (0.12, 0.44),
+            (0.00, 0.60),
+            (0.00, 0.19),
+        ],
+    ),
+    (
+        0.32,
+        0.18,
+        [
+            (0.11, -0.14),
+            (0.16, -0.27),
+            (0.30, -0.27),
+            (0.88, 0.40),
+            (1.68, 1.27),
+            (0.80, 0.52),
+            (0.52, 0.22),
+            (0.38, 0.12),
+            (0.33, 0.24),
+            (0.24, 0.38),
+            (0.12, 0.52),
+            (0.00, 0.66),
+            (0.00, 0.17),
+        ],
+    ),
+    (
+        0.46,
+        0.18,
+        [
+            (0.14, -0.18),
+            (0.27, -0.52),
+            (0.52, -0.76),
+            (1.18, 0.00),
+            (2.28, 2.07),
+            (1.10, 0.18),
+            (0.82, -0.14),
+            (0.66, 0.00),
+            (0.58, 0.16),
+            (0.42, 0.34),
+            (0.21, 0.56),
+            (0.00, 0.79),
+            (0.00, 0.17),
+        ],
+    ),
+    (
+        0.60,
+        0.22,
+        [
+            (0.18, -0.22),
+            (0.34, -1.05),
+            (0.85, -1.46),
+            (2.30, -0.72),
+            (4.40, 2.30),
+            (2.55, -0.10),
+            (1.30, -0.85),
+            (0.90, -0.42),
+            (0.80, 0.00),
+            (0.58, 0.32),
+            (0.29, 0.68),
+            (0.00, 1.04),
+            (0.00, 0.20),
+        ],
+    ),
+];
+/// Then all the window, in halves of it: when, and the same corners.
+const FILLS: (f64, [Pt; 13]) = (
+    0.82,
+    [
+        (0.12, -0.22),
+        (0.15, -0.68),
+        (0.36, -0.94),
+        (0.80, -0.62),
+        (1.60, 0.90),
+        (0.92, -0.22),
+        (0.52, -0.62),
+        (0.34, -0.36),
+        (0.31, 0.00),
+        (0.23, 0.28),
+        (0.11, 0.48),
+        (0.00, 0.68),
+        (0.00, 0.25),
+    ],
+);
 /// The pupil: the hole the sigil goes round.
 const PUPIL: f64 = 0.20;
 /// Half the width of the smallest sigil that still reads as one, in dots.
@@ -479,44 +595,41 @@ pub fn draw(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), look: Look) -> b
     true
 }
 
-/// The sigil's right half with its sides curved between its corners: near,
-/// `SIGIL`'s straight ones would show.
-fn curved() -> &'static [Pt] {
+/// A right half with its sides curved between its corners: near, straight
+/// ones would show.
+fn curved(corners: &[Pt; 13]) -> Vec<Pt> {
     /// The notch, the wing's tip, where the wing meets the ring, the point
     /// below and the pupil.
     const CORNERS: [usize; 5] = [0, 4, 7, 11, 12];
     const STEPS: usize = 5;
-    static CURVED: std::sync::OnceLock<Vec<Pt>> = std::sync::OnceLock::new();
-    CURVED.get_or_init(|| {
-        let mut out = Vec::new();
-        for ends in CORNERS.windows(2) {
-            let side = &SIGIL[ends[0]..=ends[1]];
-            let last = side.len() - 1;
-            for i in 0..last {
-                // Catmull–Rom, which goes through every point
-                let (a, d) = (side[i.saturating_sub(1)], side[(i + 2).min(last)]);
-                let (b, c) = (side[i], side[i + 1]);
-                let at = |t: f64, a: f64, b: f64, c: f64, d: f64| {
-                    let (t2, t3) = (t * t, t * t * t);
-                    0.5 * (2.0 * b
-                        + (c - a) * t
-                        + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
-                        + (3.0 * b - a - 3.0 * c + d) * t3)
-                };
-                out.extend((0..STEPS).map(|s| {
-                    let t = s as f64 / STEPS as f64;
-                    (at(t, a.0, b.0, c.0, d.0), at(t, a.1, b.1, c.1, d.1))
-                }));
-            }
+    let mut out = Vec::new();
+    for ends in CORNERS.windows(2) {
+        let side = &corners[ends[0]..=ends[1]];
+        let last = side.len() - 1;
+        for i in 0..last {
+            // Catmull–Rom, which goes through every point
+            let (a, d) = (side[i.saturating_sub(1)], side[(i + 2).min(last)]);
+            let (b, c) = (side[i], side[i + 1]);
+            let at = |t: f64, a: f64, b: f64, c: f64, d: f64| {
+                let (t2, t3) = (t * t, t * t * t);
+                0.5 * (2.0 * b
+                    + (c - a) * t
+                    + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+                    + (3.0 * b - a - 3.0 * c + d) * t3)
+            };
+            out.extend((0..STEPS).map(|s| {
+                let t = s as f64 / STEPS as f64;
+                (at(t, a.0, b.0, c.0, d.0), at(t, a.1, b.1, c.1, d.1))
+            }));
         }
-        out.push(SIGIL[SIGIL.len() - 1]);
-        out
-    })
+    }
+    out.push(corners[12]);
+    out
 }
 
 /// The right half with its wings moved: 0 as they are, 1 up and together, -1
 /// down past the shoulders. The tips bend more than what is by the ring.
-fn posed(wings: f64) -> Vec<Pt> {
+fn posed(wings: f64) -> [Pt; 13] {
     const SHOULDER: Pt = (0.34, -0.14);
     let turn = |p: &Pt| {
         let (x, y) = (p.0 - SHOULDER.0, p.1 - SHOULDER.1);
@@ -535,7 +648,34 @@ fn posed(wings: f64) -> Vec<Pt> {
             SHOULDER.1 + x * sin + y * cos,
         )
     };
-    curved().iter().map(turn).collect()
+    CAST.each_ref().map(turn)
+}
+
+/// The right half at `k` of its flight, 0–1, and its pupil. `room`: from its
+/// centre to the window's side, top and foot, all in half widths.
+fn flying(k: f64, (side, top, foot): (f64, f64, f64)) -> ([Pt; 13], f64) {
+    let on = |far: f64| {
+        FILLS.1.map(|(x, y)| {
+            let tall = if y < 0.0 { top } else { foot };
+            (x * side * far, y * tall * far)
+        })
+    };
+    let mut keys = vec![(0.0, PUPIL, posed(0.0)), (0.12, PUPIL, posed(0.7))];
+    keys.extend(FLIGHT);
+    keys.push((FILLS.0, 0.30 * foot, on(1.0)));
+    // it leaves by every side at once, the window in its pupil
+    let last = side.hypot(top.max(foot));
+    keys.push((1.0, last * 1.05, on(3.2)));
+    let i = keys
+        .partition_point(|key| key.0 <= k)
+        .clamp(1, keys.len() - 1);
+    let (a, b) = (keys[i - 1], keys[i]);
+    let t = ((k - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+    let mid = |a: f64, b: f64| a + (b - a) * t;
+    let at = |n: usize| (mid(a.2[n].0, b.2[n].0), mid(a.2[n].1, b.2[n].1));
+    // on its way out the pupil opens last, or it would cut it to pieces
+    let late = if i + 1 == keys.len() { t.powf(1.5) } else { t };
+    (std::array::from_fn(at), a.1 + (b.1 - a.1) * late)
 }
 
 /// `Cast`, ready to be asked dot by dot. It stays between the lids.
@@ -550,7 +690,7 @@ impl Spell {
     fn new(cast: &Cast, shape: &Shape) -> Option<Spell> {
         (*cast != Cast::default()).then(|| Spell {
             cast: *cast,
-            sides: cast.wings.map(posed),
+            sides: cast.wings.map(|w| curved(&posed(w))),
             iris: shape.iris,
             ri: shape.ri,
         })
@@ -586,11 +726,11 @@ impl Spell {
     }
 }
 
-/// The sigil alone, flying at whoever looks: over what is drawn, centred on
-/// `at` (in cells), `half` its width in dots. Its pupil and all around it are
-/// clear, so a sigil larger than the screen is passed through. `wings`: their
-/// pose. Sparks run through it, others each time `beat` changes.
-pub fn geass(c: &mut Canvas, at: Pt, half: f64, wings: f64, color: Color, beat: u32) {
+/// The sigil alone, at `k` of its flight at whoever looks, over what is drawn:
+/// from `at` (in cells), `half` its width in dots, until the canvas is in its
+/// pupil. That and all around it are clear. Sparks run through it, others each
+/// time `beat` changes.
+pub fn geass(c: &mut Canvas, at: Pt, half: f64, k: f64, color: Color, beat: u32) {
     let (cx, cy) = (at.0 * 2.0, at.1 * 4.0);
     // whatever finer drawing was in a cell is covered
     let st = Style::default()
@@ -598,22 +738,25 @@ pub fn geass(c: &mut Canvas, at: Pt, half: f64, wings: f64, color: Color, beat: 
         .underline_color(Color::Reset)
         .remove_modifier(FINE);
     let light = st.fg(mix(color, palette::GEASS_LIGHT, 0.32));
-    let sides = posed(wings);
-    // the wings go down as far as up
-    let half_box = half * 1.25;
+    let (w, h) = (f64::from(c.width()) * 2.0, f64::from(c.height()) * 4.0);
+    let room = (cx.max(w - cx) / half, cy / half, (h - cy) / half);
+    let (corners, pupil) = flying(k, room);
+    let sides = curved(&corners);
+    let most = |of: fn(&Pt) -> f64| sides.iter().map(of).fold(f64::MIN, f64::max) * half;
+    let (wide, up, down) = (most(|p| p.0), most(|p| -p.1), most(|p| p.1));
     // only the cells it can reach
-    let reach = |mid: f64, per: f64, all: i32| {
-        let first = ((mid - half_box) / per).floor().clamp(0.0, f64::from(all));
-        let last = ((mid + half_box) / per).ceil().clamp(0.0, f64::from(all));
+    let reach = |from: f64, to: f64, per: f64, all: i32| {
+        let first = (from / per).floor().clamp(0.0, f64::from(all));
+        let last = (to / per).ceil().clamp(0.0, f64::from(all));
         first as i32..last as i32
     };
     // not on the first row: in a window it is the title bar
-    for y in reach(cy, 4.0, c.height()).skip_while(|&y| y == 0) {
-        for x in reach(cx, 2.0, c.width()) {
+    for y in reach(cy - up, cy + down, 4.0, c.height()).skip_while(|&y| y == 0) {
+        for x in reach(cx - wide, cx + wide, 2.0, c.width()) {
             let cell = dots::cell(x, y, &[()], |dx, dy| {
                 let p = (f64::from(dx) + 0.5 - cx, f64::from(dy) + 0.5 - cy);
                 let (x, y) = (p.0.abs() / half, p.1 / half);
-                (x.hypot(y) >= PUPIL && inside(&sides, (x, y))).then_some(())
+                (x.hypot(y) >= pupil && inside(&sides, (x, y))).then_some(())
             });
             if let Some((glyph, ())) = cell {
                 let spark = noise(x, y, beat).is_multiple_of(13);
@@ -638,12 +781,6 @@ pub fn sigil(w: i32, h: i32) -> Option<(Pt, f64)> {
     let s = Shape::new(w, h, Look::default())?;
     let at = (f64::from(s.iris.0) + 0.5, f64::from(s.iris.1) + 0.5);
     Some(((at.0 / 2.0, at.1 / 4.0), s.ri * SIGIL_W))
-}
-
-/// How large the sigil is, in half widths, when all of `reach` dots from its
-/// centre is in its pupil.
-pub fn passed(reach: f64) -> f64 {
-    reach / PUPIL
 }
 
 /// Whether the eye at `w`×`h` cells carries the sigil, not a plain pupil.
@@ -858,6 +995,20 @@ mod tests {
         assert!((rest.0 - 1.0).abs() < 1e-9 && (rest.1 + 0.7).abs() < 1e-9);
         assert!(up.0 < 0.5 && up.1 < rest.1, "together over it: {up:?}");
         assert!(down.1 > 0.4, "under the shoulders: {down:?}");
+    }
+
+    /// Its point is seen while its wings already leave the window.
+    #[test]
+    fn a_flying_geass_fills_the_window_before_it_leaves() {
+        for room in [(4.4, 2.6, 3.0), (1.3, 0.9, 1.2), (9.0, 5.0, 5.5)] {
+            let (side, top, foot) = room;
+            let (sides, _) = flying(FILLS.0, room);
+            assert!(sides[4].0 > side, "a wing out by the side");
+            assert!(sides[2].1 < -0.9 * top, "its shoulder at the top");
+            assert!(sides[11].1 < 0.7 * foot, "its point well inside");
+            let (_, pupil) = flying(1.0, room);
+            assert!(pupil > side.hypot(top.max(foot)), "all passed");
+        }
     }
 
     #[test]

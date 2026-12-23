@@ -113,10 +113,11 @@ planet or on its name opens the screen. The window draws the ring on its own
 pixels, and the terminal in braille.
 
 The first time the window is seen, the eye wakes: it opens, light closes on
-its pupil, the Geass unfolds from a slit in it and flies at you, and the
-quarters of the ring (in the list, its rows) open as they obey. 2.9 s, once each time aegis-app
-starts. Any key, click or wheel skips it and does what it does; moving the
-pointer does not.
+its pupil, the Geass unfolds from a slit in it and flies at you, its wings
+out of the window before its point, and the quarters of the ring (in the
+list, its rows) open as they obey. 3.1 s, once each time aegis-app starts.
+Any key, click or wheel skips it and does what it does; moving the pointer
+does not.
 
 ## Energy totals and money (COP)
 

@@ -578,6 +578,8 @@ mod tests {
     use crate::theme::{Role, palette};
 
     fn ring(open: f64) -> Ring {
+        // it is the whole process's, and other tests set it while these run
+        scope::for_window();
         let c = palette::FIXED.get(Role::Ok);
         let v = |n| vec![Some((0.5, c)); n];
         let quarter = |graph, lit| Quarter {

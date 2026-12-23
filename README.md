@@ -102,8 +102,9 @@ Disk's are dimmed on Windows, which does not have those screens yet.
 
 Around the eye, the ring (`src/ui/ring.rs`): a quarter for each screen, drawn
 its way. The last ten minutes of the watts in dots, of the CPU's load in a
-line and of the GPU's temperature in lamps, each point the highest of its
-seconds; for the disk, blocks: what each kind of file takes in the last scan,
+line over a grid (a square is a minute by a quarter of the load) and of the
+GPU's temperature in lamps, each point the highest of its seconds; for the
+disk, blocks: what each kind of file takes in the last scan,
 the largest first, and at the end what is free (without a scan, only used and
 free). The chosen quarter is lit, in a quarter of a second, and its figure is
 large under the eye; the others are dimmed, each with its figure beside its
@@ -576,7 +577,7 @@ terminal sends no pointer moves, so a moving eye is not in the table: drawn
 by the window, a frame takes 0.7 ms at 112×35 and 1.4 ms at 281×64, which
 the pacer brings to 12 fps (0.8 and 1.7 % of a core), and only while it
 moves. Choosing another quarter paints two of them again for a quarter of a
-second, at 9 to 14 ms a frame; new data, every 2 s, about 4 to 6 ms.
+second, at 10 to 16 ms a frame; new data, every 2 s, about 4 to 6 ms.
 
 `bash tools/selfcost.sh --app hidden` (or `shown`, or `system`) measures the `aegis-app`
 already running, for as long as `SECS`, without touching it; the mini window

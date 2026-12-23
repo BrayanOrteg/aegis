@@ -4,10 +4,10 @@
 mod pixels;
 
 use aegis::app::{FrameCtx, Now};
-use aegis::modules::home::{self, Facts, Go, Home, Kind};
+use aegis::modules::home::{self, Facts, Go, Home, Kind, Past};
 use aegis::screen::Tab;
 use aegis::tariff::{Price, Tariff};
-use aegis::theme::Theme;
+use aegis::theme::{Role, Theme};
 use aegis::ui::wave::Band;
 use chrono::{TimeZone, Utc};
 use ratatui::Terminal;
@@ -27,6 +27,36 @@ fn facts() -> Facts {
         cpu: Some(12.4),
         gpu: Some(61.0),
         disk: Some(94.7),
+        past: past(),
+    }
+}
+
+/// Ten made-up minutes.
+fn past() -> Past {
+    let wave = |n: usize, f: &dyn Fn(f64) -> (f64, Role)| {
+        let mark = |i| {
+            let (v, role) = f(i as f64 / n as f64);
+            Some(((v * 48.0) as u8, role))
+        };
+        (0..n).map(mark).collect()
+    };
+    let hill = |x: f64, at: f64, wide: f64| (-((x - at) / wide).powi(2)).exp();
+    Past {
+        watts: wave(
+            24,
+            &|x| match 0.35 + 0.1 * (x * 14.0).sin() + 0.55 * x * x {
+                v if v > 0.8 => (v.min(1.0), Role::Critical),
+                v if v > 0.6 => (v, Role::Warn),
+                v => (v, Role::Ok),
+            },
+        ),
+        cpu: wave(60, &|x| {
+            let v = 0.12 + 0.06 * (x * 40.0).sin() + 0.5 * hill(x, 0.6, 0.06);
+            (v, Role::Ok)
+        }),
+        gpu: wave(28, &|x| (0.45 + 0.1 * (x * 9.0).sin(), Role::Ok)),
+        kinds: vec![340, 220, 150, 110, 80, 60, 30, 10],
+        used: Some(0.95),
     }
 }
 
@@ -149,6 +179,9 @@ fn only_a_figure_that_changed_is_drawn_again() {
     assert!(!h.outdated(&f), "still 12 %");
     f.cpu = Some(13.0);
     assert!(h.outdated(&f));
+    let mut later = facts();
+    later.past.cpu[59] = Some((40, Role::Ok));
+    assert!(h.outdated(&later), "the ring's own data too");
     f.cpu = None;
     assert!(h.outdated(&f), "gone: a dash");
 }
@@ -172,9 +205,59 @@ fn a_click_on_a_destination_opens_it() {
     assert_eq!(h.on_click(0, 0, 0.0), Go::None);
 }
 
-/// Past its largest size the eye stays put and the boxes stay beside it.
+/// The whole quarter is a button, and the eye between them is not.
 #[test]
-fn the_eye_stops_growing_with_the_window() {
+fn a_click_on_the_ring_opens_its_quarter() {
+    let mut h = Home::default();
+    draw(&h, 112, 35);
+    assert_eq!(h.on_click(38, 8, 0.0), Go::Open(Tab::Energy));
+    assert_eq!(h.on_click(38, 27, 0.0), Go::Open(Tab::Sensors));
+    assert_eq!(h.on_click(56, 17, 0.0), Go::None);
+    draw(&h, 60, 21);
+    assert_eq!(h.on_click(38, 8, 0.0), Go::None, "the list has no ring");
+}
+
+/// The chosen one's figure is under the eye, and the others by their names.
+#[test]
+fn the_figure_under_the_eye_is_the_chosen_one() {
+    let mut h = Home::default();
+    let caption = |h: &Home, text: &str| draw(h, 112, 35).contains(text);
+    assert!(caption(&h, "Energía · ahora") && !caption(&h, "1 Energía  263 W"));
+    h.on_key(KeyCode::Down, 0.0);
+    assert!(caption(&h, "Sensores · temp. GPU") && caption(&h, "1 Energía  263 W"));
+}
+
+/// One quarter lights as the other goes dark, and then nothing moves.
+#[test]
+fn a_choice_takes_a_moment_to_light() {
+    let mut h = Home::default();
+    draw(&h, 112, 35);
+    h.on_key(KeyCode::Right, 5.0);
+    let first = draw_cells(&h);
+    let (stopped, _) = settle(&mut h, 5.0);
+    assert!(stopped < 5.0 + home::REST + 1.0);
+    assert_ne!(draw_cells(&h), first);
+    assert_eq!(h.wait(stopped), None);
+}
+
+fn draw_cells(home: &Home) -> ratatui::buffer::Buffer {
+    let (theme, tariff) = (theme(), Tariff::default());
+    let ctx = FrameCtx {
+        theme: &theme,
+        tariff: &tariff,
+        now: Utc.with_ymd_and_hms(2026, 12, 9, 18, 30, 0).unwrap(),
+        tz: chrono_tz::UTC,
+        price: Price::default(),
+    };
+    let mut term = Terminal::new(TestBackend::new(112, 35)).unwrap();
+    term.draw(|f| home.render(f, f.area(), &ctx, &facts()))
+        .unwrap();
+    term.backend().buffer().clone()
+}
+
+/// Past its largest size the ring stays put and the names stay beside it.
+#[test]
+fn the_ring_stops_growing_with_the_window() {
     let ink = |text: &str| {
         let xs: Vec<usize> = text
             .lines()
@@ -189,19 +272,20 @@ fn the_eye_stops_growing_with_the_window() {
     };
     let big = draw(&Home::default(), 281, 64);
     let huge = draw(&Home::default(), 400, 90);
-    assert!(ink(&big) <= home::EYE_MAX.0 as usize);
-    assert_eq!(ink(&big), ink(&huge));
+    assert!(ink(&big) <= 90, "{}", ink(&big));
+    // its middle is on a cell or between two
+    assert!(ink(&big).abs_diff(ink(&huge)) <= 1);
     let row = big.lines().find(|l| l.contains("1 Energía")).unwrap();
     let start = row.chars().position(|c| c == '1').unwrap();
     assert!(
         start > 80,
-        "the boxes stay by the eye, not at the edge: {start}"
+        "the names stay by the ring, not at the edge: {start}"
     );
 }
 
 #[test]
 fn the_desktops_colours_do_not_reach_the_eye() {
-    use aegis::theme::{Mode, Role};
+    use aegis::theme::Mode;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("dms-colors.json");
     let desktop =
@@ -223,8 +307,10 @@ fn the_desktops_colours_do_not_reach_the_eye() {
             .unwrap();
         let buf = term.backend().buffer().clone();
         let eye = |c: &&ratatui::buffer::Cell| ("⠁"..="⣿").contains(&c.symbol());
-        buf.content()
-            .iter()
+        // inside the ring, whose colours do change
+        (12..22)
+            .flat_map(|y| (38..74).map(move |x| (x, y)))
+            .map(|at| &buf[at])
             .filter(eye)
             .map(|c| c.fg)
             .collect::<Vec<_>>()
@@ -325,7 +411,7 @@ fn the_destinations_obey_the_geass() {
             most = most.max(ink(&h));
         }
         let all = usize::from(w) * usize::from(height);
-        assert!(most > all / 2, "it fills the screen: {most} of {all}");
+        assert!(most > all * 2 / 5, "it fills the screen: {most} of {all}");
         for i in 52..=95 {
             h.animate(10.0 + f64::from(i) / 30.0);
         }
@@ -361,5 +447,35 @@ fn pictures() {
             }
         }
         save(&h, &format!("{name}-end"));
+    }
+}
+
+/// The ring at several sizes, with each quarter chosen.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn pictures_of_the_ring() {
+    for (i, size) in [(112, 35), (84, 24), (178, 50), (112, 35)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut h = Home::default();
+        if i % 2 == 1 {
+            h.on_key([KeyCode::Down, KeyCode::Right][i / 2], 0.0);
+            h.animate(0.1);
+            h.animate(0.2);
+            h.animate(0.3);
+            h.animate(0.4);
+        }
+        pixels::save(&format!("home-size{i}"), size, |theme, f| {
+            let tariff = Tariff::default();
+            let ctx = FrameCtx {
+                theme,
+                tariff: &tariff,
+                now: Utc.with_ymd_and_hms(2026, 12, 9, 18, 30, 0).unwrap(),
+                tz: chrono_tz::UTC,
+                price: Price::default(),
+            };
+            h.render(f, f.area(), &ctx, &facts());
+        });
     }
 }

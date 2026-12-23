@@ -90,7 +90,7 @@ move into a redraw, and the eye follows the selection.
 The eye looks at what was used last, the pointer or the selection, and
 after 3 s without either it goes back to its resting look. It moves at most
 20 frames a second, paced like the panel's wave, and draws nothing while
-still. From 84×24 the eye sits between the destinations; smaller, they are
+still. From 84×24 the eye sits inside the ring; smaller, the destinations are
 a list under a small eye; smaller still, the list alone (from 30×8). The
 sigil needs an eye of 23×7 cells to read: with less, the pupil is a red disc.
 The eye is Lelouch's: a heavy lid with its lashes, the fold over it in
@@ -98,13 +98,22 @@ shadow, and a wide iris the lid cuts, dark so that the sigil is what shines.
 It is a pure drawing (`src/ui/eye.rs`), and all its colors are its own, like
 the cat's orange: `c` does not change them. The figures are the watts,
 the CPU's load, the GPU's temperature and how full the disk is; System's and
-Disk's are dimmed on Windows, which does not have those screens yet. Between
-the destinations the eye has room for boxes, and each has a meter beside its
-figure.
+Disk's are dimmed on Windows, which does not have those screens yet.
+
+Around the eye, the ring (`src/ui/ring.rs`): a quarter for each screen, drawn
+its way. The last ten minutes of the watts in dots, of the CPU's load in a
+line and of the GPU's temperature in lamps, each point the highest of its
+seconds; for the disk, blocks: what each kind of file takes in the last scan,
+the largest first, and at the end what is free (without a scan, only used and
+free). The chosen quarter is lit, in a quarter of a second, and its figure is
+large under the eye; the others are dimmed, each with its figure beside its
+name and a small planet that fills with it. A click on a quarter, on its
+planet or on its name opens the screen. The window draws the ring on its own
+pixels, and the terminal in braille.
 
 The first time the window is seen, the eye wakes: it opens, light closes on
 its pupil, the Geass unfolds from a slit in it and flies at you, and the
-destinations open like lids as they obey. 2.9 s, once each time aegis-app
+quarters of the ring (in the list, its rows) open as they obey. 2.9 s, once each time aegis-app
 starts. Any key, click or wheel skips it and does what it does; moving the
 pointer does not.
 
@@ -508,7 +517,7 @@ The screens are adapted from ascii-magic-art (MIT, © 2026 ASCII Magic):
 smart-home-panel, calendar-month and star-history-climb in Energía;
 chiptune-tracker, departures-hall-board and blue-green-deploy in Sistema;
 cpu-cores, oscilloscope-morph, graphic-eq-peak-hold and core-memory-plane in
-Sensores; treemap-shuffle and floppy-drive-read in Disco. The
+Sensores; polar-clock in Inicio; treemap-shuffle and floppy-drive-read in Disco. The
 originals, license and attribution are in `vendor/ascii-magic/`.
 
 ## The pruner's 3-day case
@@ -540,7 +549,7 @@ Each screen is reached with its key first. Measured 2026-12-21:
 
 | view | 100×30 | 281×64 | limit |
 |---|---|---|---|
-| Home, eye still | 0.07 | 0.08 | 1 |
+| Home, eye still | 0.08 | 0.12 | 1 |
 | panel | 0.39 | 0.85 | 1 |
 | panel, out of sight | 0.06 | 0.08 | 0.1 |
 | calendar, day | 0.22 | 0.60 | 1 |
@@ -554,7 +563,7 @@ Each screen is reached with its key first. Measured 2026-12-21:
 PASS (RSS 7–10 MB, 13 on Disk). A scan has no limit: it runs apart, with the
 lowest priority. The time is the process's CPU clock, to the nanosecond:
 `/proc`'s count is in 10 ms ticks, and one tick in 30 s is a third of the
-out of sight limit. Sensors' and System's rows are of 2026-12-22, System's with 566 processes open:
+out of sight limit. Home's, Sensors' and System's rows are of 2026-12-22, System's with 566 processes open:
 its cost is reading them, and the version before its meters cost the same
 that day. With fewer it was 0.56 %, and it was also measured with 16 compilers running at
 once, which start and end all the time: 0.75–0.85 %.
@@ -564,9 +573,10 @@ has no room for it. `Pacer` (`src/app.rs`) measures each frame of the
 panel's wave and of Home's eye and slows them to stay near 0.8 % of a core,
 between 20 and 12 fps; `AEGIS_FPS` (1–60) fixes the rate instead. A
 terminal sends no pointer moves, so a moving eye is not in the table: drawn
-in-process, a frame takes 0.10 ms at 112×35 (0.2 % at 20 fps) and 0.55 ms
-at 281×64 (1.1 % at 20 fps, which the pacer brings to 0.8 %), and only
-while it moves.
+by the window, a frame takes 0.7 ms at 112×35 and 1.4 ms at 281×64, which
+the pacer brings to 12 fps (0.8 and 1.7 % of a core), and only while it
+moves. Choosing another quarter paints two of them again for a quarter of a
+second, at 9 to 14 ms a frame; new data, every 2 s, about 4 to 6 ms.
 
 `bash tools/selfcost.sh --app hidden` (or `shown`, or `system`) measures the `aegis-app`
 already running, for as long as `SECS`, without touching it; the mini window

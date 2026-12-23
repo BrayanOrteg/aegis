@@ -12,6 +12,7 @@
 
 use super::dots;
 use super::kit::Canvas;
+use super::scope::FINE;
 use crate::theme::color::mix;
 use crate::theme::palette;
 use ratatui::style::{Color, Style};
@@ -591,8 +592,12 @@ impl Spell {
 /// pose. Sparks run through it, others each time `beat` changes.
 pub fn geass(c: &mut Canvas, at: Pt, half: f64, wings: f64, color: Color, beat: u32) {
     let (cx, cy) = (at.0 * 2.0, at.1 * 4.0);
-    let st = Style::default().fg(color);
-    let light = Style::default().fg(mix(color, palette::GEASS_LIGHT, 0.32));
+    // whatever finer drawing was in a cell is covered
+    let st = Style::default()
+        .fg(color)
+        .underline_color(Color::Reset)
+        .remove_modifier(FINE);
+    let light = st.fg(mix(color, palette::GEASS_LIGHT, 0.32));
     let sides = posed(wings);
     // the wings go down as far as up
     let half_box = half * 1.25;
@@ -619,7 +624,7 @@ pub fn geass(c: &mut Canvas, at: Pt, half: f64, wings: f64, color: Color, beat: 
 }
 
 /// A number that looks random, the same for the same cell and beat.
-fn noise(x: i32, y: i32, beat: u32) -> u32 {
+pub fn noise(x: i32, y: i32, beat: u32) -> u32 {
     let mut n = (x as u32).wrapping_mul(0x9e37_79b1)
         ^ (y as u32).wrapping_mul(0x85eb_ca77)
         ^ beat.wrapping_mul(0xc2b2_ae3d);

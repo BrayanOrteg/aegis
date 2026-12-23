@@ -38,7 +38,7 @@ pub const SPAN: f64 = hw::KEPT as f64 * hw::EVERY;
 /// the screen is large.
 pub const FRAMES: (u32, u32) = (7, 10);
 /// Two power samples further apart than this are a gap, as in Energy (R1).
-const WATTS_GAP: f64 = 15.0;
+pub(super) const WATTS_GAP: f64 = 15.0;
 /// Width of one thread's cell: `12 100 4.65` and two spaces.
 const THREAD_W: i32 = 13;
 /// The same with the shortest bar between its number and its load.
@@ -895,7 +895,7 @@ impl Painter<'_> {
 
 /// A temperature's height and colour, from 20 to 100 °C: under that range
 /// nothing happens inside a PC.
-fn warmth(t: f64) -> (f64, Role) {
+pub(super) fn warmth(t: f64) -> (f64, Role) {
     ((t - 20.0) / 80.0, heat(t, false))
 }
 

@@ -13,7 +13,7 @@ use crate::modules::disk::{self, Disk};
 use crate::modules::energy::calendar::{self, Calendar, Go, Span};
 use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
-use crate::modules::home::{self, Facts, Home};
+use crate::modules::home::{self, Facts, Home, Past};
 use crate::modules::sensors::{self, Sensors};
 use crate::modules::system::{self, System};
 use crate::screen::{Clicks, Nav, Range, Screen, Tab};
@@ -720,7 +720,8 @@ impl App {
             let _ = self.threads.ask.send(Request::Want(want));
         }
         let (shown, t) = (self.disk_shown(), self.t());
-        if self.disk.due(shown, t) {
+        let home = !self.hidden && self.on_screen() == Tab::Home;
+        if self.disk.due(shown, t) || home && self.disk.due_at_home() {
             let _ = self.threads.disk.send(Ask::Load);
         }
     }
@@ -765,6 +766,7 @@ impl App {
             cpu: hw.and_then(|s| s.cpu.load),
             gpu: hw.and_then(|s| s.gpu.edge),
             disk: hw.and_then(|s| s.space).and_then(disk::used_percent),
+            past: Past::read(&self.live, &self.hw, &self.disk, now),
         }
     }
 

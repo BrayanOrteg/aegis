@@ -146,6 +146,8 @@ pub struct Disk {
     order: Option<Ask>,
     /// When the thread was last asked to load, on the app's clock.
     asked: Option<f64>,
+    /// It was asked to for Home.
+    told: bool,
     layout: RefCell<Layout>,
     /// The map changes, and the part of it that was on screen before.
     turn: Tween,
@@ -246,6 +248,14 @@ impl Disk {
         self.found.is_none()
     }
 
+    /// What the last scan found of each kind, in bytes, the largest first.
+    pub fn kinds(&self) -> Vec<u64> {
+        let mut all = self.scan().map_or(Vec::new(), |s| s.kinds.to_vec());
+        all.retain(|&b| b > 0);
+        all.sort_by_key(|&b| std::cmp::Reverse(b));
+        all
+    }
+
     pub fn scanning(&self) -> bool {
         self.walking.is_some()
     }
@@ -253,6 +263,11 @@ impl Disk {
     /// What the disk's thread has to be told, once.
     pub fn order(&mut self) -> Option<Ask> {
         self.order.take()
+    }
+
+    /// Home needs the last scan too, but once is enough.
+    pub fn due_at_home(&mut self) -> bool {
+        self.waiting() && !std::mem::replace(&mut self.told, true)
     }
 
     /// Whether to load now, at `t` on the app's clock: just on screen, or

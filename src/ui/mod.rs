@@ -1,5 +1,6 @@
 //! Drawing primitives shared by the three screens.
 
+pub mod big;
 pub mod cat;
 pub mod dialog;
 pub mod dots;
@@ -14,6 +15,7 @@ pub mod leds;
 pub mod menu;
 pub mod meter;
 pub mod panel;
+pub mod ring;
 pub mod scope;
 pub mod strokes;
 pub mod tabs;

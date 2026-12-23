@@ -729,7 +729,9 @@ fn the_disk_thread_is_told_what_the_screen_needs() {
     let (mut a, _asked, _orders, scans) = app_and_disk();
     let mut h = Fake::new();
     a.ask(false);
-    assert!(scans.try_recv().is_err(), "Home needs no scan");
+    a.ask(false);
+    let told: Vec<_> = scans.try_iter().collect();
+    assert_eq!(told, [Ask::Load], "Home's ring: once");
     a.on_event(key(KeyCode::Char('4')), &mut h);
     assert_eq!(a.nav.tab(), Tab::Disk);
     a.ask(false);

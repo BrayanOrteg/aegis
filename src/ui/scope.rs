@@ -155,6 +155,42 @@ pub fn draw(
     }
 }
 
+/// The height of a smooth line at `x`, 0–1 across the cell that the points 2
+/// and 3 are in, at a quarter and three quarters of it. It never goes beyond
+/// the points it joins; where one is missing there is no line.
+pub fn smooth(p: &[Option<f32>; 6], x: f32) -> Option<f32> {
+    let u = 2.0 * x + 1.5;
+    let (i, f) = (u.floor() as usize, u.fract());
+    match (p[i], p[i + 1]) {
+        (Some(a), Some(b)) => {
+            // the slope at each point: none at a peak, or beside a gap
+            let slope = |i: usize| {
+                let before = p[i].zip(i.checked_sub(1).and_then(|k| p[k]));
+                let after = p.get(i + 1).copied().flatten().zip(p[i]);
+                let (Some(d), Some(e)) = (before.map(|(b, a)| b - a), after.map(|(b, a)| b - a))
+                else {
+                    return 0.0;
+                };
+                if d * e <= 0.0 {
+                    0.0
+                } else {
+                    2.0 * d * e / (d + e)
+                }
+            };
+            let (f2, f3) = (f * f, f * f * f);
+            Some(
+                (2.0 * f3 - 3.0 * f2 + 1.0) * a
+                    + (f3 - 2.0 * f2 + f) * slope(i)
+                    + (3.0 * f2 - 2.0 * f3) * b
+                    + (f3 - f2) * slope(i + 1),
+            )
+        }
+        (Some(a), None) if f < 0.5 => Some(a),
+        (None, Some(b)) if f >= 0.5 => Some(b),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -10,7 +10,8 @@
 
 use crate::theme::Role;
 use crate::theme::palette::{self, channels};
-use crate::ui::{leds, panel, scope, strokes};
+use crate::ui::scope::smooth;
+use crate::ui::{big, leds, panel, ring, scope, strokes};
 use fontdue::{Font, FontSettings};
 use ratatui::backend::{Backend, ClearType, WindowSize};
 use ratatui::buffer::Cell;
@@ -80,6 +81,8 @@ struct Ink {
     edge: bool,
     /// More about a cell that is drawn finer than its glyph (`scope::FINE`).
     fine: Option<Rgb>,
+    /// Under the eye's red light (`ring::GLOW`).
+    glow: bool,
 }
 
 const BLANK: Ink = Ink {
@@ -89,13 +92,15 @@ const BLANK: Ink = Ink {
     bold: false,
     edge: false,
     fine: None,
+    glow: false,
 };
 
 impl Ink {
     /// Part of a trace (`ui::scope`), and not of the other fine drawings.
     fn is_trace(&self) -> bool {
         let others = [leds::LIT, strokes::PARTS];
-        self.fine.is_some() && !others.iter().any(|o| o.contains(&self.ch))
+        let other = self.ch == ring::MARK || big::is_letter(self.ch);
+        self.fine.is_some() && !other && !others.iter().any(|o| o.contains(&self.ch))
     }
 }
 
@@ -134,7 +139,7 @@ pub struct Surface {
     /// Cells to paint, by index.
     stale: Vec<usize>,
     fonts: [Font; 2],
-    cache: HashMap<(char, bool), Raster>,
+    cache: HashMap<(char, bool, usize), Raster>,
     dirty: Option<Area>,
 }
 
@@ -325,6 +330,24 @@ impl Surface {
         let ground = self.ground(ink.bg);
         self.fill((l, t, r, b), ground);
         self.touch((l, t, r, b));
+        if ink.glow || (ink.ch == ring::MARK && ink.fine.is_some()) {
+            self.ring((l, t, r, b), (x, y), ink);
+        }
+        if let Some(fine) = ink.fine {
+            if ink.ch == ring::MARK {
+                return;
+            }
+            if big::is_letter(ink.ch) {
+                let (size, dx, dy) = big::unpack(fine);
+                let clip = (l, t, r, b);
+                let (l, t) = (
+                    l as i32 - (dx * self.cw) as i32,
+                    t as i32 - (dy * self.ch) as i32,
+                );
+                self.letter((l, t), ink, size, clip);
+                return;
+            }
+        }
         if ink.edge {
             self.section((l, t, r, b), (x, y), ink);
             return;
@@ -534,7 +557,7 @@ impl Surface {
             '╯' => self.corner(at, -1.0, -1.0, ink.fg),
             ch => match arms(ch) {
                 Some(a) => self.lines(at, a, ink.fg),
-                None => self.letter(l, t, ink),
+                None => self.letter((l as i32, t as i32), ink, 1, (0, 0, self.w, self.h)),
             },
         }
     }
@@ -726,11 +749,40 @@ impl Surface {
         }
     }
 
-    fn letter(&mut self, l: usize, t: usize, ink: Ink) {
+    /// What a cell shows of Home's ring (`ui::ring`) and of the light in it.
+    fn ring(&mut self, (l, t, r, b): Area, (x, y): (usize, usize), ink: Ink) {
+        let Some(ring) = ring::current() else { return };
+        let red = channels(palette::GEASS);
+        let (w, h) = (self.cw as f64, self.ch as f64);
+        let left = (self.ox + x * self.cw) as f64;
+        let marked = ink.ch == ring::MARK && ink.fine.is_some();
+        for py in t..b.min(self.h) {
+            let cy = y as f64 + ((py - t) as f64 + 0.5) / h;
+            for px in l..r.min(self.w) {
+                let cx = x as f64 + (px as f64 + 0.5 - left) / w;
+                let p = &mut self.px[py * self.w + px];
+                if ink.glow {
+                    *p = over(*p, red, ring.glow(cx, cy));
+                }
+                if let Some((c, a)) = marked.then(|| ring.at(cx, cy, 1.0 / h)).flatten() {
+                    *p = over(*p, c, a);
+                }
+            }
+        }
+    }
+
+    /// A letter `times` as large as the others, from its first cell's corner;
+    /// only the part of it inside `clip`.
+    fn letter(&mut self, (l, t): (i32, i32), ink: Ink, times: usize, clip: Area) {
         let font = &self.fonts[usize::from(ink.bold)];
         let ch = ink.ch;
-        let (size, cw, ch_px) = (FONT * self.scale, self.cw as f32, self.ch as f32);
-        let g = self.cache.entry((ch, ink.bold)).or_insert_with(|| {
+        let k = times as f32;
+        let (size, cw, ch_px) = (
+            FONT * self.scale * k,
+            self.cw as f32 * k,
+            self.ch as f32 * k,
+        );
+        let g = self.cache.entry((ch, ink.bold, times)).or_insert_with(|| {
             let (m, alpha) = font.rasterize(ch, size);
             let line = font.horizontal_line_metrics(size).expect("line metrics");
             let base = ((ch_px - (line.ascent - line.descent)) / 2.0 + line.ascent).round();
@@ -743,9 +795,10 @@ impl Surface {
             }
         });
         for (i, &a) in g.alpha.iter().enumerate().filter(|(_, a)| **a > 0) {
-            let x = l as i32 + g.x + (i % g.w) as i32;
-            let y = t as i32 + g.y + (i / g.w) as i32;
-            if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
+            let x = l + g.x + (i % g.w) as i32;
+            let y = t + g.y + (i / g.w) as i32;
+            let (right, bottom) = (clip.2.min(self.w) as i32, clip.3.min(self.h) as i32);
+            if x >= clip.0 as i32 && y >= clip.1 as i32 && x < right && y < bottom {
                 // light text on dark looks thin without this
                 let a = (f32::from(a) / 255.0).powf(0.8);
                 let p = &mut self.px[y as usize * self.w + x as usize];
@@ -924,42 +977,6 @@ fn light((r, g, b): Rgb, k: f32) -> Rgb {
     (m(r), m(g), m(b))
 }
 
-/// The height of a smooth line at `x`, 0–1 across the cell that the points 2
-/// and 3 are in, at a quarter and three quarters of it. It never goes beyond
-/// the points it joins; where one is missing there is no line.
-fn smooth(p: &[Option<f32>; 6], x: f32) -> Option<f32> {
-    let u = 2.0 * x + 1.5;
-    let (i, f) = (u.floor() as usize, u.fract());
-    match (p[i], p[i + 1]) {
-        (Some(a), Some(b)) => {
-            // the slope at each point: none at a peak, or beside a gap
-            let slope = |i: usize| {
-                let before = p[i].zip(i.checked_sub(1).and_then(|k| p[k]));
-                let after = p.get(i + 1).copied().flatten().zip(p[i]);
-                let (Some(d), Some(e)) = (before.map(|(b, a)| b - a), after.map(|(b, a)| b - a))
-                else {
-                    return 0.0;
-                };
-                if d * e <= 0.0 {
-                    0.0
-                } else {
-                    2.0 * d * e / (d + e)
-                }
-            };
-            let (f2, f3) = (f * f, f * f * f);
-            Some(
-                (2.0 * f3 - 3.0 * f2 + 1.0) * a
-                    + (f3 - 2.0 * f2 + f) * slope(i)
-                    + (3.0 * f2 - 2.0 * f3) * b
-                    + (f3 - f2) * slope(i + 1),
-            )
-        }
-        (Some(a), None) if f < 0.5 => Some(a),
-        (None, Some(b)) if f >= 0.5 => Some(b),
-        _ => None,
-    }
-}
-
 /// Distance from a point to a segment.
 fn segment((x, y): (f32, f32), (ax, ay): (f32, f32), (bx, by): (f32, f32)) -> f32 {
     let (dx, dy) = (bx - ax, by - ay);
@@ -1040,6 +1057,7 @@ impl<F: FnMut(&mut Surface)> Backend for Cells<F> {
                     Color::Reset => None,
                     c => Some(channels(c)),
                 },
+                glow: c.modifier.contains(ring::GLOW),
             };
             s.put(x.into(), y.into(), ink);
         }

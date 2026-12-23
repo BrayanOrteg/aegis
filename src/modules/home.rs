@@ -1,28 +1,33 @@
 //! Home: the eye and the four screens it leads to, each with one live
-//! figure. The eye looks at whatever was used last, the mouse or the
+//! figure. Around the eye, a ring with their last ten minutes (`ui::ring`);
+//! the chosen one's quarter is lit and its figure is under the eye. The eye looks at whatever was used last, the mouse or the
 //! selection, and after `REST` seconds without either it goes back to its
 //! resting look.
 //!
-//! Three sizes: the eye between the destinations (from `BIG`), a list under a
+//! Three sizes: the eye inside the ring (from `BIG`), a list under a
 //! small eye, and the list alone. Home has no tab bar: it is where the tabs
 //! lead from.
 //!
 //! The first time a window shows it, the eye wakes, alone on the screen: it
 //! opens, light closes on its pupil and the Geass unfolds from a slit in it.
 //! With a beat of its wings it flies at whoever looks, until they pass through
-//! its pupil. The destinations obey: each opens as a lid does, red as the eyes of
-//! those under it, while the eye looks at it. `WAKING` seconds in all; any
+//! its pupil. The destinations obey: each one's quarter opens, or its row as a
+//! lid does, red as the eyes of those under it, while the eye looks at it. `WAKING` seconds in all; any
 //! key, click or turn of the wheel ends that and does what it always does.
 
 use crate::app::{FrameCtx, Now};
-use crate::modules::{disk, sensors};
+use crate::hw::{self, Hardware, Series};
+use crate::modules::disk::{self, Disk};
+use crate::modules::energy::live::{self, Live};
+use crate::modules::sensors;
 use crate::screen::Tab;
 use crate::theme::color::mix;
 use crate::theme::{Role, Roles, palette};
+use crate::ui::big;
 use crate::ui::eye::{self, Cast, Gaze, Look};
 use crate::ui::kit::{Canvas, Line};
-use crate::ui::meter::{self, Level};
-use crate::ui::panel;
+use crate::ui::ring::{self, Graph, Quarter, Ring};
+use crate::ui::scope::{self, FINE};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Position, Rect};
@@ -32,10 +37,12 @@ use std::cell::RefCell;
 /// Smallest Home drawn; under it the app refuses.
 pub const MIN_W: u16 = 30;
 pub const MIN_H: u16 = 8;
-/// From here the eye sits between the destinations.
+/// From here the eye sits inside the ring.
 pub const BIG: (u16, u16) = (84, 24);
-/// The largest eye, in cells: bigger, it dwarfs the boxes beside it.
-pub const EYE_MAX: (i32, i32) = (60, 16);
+/// How large the ring gets, over the size it was designed in.
+const RING_MAX: f64 = 1.25;
+/// Seconds a quarter takes to light.
+const LIGHTING: f64 = 0.25;
 /// Seconds without the mouse or the arrows before the eye rests.
 pub const REST: f64 = 3.0;
 
@@ -92,7 +99,7 @@ pub fn kind(w: u16, h: u16) -> Kind {
 
 /// What Home tells of each destination: only values fresh enough to be
 /// called current.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
     /// What the PC draws.
     pub now: Option<Now>,
@@ -102,6 +109,51 @@ pub struct Facts {
     pub gpu: Option<f64>,
     /// How full the disk is, in %.
     pub disk: Option<f64>,
+    pub past: Past,
+}
+
+/// A height in steps that can be seen, of `STEPS`, and its colour's role.
+type Mark = Option<(u8, Role)>;
+const STEPS: f64 = 48.0;
+
+/// What the ring draws: the last ten minutes, and what is on the disk.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Past {
+    pub watts: Vec<Mark>,
+    pub cpu: Vec<Mark>,
+    pub gpu: Vec<Mark>,
+    /// The bytes of each kind of file, the largest first; empty without a
+    /// scan.
+    pub kinds: Vec<u64>,
+    /// How much of the disk is used, 0–1, in whole %.
+    pub used: Option<f64>,
+}
+
+impl Past {
+    pub fn read(live: &Live, hw: &Hardware, disk: &Disk, now: i64) -> Past {
+        let marks = |values: Vec<Option<f64>>, of: &dyn Fn(f64) -> (f64, Role)| {
+            let mark = |v| {
+                let (v, role) = of(v);
+                ((v.clamp(0.0, 1.0) * STEPS).round() as u8, role)
+            };
+            values.into_iter().map(|v| v.map(mark)).collect()
+        };
+        let span = sensors::SPAN;
+        let of = |s, n| hw::peaks(hw.history.series(s), now, span, n, hw::MAX_GAP);
+        let watts = live.samples().iter().map(|s| (s.t_utc, live::total(s)));
+        let watts = hw::peaks(watts, now, span, 24, sensors::WATTS_GAP);
+        let bands = live.bands;
+        Past {
+            watts: marks(watts, &|w| (bands.level(w), bands.band(w).role())),
+            cpu: marks(of(Series::CpuLoad, 60), &|v| (v / 100.0, Role::Ok)),
+            gpu: marks(of(Series::GpuTemp, 28), &sensors::warmth),
+            kinds: disk.kinds(),
+            used: hw
+                .fresh(now)
+                .and_then(|s| disk::used_percent(s.space?))
+                .map(|p| p.round() / 100.0),
+        }
+    }
 }
 
 /// Where the last frame put things, for the mouse and the look.
@@ -116,6 +168,9 @@ struct Layout {
     dests: Vec<(Rect, usize)>,
     /// The figures it drew.
     figures: Vec<Figure>,
+    past: Past,
+    /// The ring, when there is one.
+    ring: Option<ring::Place>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -140,6 +195,9 @@ pub struct Home {
     wake: Wake,
     /// How open the eye was at the last step, while it wakes.
     open: f64,
+    /// How dark the chosen quarter still is, and the one that goes dark.
+    dark: f64,
+    before: usize,
     layout: RefCell<Layout>,
 }
 
@@ -245,8 +303,11 @@ impl Home {
     }
 
     fn select(&mut self, i: usize, t: f64) -> Go {
-        self.sel = i;
         self.input(t);
+        if i != self.sel {
+            (self.before, self.dark) = (self.sel, 1.0);
+        }
+        self.sel = i;
         let target = self.toward_dest(i);
         self.gaze.aim(target);
         Go::Redraw
@@ -269,7 +330,8 @@ impl Home {
             .dests
             .iter()
             .find(|(r, _)| r.contains(Position::new(col, row)))
-            .map(|&(_, i)| i);
+            .map(|&(_, i)| i)
+            .or_else(|| self.on_ring(col, row));
         match hit {
             Some(i) => match self.open(i) {
                 Go::Open(tab) => Go::Open(tab),
@@ -277,6 +339,13 @@ impl Home {
             },
             None => Go::None,
         }
+    }
+
+    /// The quarter of the ring in a cell of the screen.
+    fn on_ring(&self, col: u16, row: u16) -> Option<usize> {
+        let l = self.layout.borrow();
+        let (x, y) = (col.checked_sub(l.area.x)?, row.checked_sub(l.area.y)?);
+        l.ring?.hit(f64::from(x) + 0.5, f64::from(y) + 0.5)
     }
 
     /// The pointer moved to another cell: the eye follows it.
@@ -291,7 +360,7 @@ impl Home {
     }
 
     fn input(&mut self, t: f64) {
-        if !self.gaze.moving() {
+        if !self.gaze.moving() && self.dark == 0.0 {
             self.last_step = t;
         }
         self.last_input = t;
@@ -334,7 +403,7 @@ impl Home {
         if self.asleep() {
             return Some(0.0);
         }
-        if self.gaze.moving() || self.wake != Wake::Awake {
+        if self.gaze.moving() || self.dark > 0.0 || self.wake != Wake::Awake {
             let fps = if self.waking_up() {
                 WAKING_FPS
             } else {
@@ -362,19 +431,32 @@ impl Home {
             }
         }
         if t - self.last_input >= REST && self.gaze.target != Look::default().gaze {
-            if !self.gaze.moving() {
+            if !self.gaze.moving() && self.dark == 0.0 {
                 self.last_step = t; // a still eye starts from now
             }
             self.gaze.aim(Look::default().gaze);
         }
         let dt = (t - self.last_step).clamp(0.0, 0.1);
         self.last_step = t;
-        self.gaze.step(dt)
+        let lighting = self.dark > 0.0;
+        self.dark = (self.dark - dt / LIGHTING).max(0.0);
+        self.gaze.step(dt) || lighting
+    }
+
+    /// How lit each quarter is.
+    fn lit(&self) -> [f64; 4] {
+        let k = smooth(self.dark);
+        std::array::from_fn(|i| match i {
+            _ if i == self.sel => 1.0 - k,
+            _ if i == self.before => k,
+            _ => 0.0,
+        })
     }
 
     /// Whether `facts` read differently from what is on screen.
     pub fn outdated(&self, facts: &Facts) -> bool {
-        self.layout.borrow().figures != figures(facts)
+        let l = self.layout.borrow();
+        l.figures != figures(facts) || l.ring.is_some() && l.past != facts.past
     }
 
     pub fn render(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, facts: &Facts) {
@@ -413,9 +495,10 @@ impl Home {
         let at = At {
             sel: self.sel,
             lids: s.map_or([Lid::OPEN; 4], |s| self.lids(s)),
+            lit: self.lit(),
         };
         match layout.kind {
-            Some(Kind::Big) => p.big(w, h, &at, &figures, look, &mut layout),
+            Some(Kind::Big) => p.big((w, h), &at, (&figures, &facts.past), look, &mut layout),
             Some(Kind::List) => p.list(w, h, &at, &figures, look, &mut layout),
             _ => {}
         }
@@ -423,6 +506,7 @@ impl Home {
             p.geass(w, h, (s - GEASS.0) / (GEASS.1 - GEASS.0), &layout);
         }
         layout.figures = figures.into();
+        layout.past = facts.past.clone();
         *self.layout.borrow_mut() = layout;
     }
 }
@@ -537,6 +621,27 @@ fn figures(facts: &Facts) -> [Figure; 4] {
     ]
 }
 
+/// The disk's blocks: how much of it each kind of file takes, and last what
+/// is free. The scan counts files and the disk what they take of it, so the
+/// kinds share what is used.
+fn blocks(used: Option<f64>, kinds: &[u64]) -> Vec<f64> {
+    const MOST: usize = 6;
+    let Some(used) = used else {
+        return Vec::new();
+    };
+    let all: u64 = kinds.iter().sum();
+    let mut shares: Vec<f64> = if all == 0 {
+        vec![used]
+    } else {
+        let part = |b: u64| used * b as f64 / all as f64;
+        let (first, rest) = kinds.split_at(kinds.len().min(MOST - 1));
+        let rest = (!rest.is_empty()).then(|| rest.iter().sum::<u64>());
+        first.iter().copied().chain(rest).map(part).collect()
+    };
+    shares.push(1.0 - used);
+    shares
+}
+
 /// How a destination is: it opens as an eye does, red until it cools.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Lid {
@@ -572,6 +677,7 @@ impl Lid {
 struct At {
     sel: usize,
     lids: [Lid; 4],
+    lit: [f64; 4],
 }
 
 struct Painter<'a> {
@@ -585,7 +691,9 @@ impl Painter<'_> {
         Style::default().fg(self.roles.get(r))
     }
 
+    /// Covers any finer drawing under it.
     fn text(&mut self, x: i32, y: i32, s: &str, style: Style) {
+        let style = style.underline_color(Color::Reset).remove_modifier(FINE);
         self.c.text(x, y, s, style);
     }
 
@@ -621,93 +729,143 @@ impl Painter<'_> {
         }
     }
 
-    /// The eye in the middle, two destinations on each side.
-    fn big(&mut self, w: i32, h: i32, at: &At, f: &[Figure; 4], look: Look, l: &mut Layout) {
-        // The eye and the boxes are one group, centred: past `EYE_MAX` the
-        // eye stops growing and the room around them grows instead.
-        let (bw, bh, gap) = (22, 6, 3);
-        let ew = (w - 4 - 2 * bw - 2 * gap).min(EYE_MAX.0);
-        let eh = (h - 4).min(EYE_MAX.1);
-        let xl = (w - 2 * bw - 2 * gap - ew) / 2;
-        let (ex, xr) = (xl + bw + gap, xl + bw + 2 * gap + ew);
-        let ey = (h - eh) / 2;
-        let cy = ey + eh / 2;
-        let (yt, yb) = (cy - bh - 1, cy + 1);
-        for (i, (x, y)) in [(xl, yt), (xr, yt), (xl, yb), (xr, yb)]
-            .into_iter()
-            .enumerate()
-        {
-            self.dest(x, y, bw, bh, i, at, &f[i]);
-            l.dests.push((self.rect(x, y, bw, bh), i));
-        }
-        self.eye(ex, ey, ew, eh, look, l);
-    }
-
-    /// One destination's box: its digit and name, its figure, what it is.
-    #[allow(clippy::too_many_arguments)]
-    fn dest(&mut self, x: i32, y: i32, w: i32, h: i32, i: usize, at: &At, f: &Figure) {
-        let (tab, lid) = (DESTS[i], at.lids[i]);
-        let (pw, ph) = lid.part(w, h);
-        if pw <= 0 {
-            return;
-        }
-        let red = Style::default().fg(palette::GEASS);
-        if ph < 2 {
-            // the lids, still together
-            self.c
-                .hline(x + (w - pw) / 2, x + (w + pw) / 2 - 1, y + h / 2, '━', red);
-            return;
-        }
-        let top = y + (h - ph) / 2;
-        let ground = self.roles.layer(0);
-        let (rim, inner) = if i == at.sel {
-            self.roles.chosen_box()
-        } else {
-            (self.roles.layer(1), self.roles.layer(1))
-        };
-        let place = (x, top, w, ph);
-        if i == at.sel || lid.red > 0.0 {
-            let rim = mix(rim, palette::GEASS, 0.8 * lid.red);
-            panel::rimmed(&mut self.c, place, (rim, inner), ground);
-        } else {
-            panel::draw(&mut self.c, place, inner, ground);
-        }
-
-        let on = tab.available();
-        let role = |r: Role| if on { r } else { Role::Off };
-        let what = match (on, f.value.as_str()) {
-            (true, _) => f.what.to_string(),
-            (_, "—") => "pronto".into(),
-            _ => format!("{} · pronto", f.what),
-        };
-        let name = format!("{} {}", tab.key(), tab.name());
-        let lines = [
-            (1, name, role(Role::Fg), true),
-            (3, f.value.clone(), f.role, true),
-            (4, what, role(Role::Dim), false),
-        ];
-        for (row, text, role, bold) in lines {
-            if (top + 1..top + ph - 1).contains(&(y + row)) {
-                let mut st = Style::default().fg(lid.tint(self.roles.get(role)));
-                if bold {
-                    st = st.add_modifier(Modifier::BOLD);
+    /// The eye inside the ring, the chosen one's figure under it and the names
+    /// by their planets, two on each side.
+    fn big(
+        &mut self,
+        (w, h): (i32, i32),
+        at: &At,
+        (f, past): (&[Figure; 4], &Past),
+        look: Look,
+        l: &mut Layout,
+    ) {
+        let middle = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+        let place = ring::Place::fit(middle, f64::from(h - 2), RING_MAX);
+        l.ring = Some(place);
+        self.stars(w, h);
+        let ring = Ring::new(place, self.quarters(at, f, past), self.colors());
+        ring.draw(&mut self.c);
+        if scope::in_window() {
+            // the eye's light, on all the cells it reaches
+            let st = Style::default().add_modifier(ring::GLOW);
+            for (x, y) in (1..h - 1).flat_map(|y| (0..w).map(move |x| (x, y))) {
+                if place.lights(x, y) {
+                    self.c.patch(x, y, st);
                 }
-                self.text(x + 2, y + row, &text, st);
             }
         }
-        if ph == h && f.level.is_some() {
-            let tinted = |r| Style::default().fg(lid.tint(self.roles.get(r)));
-            let ink = meter::Ink {
-                lit: tinted(role(f.role)),
-                off: tinted(Role::Off),
-                mark: tinted(Role::Fg),
+
+        // the eye fills the ring across, over the room for the figure
+        let inner = place.inner();
+        let ew = (place.columns(1.6 * inner)).round() as i32;
+        let eh = (0.95 * inner).round() as i32;
+        let (ex, ey) = ((w - ew) / 2, (middle.1 - 0.6 * inner).round() as i32);
+        self.eye(ex, ey, ew, eh, look, l);
+
+        let ground = self.roles.layer(0);
+        for i in 0..4 {
+            let lid = at.lids[i];
+            let tab = DESTS[i];
+            let on = tab.available();
+            let ((px, py), half) = place.planet(i);
+            let name = format!("{} {}", tab.key(), tab.name());
+            let value = match (on, f[i].value.as_str()) {
+                (false, "—") => "pronto",
+                (_, v) => v,
             };
-            let level = Level {
-                now: f.level,
-                peak: None,
+            // the chosen one's figure is under the eye
+            let value = if i == at.sel { "" } else { value };
+            let n = |s: &str| s.chars().count() as i32;
+            let gap = if value.is_empty() { 0 } else { 2 };
+            let long = n(&name) + gap + n(value);
+            let x = if i % 2 == 0 {
+                (px - half).floor() as i32 - 1 - long
+            } else {
+                (px + half).ceil() as i32 + 1
             };
-            let place = (x + w - 2 - meter::W, y + h - 2);
-            meter::draw(&mut self.c, place, h - 2, level, ink);
+            let y = py.floor() as i32;
+            l.dests.push((self.rect(x, y, long, 1), i));
+            if lid.open < 0.5 {
+                continue;
+            }
+            let role = match () {
+                _ if !on => Role::Off,
+                _ if i == at.sel => Role::Accent,
+                _ => Role::Fg,
+            };
+            let ink = |c| {
+                Style::default()
+                    .fg(lid.tint(c))
+                    .add_modifier(Modifier::BOLD)
+            };
+            let (name_st, value_st) = (
+                ink(self.roles.get(role)),
+                ink(mix(ground, self.roles.get(f[i].role), 0.85)),
+            );
+            // nothing of the orbit between the words
+            self.text(x - 1, y, &" ".repeat(long as usize + 2), name_st);
+            self.text(x, y, &name, name_st);
+            self.text(x + n(&name) + gap, y, value, value_st);
+        }
+        self.figure(w, (ey + eh, inner), at, f);
+    }
+
+    /// The chosen one's figure, large, under the eye.
+    fn figure(&mut self, w: i32, (y, inner): (i32, f64), at: &At, f: &[Figure; 4]) {
+        let (tab, lid, f) = (DESTS[at.sel], at.lids[at.sel], &f[at.sel]);
+        if lid.open < 0.5 {
+            return;
+        }
+        let size = if inner >= 10.0 { 3 } else { 2 };
+        let ink = lid.tint(self.roles.get(f.role));
+        let x = (w - big::width(&f.value, size)) / 2;
+        big::text(&mut self.c, (x, y), &f.value, size, ink);
+        let what = if tab.available() { f.what } else { "pronto" };
+        let what = format!("{} · {what}", tab.name());
+        let x = (w - what.chars().count() as i32) / 2;
+        self.text(x, y + size, &what, self.st(Role::Dim));
+    }
+
+    fn colors(&self) -> ring::Colors {
+        ring::Colors {
+            ground: self.roles.layer(0),
+            off: self.roles.get(Role::Off),
+            orbit: self.roles.get(Role::Dim),
+            accent: self.roles.get(Role::Accent),
+            red: palette::GEASS,
+        }
+    }
+
+    fn quarters(&self, at: &At, f: &[Figure; 4], past: &Past) -> [Quarter; 4] {
+        let values = |v: &[Mark]| -> ring::Values {
+            let color = |(v, role)| (f64::from(v) / STEPS, self.roles.get(role));
+            v.iter().map(|m| m.map(color)).collect()
+        };
+        std::array::from_fn(|i| Quarter {
+            graph: match DESTS[i] {
+                Tab::Energy => Graph::Dots(values(&past.watts)),
+                Tab::System => Graph::Line(values(&past.cpu)),
+                Tab::Sensors => Graph::Lamps(values(&past.gpu)),
+                _ => Graph::Blocks(blocks(past.used, &past.kinds), self.roles.get(f[i].role)),
+            },
+            level: f[i].level,
+            ink: self.roles.get(f[i].role),
+            lit: at.lit[i],
+            open: at.lids[i].open,
+            red: at.lids[i].red,
+        })
+    }
+
+    /// A few stars, always the same ones.
+    fn stars(&mut self, w: i32, h: i32) {
+        let ground = self.roles.layer(0);
+        for (x, y) in (2..h - 2).flat_map(|y| (1..w - 1).map(move |x| (x, y))) {
+            let n = eye::noise(x, y, 7);
+            if n.is_multiple_of(41) {
+                let k = 0.15 + 0.4 * f64::from(n >> 8 & 0xff) / 255.0;
+                let c = mix(ground, self.roles.get(Role::Dim), k);
+                self.c.set(x, y, '·', Style::default().fg(c));
+            }
         }
     }
 

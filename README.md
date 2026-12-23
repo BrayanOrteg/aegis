@@ -176,15 +176,19 @@ answering, the box says since when and the watts go on, because another
 thread reads them; the watts come from the sampler's CSV, never from here.
 
 Every sensor has a box of its own, and each side a way to draw: the CPU is an
-oscilloscope, a line with its colour under it, and the GPU an equaliser, columns
-of lamps. Their small boxes are variations of it: the CPU's temperature has only
-the line, and a mark at 80 °C; the GPU's temperature, watts and clock are thin
-bars. The memories are a field of lamps, of which the used part is lit. Each
-thread has a bar, its load and its clock; from 60×21, where the bars do not fit,
+oscilloscope, a line with its colour fading under it, and the GPU an equaliser,
+columns of small lamps. Each point is the highest of its seconds, so a short
+peak keeps its height. The window draws the line smooth and each lamp; a
+terminal gets the line in braille dots and whole bars. The memories are a field,
+of which the used part is lit.
+
+The two temperatures move by themselves, like the watts of Energía: a ripple
+over the curve, larger and faster the hotter it is. The figure is the reading;
+the ripple is only on the drawing. Each thread has a bar, its load and its clock; from 60×21, where the bars do not fit,
 only the figures.
 
-Temperatures turn to a warning at 80 °C and critical at 90 °C, 10 °C more for
-the hottest spot and the memory. With several AMD GPUs it shows the one with
+Temperatures have the colours of the watts: they change at 50, 65, 80 (warning)
+and 90 °C (critical), 10 °C more for the hottest spot and the memory. With several AMD GPUs it shows the one with
 the most memory; NVIDIA and Intel cards are not read yet.
 
 | value | on Linux | on Windows |
@@ -214,10 +218,12 @@ old. `aegis --sensors` prints each value and where it came from.
 ## Sistema
 
 Four boxes (CPU, GPU, RAM, disk) over a list with one row per app. Full from
-92×27; from 60×21 the boxes are one line. In a box are its last ten minutes
-and a meter: how much it is now, and a white line at the most of those
-minutes. No disk says how fast it can be, so its meter is full at that most
-(10 MB/s at least).
+92×27; from 60×21 the boxes are one line. Each box
+draws in its own way: the CPU's line and the GPU's lamps, as in Sensores; the
+RAM, a field of which the used part is lit; and the disk, a wave that goes up by
+what it reads and down by what it writes. No disk says how fast it can be, so
+its wave is full at the most of these ten minutes (10 MB/s at least). The
+processes of an open app go in from it, names and figures.
 
 "Estado" is `abierta`, or how a closing goes: `cerrando…`, `no responde`. Its
 letters turn when it changes, and the title says which step it is at.
@@ -358,8 +364,9 @@ ssh, other compositors) only with focus. Out of sight nothing moves; a
 hidden window keeps new data without drawing it, and draws once when it is
 seen again. Where aegis cannot know (`Seen::Unknown`), it draws new data.
 
+On Sensores the temperatures' ripple moves, seven to ten frames a second.
 Sistema and Disco move only when something changes, for half a second at most
-(the meters rise when Sistema opens, a state's letters turn, the map goes into
+(the boxes' drawings rise when Sistema opens, a state's letters turn, the map goes into
 a folder), and Disco while a scan runs. The mini mode never does.
 
 ## The window
@@ -539,7 +546,7 @@ Each screen is reached with its key first. Measured 2026-12-21:
 | calendar, day | 0.22 | 0.60 | 1 |
 | calendar, month | 0.06 | 0.62 | 1 |
 | chart | 0.09 | 0.16 | 1 |
-| Sensors | 0.10 | 0.11 | 1 |
+| Sensors | 0.32 | 0.87 | 1 |
 | System | 0.95 | 0.99 | 2 |
 | System, the disk's box | 1.02 | 1.04 | 2 |
 | Disk | 0.04 | 0.09 | 1 |
@@ -547,7 +554,7 @@ Each screen is reached with its key first. Measured 2026-12-21:
 PASS (RSS 7–10 MB, 13 on Disk). A scan has no limit: it runs apart, with the
 lowest priority. The time is the process's CPU clock, to the nanosecond:
 `/proc`'s count is in 10 ms ticks, and one tick in 30 s is a third of the
-out of sight limit. System's rows are of 2026-12-22, with 566 processes open:
+out of sight limit. Sensors' and System's rows are of 2026-12-22, System's with 566 processes open:
 its cost is reading them, and the version before its meters cost the same
 that day. With fewer it was 0.56 %, and it was also measured with 16 compilers running at
 once, which start and end all the time: 0.75–0.85 %.

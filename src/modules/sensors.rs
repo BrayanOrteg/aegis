@@ -7,7 +7,10 @@
 //!
 //! The readings come from the hardware thread (`hw`) and the watts from the
 //! sampler, through `Live`: no screen shows a different figure for the same
-//! power. Nothing here moves by itself.
+//! power.
+//!
+//! Only the temperatures move by themselves: a ripple over their curve, larger
+//! and faster the hotter it is, like the one of Energy's watts.
 
 use crate::app::FrameCtx;
 use crate::data::csv;
@@ -15,8 +18,8 @@ use crate::hw::{self, Hardware, Sample, Series};
 use crate::modules::energy::live::{self, Live, STALE_S};
 use crate::theme::color::mix;
 use crate::theme::{Role, Roles};
-use crate::ui::halftone;
 use crate::ui::kit::{Canvas, Line, fit};
+use crate::ui::wave::{Band, ripple};
 use crate::ui::{leds, panel, scope};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
@@ -31,6 +34,9 @@ pub const MIN_H: u16 = 20;
 pub const BOTH: u16 = 92;
 /// Seconds of every curve: what `hw::History` keeps.
 pub const SPAN: f64 = hw::KEPT as f64 * hw::EVERY;
+/// Frames a second of the ripples, the least and the most: they are slow, and
+/// the screen is large.
+pub const FRAMES: (u32, u32) = (7, 10);
 /// Two power samples further apart than this are a gap, as in Energy (R1).
 const WATTS_GAP: f64 = 15.0;
 /// Width of one thread's cell: `12 100 4.65` and two spaces.
@@ -67,6 +73,50 @@ pub struct Sensors {
     pub part: Part,
     /// Where the last frame drew the way to the other part, if it did.
     other: Cell<Option<Rect>>,
+    /// The CPU's and the GPU's.
+    waves: [Wave; 2],
+    /// The animation clock at the last frame.
+    clock: f64,
+}
+
+/// The ripple over a temperature. It follows the reading little by little, so
+/// that nothing jumps when a new one comes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wave {
+    /// How large, as a share of the curve's height.
+    size: f64,
+    /// How fast, in rad/s, and how far it has gone.
+    speed: f64,
+    phase: f64,
+}
+
+impl Wave {
+    /// Size and speed at a temperature: from hardly breathing at 35 °C to
+    /// churning at 95 °C.
+    pub fn at(temp: f64) -> (f64, f64) {
+        let k = ((temp - 35.0) / 60.0).clamp(0.0, 1.0);
+        (0.045 + 0.085 * k, 0.8 + 3.2 * k)
+    }
+
+    /// `dt` seconds later; without a temperature it calms down.
+    fn step(&mut self, temp: Option<f64>, dt: f64) {
+        let (size, speed) = temp.map_or((0.0, 0.0), Wave::at);
+        let k = (dt * 2.0).clamp(0.0, 1.0);
+        self.size += (size - self.size) * k;
+        self.speed += (speed - self.speed) * k;
+        self.phase += self.speed * dt;
+    }
+
+    /// What it adds at `x` cells from the left. `least`: what can be seen, for
+    /// a curve that goes by steps.
+    fn lift(&self, x: f64, least: f64) -> f64 {
+        let size = if self.size > 0.01 {
+            self.size.max(least)
+        } else {
+            self.size
+        };
+        ripple(2.0 * x, self.phase, (size, 1.0))
+    }
 }
 
 impl Sensors {
@@ -83,6 +133,24 @@ impl Sensors {
         }
         self.part = to;
         true
+    }
+
+    /// Whether there is a temperature to move.
+    pub fn moves(&self, hw: &Hardware, now: i64) -> bool {
+        let s = hw.fresh(now);
+        s.is_some_and(|s| s.cpu.temp.or(s.gpu.edge).is_some())
+    }
+
+    /// Moves the ripples to `t` seconds of the app's animation clock.
+    pub fn animate(&mut self, t: f64, hw: &Hardware, now: i64) {
+        // after a while out of sight it goes on from where it was
+        let dt = (t - self.clock).clamp(0.0, 0.2);
+        self.clock = t;
+        let s = hw.fresh(now);
+        let temps = [s.and_then(|s| s.cpu.temp), s.and_then(|s| s.gpu.edge)];
+        for (wave, temp) in self.waves.iter_mut().zip(temps) {
+            wave.step(temp, dt);
+        }
     }
 
     /// Whether the click changed the part on screen.
@@ -150,6 +218,7 @@ impl Sensors {
             live,
             now,
             stale: hw.stale(now),
+            waves: self.waves,
         };
         let (w, h) = (i32::from(area.width), i32::from(area.height));
         let both = area.width >= BOTH;
@@ -178,21 +247,17 @@ impl Sensors {
     }
 }
 
-/// Calm, warm or near its limit. A CPU and a GPU's edge slow down between 90
-/// and 100 °C; the hottest spot and the memory bear about 10 °C more.
+/// The colours of the watts, for a temperature: calm, light, medium, warm and
+/// near its limit. A CPU and a GPU's edge slow down between 90 and 100 °C; the
+/// hottest spot and the memory bear about 10 °C more.
 pub fn heat(temp: f64, inner: bool) -> Role {
     let t = if inner { temp - 10.0 } else { temp };
-    if t >= 90.0 {
-        Role::Critical
-    } else if t >= 80.0 {
-        Role::Warn
-    } else {
-        Role::Info
-    }
+    let cuts = [50.0, 65.0, 80.0, 90.0];
+    Band::ALL[cuts.iter().take_while(|&&c| t >= c).count()].role()
 }
 
 /// Position and size, in cells.
-type Place = (i32, i32, i32, i32);
+pub(super) type Place = (i32, i32, i32, i32);
 
 /// A box's first line: what it is, its value and something about it.
 struct Head {
@@ -266,6 +331,7 @@ struct Painter<'a> {
     now: i64,
     /// Seconds since the hardware last answered, when that is too long ago.
     stale: Option<i64>,
+    waves: [Wave; 2],
 }
 
 pub(super) const DASH: &str = "—";
@@ -296,23 +362,43 @@ pub(super) fn of_total(used: Option<u64>, total: Option<u64>) -> String {
     }
 }
 
-/// Columns of height 0–1 of `h` cells, from `(x, y)` at the bottom left.
-pub(super) fn draw_curve(
+/// A value's height (0–1) and colour at each moment, `None` where nothing was
+/// measured.
+pub(super) type Curve = Vec<Option<(f64, Color)>>;
+
+/// The CPU's way to draw: a line, over `ground` lit with the colour it has now.
+pub(super) fn draw_trace(
     c: &mut Canvas,
     roles: Roles,
-    curve: &[Option<(f64, Role)>],
-    (x, y): (i32, i32),
-    h: i32,
+    ground: Color,
+    at: Place,
+    points: &[Option<(f64, Color)>],
+    limit: Option<f64>,
 ) {
-    for (k, col) in curve.iter().enumerate() {
-        let Some((level, role)) = *col else { continue };
-        let st = Style::default().fg(roles.get(role));
-        // a measured zero is still a dot; a gap is blank
-        let height = (level.clamp(0.0, 1.0) * f64::from(h)).max(0.3);
-        for (i, ch) in halftone::column_lit(height).enumerate() {
-            c.set(x + k as i32, y - i as i32, ch, st);
-        }
-    }
+    let look = scope::Look {
+        grid: mix(ground, roles.get(Role::Off), 0.7),
+        ground,
+        fill: points.iter().rev().find_map(|p| p.map(|p| p.1)),
+        limit: limit.map(|v| (v, mix(ground, roles.get(Role::Warn), 0.45))),
+        fine: scope::in_window(),
+    };
+    scope::draw(c, at, points, look);
+}
+
+/// The GPU's: columns of lamps.
+pub(super) fn draw_lamps(
+    c: &mut Canvas,
+    roles: Roles,
+    ground: Color,
+    (x, y, _, h): Place,
+    values: &[Option<(f64, Color)>],
+) {
+    let look = leds::Look {
+        ground,
+        off: mix(ground, roles.get(Role::Off), 0.25),
+        fine: scope::in_window(),
+    };
+    leds::columns(c, (x, y, h), values, look);
 }
 
 impl Painter<'_> {
@@ -477,12 +563,7 @@ impl Painter<'_> {
     }
 
     /// `n` columns of a series: `level` gives each value's height and colour.
-    fn curve(
-        &self,
-        s: Series,
-        n: i32,
-        level: impl Fn(f64) -> (f64, Role),
-    ) -> Vec<Option<(f64, Color)>> {
+    fn curve(&self, s: Series, n: i32, level: impl Fn(f64) -> (f64, Role)) -> Curve {
         let points = self.hw.history.series(s);
         self.columns(points, n, hw::MAX_GAP, level)
     }
@@ -493,12 +574,12 @@ impl Painter<'_> {
         n: i32,
         gap: f64,
         level: impl Fn(f64) -> (f64, Role),
-    ) -> Vec<Option<(f64, Color)>> {
+    ) -> Curve {
         let paint = |v| {
             let (v, role) = level(v);
             (v, self.color(role))
         };
-        hw::columns(points, self.now, SPAN, n.max(0) as usize, gap)
+        hw::peaks(points, self.now, SPAN, n.max(0) as usize, gap)
             .into_iter()
             .map(|v| v.map(paint))
             .collect()
@@ -510,7 +591,7 @@ impl Painter<'_> {
         n: i32,
         of: fn(&csv::Sample) -> Option<f64>,
         limit: Option<f64>,
-    ) -> (Head, Vec<Option<(f64, Color)>>) {
+    ) -> (Head, Curve) {
         let bands = self.live.bands;
         let points = self.live.samples().iter().map(|s| (s.t_utc, of(s)));
         let last = self.live.latest().and_then(of);
@@ -558,20 +639,25 @@ impl Painter<'_> {
         }
     }
 
-    /// The CPU's trace: a line, with the ground `under` it.
-    fn trace(
-        &mut self,
-        at: Place,
-        points: &[Option<(f64, Color)>],
-        under: Option<Color>,
-        limit: Option<f64>,
-    ) {
-        let look = scope::Look {
-            grid: self.roles.layer(4),
-            under,
-            limit: limit.map(|v| (v, mix(self.roles.layer(1), self.color(Role::Warn), 0.45))),
-        };
-        scope::draw(&mut self.c, at, points, look);
+    fn trace(&mut self, at: Place, points: &[Option<(f64, Color)>], limit: Option<f64>) {
+        let ground = self.roles.layer(1);
+        draw_trace(&mut self.c, self.roles, ground, at, points, limit);
+    }
+
+    fn lamps(&mut self, at: Place, values: &[Option<(f64, Color)>]) {
+        let ground = self.roles.layer(1);
+        draw_lamps(&mut self.c, self.roles, ground, at, values);
+    }
+
+    /// A temperature's curve with its ripple, `per` points in each cell.
+    fn warmth(&self, s: Series, wave: Wave, (w, per): (i32, i32), least: f64) -> Curve {
+        let mut curve = self.curve(s, w * per, warmth);
+        for (i, p) in curve.iter_mut().enumerate() {
+            if let Some((v, _)) = p {
+                *v += wave.lift(i as f64 / f64::from(per), least);
+            }
+        }
+        curve
     }
 
     fn cpu(&mut self, (x, y, w, h): Place, other: &str) {
@@ -581,18 +667,17 @@ impl Painter<'_> {
         let rows = Rows::new(h, w, s.cores.len() as i32);
 
         let at = self.big(Part::Cpu, (x, y, w, rows.big), other);
-        let tint = mix(self.roles.layer(1), self.color(Role::Ok), 0.2);
         let load = self.curve(Series::CpuLoad, 2 * at.2, |v| (v / 100.0, Role::Ok));
-        self.trace(at, &load, Some(tint), None);
+        self.trace(at, &load, None);
 
         let [left, right] = Self::halves((x, y + rows.big, w, rows.pair));
         let at = self.tile(left, self.heat_head(s.cpu.temp, Series::CpuTemp));
-        let temp = self.curve(Series::CpuTemp, 2 * at.2, warmth);
-        self.trace(at, &temp, None, (at.3 > 1).then_some(warmth(80.0).0));
+        let temp = self.warmth(Series::CpuTemp, self.waves[0], (at.2, 2), 0.0);
+        self.trace(at, &temp, (at.3 > 1).then_some(warmth(80.0).0));
         let head = self.watts(0, |s| s.cpu_w, None).0;
         let at = self.tile(right, head);
         let watts = self.watts(2 * at.2, |s| s.cpu_w, None).1;
-        self.trace(at, &watts, Some(self.roles.layer(3)), None);
+        self.trace(at, &watts, None);
 
         let y = y + rows.big + rows.pair;
         self.threads(s, (x, y, w, rows.threads));
@@ -618,17 +703,19 @@ impl Painter<'_> {
         let dark = self.roles.layer(3);
 
         let at = self.big(Part::Gpu, (x, y, w, rows.big), other);
-        let load = self.curve(Series::GpuLoad, leds::bars(at.2), |v| (v / 100.0, Role::Ok));
-        leds::columns(&mut self.c, (at.0, at.1, at.3), &load, dark);
+        let load = self.curve(Series::GpuLoad, at.2, |v| (v / 100.0, Role::Ok));
+        self.lamps(at, &load);
 
         let [left, right] = Self::halves((x, y + rows.big, w, rows.pair));
         let at = self.tile(left, self.heat_head(g.edge, Series::GpuTemp));
-        let temp = self.curve(Series::GpuTemp, leds::thin_bars(at.2), warmth);
-        leds::thin(&mut self.c, (at.0, at.1, at.3), &temp);
+        // at least one lamp up and down
+        let lamp = 1.0 / f64::from(3 * at.3.max(1));
+        let temp = self.warmth(Series::GpuTemp, self.waves[1], (at.2, 1), lamp);
+        self.lamps(at, &temp);
         let head = self.watts(0, |s| s.gpu_w, g.cap_w).0;
         let at = self.tile(right, head);
-        let watts = self.watts(leds::thin_bars(at.2), |s| s.gpu_w, None).1;
-        leds::thin(&mut self.c, (at.0, at.1, at.3), &watts);
+        let watts = self.watts(at.2, |s| s.gpu_w, None).1;
+        self.lamps(at, &watts);
 
         let y = y + rows.big + rows.pair;
         // the rest of the sensors, one per line where they fit
@@ -649,8 +736,8 @@ impl Painter<'_> {
             .map_or(0.0, |a| a.2)
             .max(1000.0);
         let clock = |v| (v / top, Role::Accent);
-        let clock = self.curve(Series::GpuClock, leds::thin_bars(at.2), clock);
-        leds::thin(&mut self.c, (at.0, at.1, at.3), &clock);
+        let clock = self.curve(Series::GpuClock, at.2, clock);
+        self.lamps(at, &clock);
         let used = percent(g.vram_used, g.vram_total);
         let note = used.map_or(String::new(), |p| format!("{p:.0} %"));
         let head = self.memory_head("VRAM", g.vram_used, g.vram_total, note);

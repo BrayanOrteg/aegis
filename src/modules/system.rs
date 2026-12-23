@@ -3,13 +3,15 @@
 //!
 //! The rows come from the hardware thread (`hw::apps`) every 2 s while this
 //! screen can be seen. The selection follows the app, not its place, and
-//! nothing here moves by itself: the meters rise when the screen opens, and an
+//! nothing here moves by itself: the channels rise when the screen opens, and an
 //! app's state turns its letters when it changes.
 //!
 //! `x` closes the selected app (`hw::close`), after a dialog that holds the
 //! list still and takes every key.
 
-use super::sensors::{DASH, draw_curve, gib, heat, of_total, percent, show};
+use super::sensors::{
+    self, Curve, DASH, draw_lamps, draw_trace, gib, heat, of_total, percent, show,
+};
 use crate::app::{Action, FrameCtx};
 use crate::hw::apps::{App, Key};
 use crate::hw::close::{self, Context, Id, Order, Outcome, Reason};
@@ -21,13 +23,12 @@ use crate::ui::dialog::{Answer, Dialog};
 use crate::ui::input::Input;
 use crate::ui::kit::{Canvas, Line, fit};
 use crate::ui::menu::{Item, Menu, Pick};
-use crate::ui::meter::{self, Level};
 use crate::ui::tween::Tween;
-use crate::ui::{flip, panel};
+use crate::ui::{flip, leds, panel, scope, strokes};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 
@@ -197,7 +198,7 @@ pub struct System {
     notice: Option<Notice>,
     /// What was confirmed and nobody took yet.
     order: Option<Order>,
-    /// The meters rise.
+    /// The channels' drawings rise.
     rise: Tween,
     /// The app whose state changed last, what it was, and its letters.
     turned: Option<(Key, State)>,
@@ -1147,7 +1148,7 @@ impl Painter<'_> {
     }
 
     /// The four channels, `h` rows tall; returns `h`. Each one: its value,
-    /// two lines about it, and its meter beside its last ten minutes.
+    /// two lines about it, and its drawing.
     fn channels(&mut self, s: &System, w: i32, h: i32) -> i32 {
         let empty = Sample::default();
         let hw = self.hw;
@@ -1222,27 +1223,14 @@ impl Painter<'_> {
             self.text(ix, 3, &about.0, self.fresh(&about.0, about.1));
 
             let scale = self.scale(filter, last);
-            let level = Level {
-                now: scale.now.map(|v| v / scale.top * s.rise.k()),
-                peak: scale.peak.map(|v| v / scale.top),
-            };
-            let lit = if self.old.is_some() {
-                Role::Dim
+            let ground = if on {
+                self.roles.chosen_box().1
             } else {
-                scale.role
+                self.roles.layer(1)
             };
-            let ink = meter::Ink {
-                lit: self.st(lit),
-                off: self.st(Role::Off),
-                mark: self.st(Role::Fg),
-            };
-            let (bottom, tall) = (h - 2, h - 5);
-            meter::draw(&mut self.c, (ix, bottom), tall, level, ink);
-            let cx = ix + meter::W + 1;
-            let curve = self.curve(&scale, (end - cx).max(0) as usize);
-            draw_curve(&mut self.c, self.roles, &curve, (cx, bottom), tall);
+            let at = (ix, 4, iw, h - 5);
+            self.drawing(filter, &scale, (at, ground), s.rise.k());
 
-            // what the mark is
             let most = match (filter, scale.peak) {
                 (_, None) => String::new(),
                 (Filter::Disk, Some(v)) => format!("máx {}", rate(v)),
@@ -1264,7 +1252,50 @@ impl Painter<'_> {
         h
     }
 
-    /// What a channel's meter and curve show, and how much is all of it.
+    /// A channel in its own way: the CPU's line and the GPU's lamps are the
+    /// ones of Sensors, the memory is a field that fills, and the disk a wave,
+    /// up by what it reads and down by what it writes. `k` of its height.
+    fn drawing(&mut self, f: Filter, s: &Scale, (at, ground): (sensors::Place, Color), k: f64) {
+        let (x, y, w, h) = at;
+        let ink = self.roles.get(if self.old.is_some() {
+            Role::Dim
+        } else {
+            s.role
+        });
+        let curve = |series, n| {
+            let points = self.hw.history.series(series);
+            let span = hw::KEPT as f64 * hw::EVERY;
+            hw::peaks(points, self.now, span, n as usize, hw::MAX_GAP)
+                .into_iter()
+                .map(|v| v.map(|v| v / s.top * k))
+                .collect::<Vec<_>>()
+        };
+        let lit =
+            |v: Vec<Option<f64>>| -> Curve { v.into_iter().map(|v| v.map(|v| (v, ink))).collect() };
+        match f {
+            Filter::None | Filter::Cpu => {
+                let points = lit(curve(s.series, 2 * w));
+                draw_trace(&mut self.c, self.roles, ground, at, &points, None);
+            }
+            Filter::Gpu => {
+                let values = lit(curve(s.series, w));
+                draw_lamps(&mut self.c, self.roles, ground, at, &values);
+            }
+            Filter::Ram => {
+                let share = s.now.map_or(0.0, |v| v / s.top * k);
+                let style = |c| Style::default().fg(c);
+                let ink = (('●', style(ink)), ('·', self.st(Role::Off)));
+                leds::field(&mut self.c, at, share, ink);
+            }
+            Filter::Disk => {
+                let (up, down) = (curve(Series::DiskRead, w), curve(Series::DiskWritten, w));
+                let both: Vec<_> = up.into_iter().zip(down).map(|(a, b)| a.zip(b)).collect();
+                strokes::draw(&mut self.c, (x, y, h), &both, ink, scope::in_window());
+            }
+        }
+    }
+
+    /// What a channel's drawing shows, and how much is all of it.
     fn scale(&self, f: Filter, last: &Sample) -> Scale {
         let (series, top, role) = match f {
             Filter::None | Filter::Cpu => (Series::CpuLoad, Some(100.0), Role::Ok),
@@ -1273,10 +1304,13 @@ impl Painter<'_> {
                 let all = last.ram.total.filter(|&b| b > 0).map(|b| b as f64);
                 (Series::Ram, all, Role::Highlight)
             }
-            Filter::Disk => (Series::DiskIo, None, Role::Info),
+            Filter::Disk => (Series::DiskRead, None, Role::Info),
         };
         let values = || self.hw.history.series(series);
-        let peak = values().filter_map(|p| p.1).reduce(f64::max);
+        // the disk's two ways share a scale
+        let other = (f == Filter::Disk).then(|| self.hw.history.series(Series::DiskWritten));
+        let all = values().chain(other.into_iter().flatten());
+        let peak = all.filter_map(|p| p.1).reduce(f64::max);
         let now = values().last().and_then(|p| p.1);
         // no disk says how fast it can be: these minutes' most
         let top = top.or((f == Filter::Disk).then(|| peak.unwrap_or(0.0).max(10e6)));
@@ -1287,16 +1321,6 @@ impl Painter<'_> {
             now: now.filter(|_| top.is_some()),
             peak: peak.filter(|_| top.is_some()),
         }
-    }
-
-    /// The last ten minutes of a channel.
-    fn curve(&self, s: &Scale, n: usize) -> Vec<Option<(f64, Role)>> {
-        let span = hw::KEPT as f64 * hw::EVERY;
-        let points = self.hw.history.series(s.series);
-        hw::columns(points, self.now, span, n, hw::MAX_GAP)
-            .into_iter()
-            .map(|v| v.map(|v| (v / s.top, s.role)))
-            .collect()
     }
 
     /// The boxes in one line, where they do not fit; returns its height.
@@ -1486,7 +1510,11 @@ impl Painter<'_> {
                     _ if k == 0 || row.proc.is_none() => c.role,
                     _ => Role::Dim,
                 };
-                self.cell(end - 1 - text.chars().count() as i32, ry, &text, role, on);
+                // a process's figures go in from its app's, as its name does
+                let inwards = if row.proc.is_some() { 2 } else { 0 };
+                let n = text.chars().count() as i32;
+                let x = (end - 1 - inwards - n).max(end - c.w);
+                self.cell(x, ry, &text, role, on);
             }
             let rect = self.rect(2, ry, w, 1);
             self.layout.rows.push((rect, row.place()));

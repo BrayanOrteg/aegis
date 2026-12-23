@@ -10,7 +10,7 @@
 
 use crate::theme::Role;
 use crate::theme::palette::{self, channels};
-use crate::ui::{panel, scope};
+use crate::ui::{leds, panel, scope, strokes};
 use fontdue::{Font, FontSettings};
 use ratatui::backend::{Backend, ClearType, WindowSize};
 use ratatui::buffer::Cell;
@@ -78,8 +78,8 @@ struct Ink {
     bold: bool,
     /// The edge of a section (`ui::panel`); a rim when bold.
     edge: bool,
-    /// Dots that touch, as a line (`ui::scope`).
-    trace: bool,
+    /// More about a cell that is drawn finer than its glyph (`scope::FINE`).
+    fine: Option<Rgb>,
 }
 
 const BLANK: Ink = Ink {
@@ -88,8 +88,16 @@ const BLANK: Ink = Ink {
     bg: None,
     bold: false,
     edge: false,
-    trace: false,
+    fine: None,
 };
+
+impl Ink {
+    /// Part of a trace (`ui::scope`), and not of the other fine drawings.
+    fn is_trace(&self) -> bool {
+        let others = [leds::LIT, strokes::PARTS];
+        self.fine.is_some() && !others.iter().any(|o| o.contains(&self.ch))
+    }
+}
 
 /// Left, top, right, bottom; the last two are exclusive.
 pub type Area = (usize, usize, usize, usize);
@@ -133,6 +141,7 @@ pub struct Surface {
 impl Surface {
     /// `opacity` of the background, 0–1.
     pub fn new(opacity: f32) -> Surface {
+        scope::for_window();
         let font = |data| Font::from_bytes(data, FontSettings::default()).expect("bundled font");
         let mut s = Surface {
             w: 0,
@@ -261,6 +270,12 @@ impl Surface {
         }
         let old = std::mem::replace(&mut self.cells[i], ink);
         self.stale.push(i);
+        // a line goes on into the cells beside it
+        if old.fine != ink.fine {
+            let beside = [x.checked_sub(1), Some(x + 1).filter(|&x| x < self.cols)];
+            self.stale
+                .extend(beside.into_iter().flatten().map(|x| y * self.cols + x));
+        }
         // the corners of the cells around may start or end here
         let ground = |i: Ink| (i.bg, i.edge.then_some((i.ch, i.fg, i.bold)));
         if ground(old) != ground(ink) {
@@ -314,9 +329,19 @@ impl Surface {
             self.section((l, t, r, b), (x, y), ink);
             return;
         }
-        if ink.trace && ink.bg.is_some() && ink.ch != ' ' {
-            self.over_trace((l, t, r, b), (x, y));
-        } else if ink.bg.is_some() && !ink.trace {
+        if ink.is_trace() {
+            self.trace((l, t, r, b), (x, y), ink);
+            return;
+        }
+        if let (Some(lit), Some(_)) = (leds::LIT.iter().position(|&c| c == ink.ch), ink.fine) {
+            self.lamps((l, t, r, b), ink, lit);
+            return;
+        }
+        if let Some(ends) = ink.fine {
+            self.stroke((l, t, r, b), scope::unpack(ends), ink.fg);
+            return;
+        }
+        if ink.bg.is_some() {
             self.round_line((l, t, r, b), (x, y), ink.bg);
         }
         let is_box = ('\u{2500}'..='\u{257f}').contains(&ink.ch);
@@ -408,10 +433,15 @@ impl Surface {
     }
 
     /// The ground of the section that the cell is in: the colour of the edge
-    /// over it.
+    /// over it, or what is inside its rim.
     fn section_ground(&self, x: usize, y: usize) -> Option<Rgb> {
-        let mut over = (0..y).rev().map(|y| self.cells[y * self.cols + x]);
-        over.find(|n| n.edge).map(|n| n.fg)
+        let at = |y: usize| self.cells[y * self.cols + x];
+        let edge = (0..y).rev().find(|&y| at(y).edge)?;
+        if at(edge).bold {
+            at(edge + 1).bg
+        } else {
+            Some(at(edge).fg)
+        }
     }
 
     /// The corners of a line, or of a tab, that has a ground of its own.
@@ -425,8 +455,8 @@ impl Surface {
                 (_, -1) => '▄',
                 _ => '▀',
             };
-            let ground = if n.trace {
-                self.section_ground(x, y) // it begins at the line, not here
+            let ground = if n.is_trace() {
+                self.section_ground(x, y) // its own begins at the line
             } else if n.edge && n.ch == facing {
                 Some(n.fg)
             } else {
@@ -477,12 +507,6 @@ impl Surface {
                 let c = premultiplied(ink.fg, 1.0);
                 self.fill((l, t, r, t + (b - t) / 2), c);
             }
-            // solid to the cell's sides, so that two in a row touch
-            '▁'..='█' => {
-                let n = ink.ch as usize - '▁' as usize + 1;
-                let c = premultiplied(ink.fg, 1.0);
-                self.fill((l, b - (b - t) * n / 8, r, b), c);
-            }
             '■' => {
                 let (p, q) = (w * 0.10, h * 0.24);
                 self.shape(at, ink.fg, |x, y| {
@@ -515,43 +539,121 @@ impl Surface {
         }
     }
 
-    /// The ground over a trace, in a cell that has the one under it: down to
-    /// the highest dot of each of its two columns.
-    fn over_trace(&mut self, (l, t, r, b): Area, (x, y): (usize, usize)) {
-        // the bits of each column, from the top
-        const COLUMNS: [[u32; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
-        let dots = |ink: Ink, column: &[u32; 4]| {
-            let bits = (ink.ch as u32).saturating_sub(0x2800);
-            column.iter().position(|bit| bits & bit != 0)
+    /// A cell of a trace (`ui::scope`): the part of its line that is in it, and
+    /// the ground under that, which goes on into the next cell's.
+    fn trace(&mut self, (l, t, r, b): Area, (x, y): (usize, usize), ink: Ink) {
+        let (w, h) = ((r - l) as f32, (b - t) as f32);
+        // its two points between the two of the cells beside it, in pixels
+        let of = |i: Option<Ink>| {
+            let fine = i.filter(|i| i.is_trace()).and_then(|i| i.fine);
+            fine.map_or([None; 2], scope::unpack)
         };
-        let up = |k: usize| y.checked_sub(k).map(|y| self.cells[y * self.cols + x]);
-        let ground = self.ground(self.section_ground(x, y));
-        let from = COLUMNS.map(|column| {
-            let mut over = (1..).map_while(up).take_while(|n| n.trace);
-            match dots(self.cells[y * self.cols + x], &column) {
-                Some(k) => t + (b - t) * (2 * k + 1) / 8,
-                // the line passes over this cell, or under it
-                None if over.any(|n| dots(n, &column).is_some()) => t,
-                None => b,
+        let around = [
+            of(self.near(x, y, -1, 0)),
+            of(Some(ink)),
+            of(self.near(x, y, 1, 0)),
+        ];
+        let p: [Option<f32>; 6] = std::array::from_fn(|i| around[i / 2][i % 2].map(|y| y * h));
+        let over = self.ground(self.section_ground(x, y));
+        if let Some(bg) = ink.bg {
+            let next = self.near(x, y, 0, 1).filter(|n| n.is_trace());
+            let next = next.map_or(over, |n| self.ground(n.bg));
+            let here = self.wash(bg);
+            let r = r.min(self.w);
+            let lines: Vec<f32> = (l..r)
+                .map(|px| smooth(&p, (px as f32 + 0.5 - l as f32) / w).unwrap_or(f32::MAX))
+                .collect();
+            for py in t..b.min(self.h) {
+                let down = (py - t) as f32 + 0.5;
+                let ground = between(here, next, down / h);
+                let row = &mut self.px[py * self.w + l..py * self.w + r];
+                for (px, line) in row.iter_mut().zip(&lines) {
+                    *px = match down - line + 0.5 {
+                        a if a >= 1.0 => ground,
+                        a if a <= 0.0 => over,
+                        a => between(over, ground, a),
+                    };
+                }
             }
-        });
-        let mid = l + (r - l) / 2;
-        self.fill((l, t, mid, from[0]), ground);
-        self.fill((mid, t, r, from[1]), ground);
+        }
+        if ink.ch == '┄' {
+            self.glyph((l, t, r, b), ink);
+        }
+        // the line as short straight pieces, from a little before the cell
+        const PIECES: usize = 10;
+        let half = 1.1 * self.scale;
+        let across = |i: usize| (i as f32 / PIECES as f32) * 1.6 - 0.3;
+        let points: [Option<(f32, f32)>; PIECES + 1] =
+            std::array::from_fn(|i| smooth(&p, across(i)).map(|y| (across(i) * w, y)));
+        // only the rows and the pieces that a pixel may touch: this is most of
+        // what a frame costs
+        let reach = half + 1.0;
+        let ys = || points.iter().flatten().map(|p| p.1);
+        let low = (ys().fold(f32::MAX, f32::min) - reach).clamp(0.0, h);
+        let high = (ys().fold(f32::MIN, f32::max) + reach).clamp(0.0, h);
+        if low < high {
+            let rows = (l, t + low as usize, r, t + high.ceil() as usize);
+            self.shape(rows, ink.fg, |x, y| {
+                let at = (x - l as f32, y - t as f32);
+                let mut far = f32::MAX;
+                for pair in points.windows(2) {
+                    let &[Some(a), Some(b)] = pair else { continue };
+                    if a.0 - reach < at.0 && at.0 < b.0 + reach {
+                        far = far.min(segment(at, a, b));
+                    }
+                }
+                half - far
+            });
+        }
+        // where it is now
+        if let Some(y) = p[3].filter(|_| ink.bold) {
+            let rad = 2.6 * self.scale;
+            let at = (r as f32 - rad, t as f32 + y);
+            self.disc((l, t, r, b), at, rad, light(ink.fg, 0.6));
+        }
+    }
+
+    /// The part of a stroke of `ui::strokes` that is in a cell, from its ends.
+    fn stroke(&mut self, at: Area, ends: [Option<f32>; 2], fg: Rgb) {
+        let [Some(a), Some(z)] = ends else { return };
+        let (l, t, r, b) = at;
+        let (h, rad) = ((b - t) as f32, (r - l) as f32 * 0.22);
+        let (x0, a, z) = ((l + r) as f32 / 2.0, t as f32 + a * h, t as f32 + z * h);
+        // round ends, also where it is hardly longer than wide
+        let (a, z) = ((a + rad).min((a + z) / 2.0), (z - rad).max((a + z) / 2.0));
+        self.shape(at, fg, |x, y| rad - (x - x0).hypot(y - y.clamp(a, z)));
+    }
+
+    /// The three lamps of a cell of `ui::leds`.
+    fn lamps(&mut self, (l, t, r, b): Area, ink: Ink, lit: usize) {
+        let off = ink.fine.unwrap_or(ink.fg);
+        let (gap, h) = (0.8 * self.scale, b - t);
+        for k in 0..3 {
+            let (low, high) = (b - h * k / 3, b - h * (k + 1) / 3);
+            let color = match k {
+                _ if k >= lit => off,
+                _ if k + 1 == lit && ink.bold => light(ink.fg, 0.4),
+                _ => ink.fg,
+            };
+            self.shape((l, high, r, low), color, |x, y| {
+                let dx = (x - l as f32).min(r as f32 - x) - gap;
+                let dy = (y - high as f32).min(low as f32 - y) - gap;
+                depth(dx, dy, gap)
+            });
+        }
     }
 
     /// The cat. Two by four dots, evenly spaced across cells; the bits go down
     /// each column, and the bottom row came later.
     fn braille(&mut self, at: Area, ink: Ink) {
         let (bits, fg) = (ink.ch as u32 - 0x2800, ink.fg);
-        let size = if ink.trace { 0.72 } else { 0.36 };
         let (l, t, r, b) = at;
         let (dx, dy) = ((r - l) as f32 / 2.0, (b - t) as f32 / 4.0);
         for (i, bit) in [0, 3, 1, 4, 2, 5, 6, 7].into_iter().enumerate() {
             if bits & (1 << bit) != 0 {
                 let x = l as f32 + dx * ((i % 2) as f32 + 0.5);
                 let y = t as f32 + dy * ((i / 2) as f32 + 0.5);
-                self.disc(at, (x, y), dx.min(dy) * size, fg);
+                self.disc(at, (x, y), dx.min(dy) * 0.36, fg);
             }
         }
     }
@@ -816,6 +918,48 @@ fn over(under: u32, fg: Rgb, a: f32) -> u32 {
     mix(24, 255) | mix(16, fg.0.into()) | mix(8, fg.1.into()) | mix(0, fg.2.into())
 }
 
+/// A colour with `k` of white.
+fn light((r, g, b): Rgb, k: f32) -> Rgb {
+    let m = |c: u8| (f32::from(c) + (255.0 - f32::from(c)) * k).round() as u8;
+    (m(r), m(g), m(b))
+}
+
+/// The height of a smooth line at `x`, 0–1 across the cell that the points 2
+/// and 3 are in, at a quarter and three quarters of it. It never goes beyond
+/// the points it joins; where one is missing there is no line.
+fn smooth(p: &[Option<f32>; 6], x: f32) -> Option<f32> {
+    let u = 2.0 * x + 1.5;
+    let (i, f) = (u.floor() as usize, u.fract());
+    match (p[i], p[i + 1]) {
+        (Some(a), Some(b)) => {
+            // the slope at each point: none at a peak, or beside a gap
+            let slope = |i: usize| {
+                let before = p[i].zip(i.checked_sub(1).and_then(|k| p[k]));
+                let after = p.get(i + 1).copied().flatten().zip(p[i]);
+                let (Some(d), Some(e)) = (before.map(|(b, a)| b - a), after.map(|(b, a)| b - a))
+                else {
+                    return 0.0;
+                };
+                if d * e <= 0.0 {
+                    0.0
+                } else {
+                    2.0 * d * e / (d + e)
+                }
+            };
+            let (f2, f3) = (f * f, f * f * f);
+            Some(
+                (2.0 * f3 - 3.0 * f2 + 1.0) * a
+                    + (f3 - 2.0 * f2 + f) * slope(i)
+                    + (3.0 * f2 - 2.0 * f3) * b
+                    + (f3 - f2) * slope(i + 1),
+            )
+        }
+        (Some(a), None) if f < 0.5 => Some(a),
+        (None, Some(b)) if f >= 0.5 => Some(b),
+        _ => None,
+    }
+}
+
 /// Distance from a point to a segment.
 fn segment((x, y): (f32, f32), (ax, ay): (f32, f32), (bx, by): (f32, f32)) -> f32 {
     let (dx, dy) = (bx - ax, by - ay);
@@ -892,7 +1036,10 @@ impl<F: FnMut(&mut Surface)> Backend for Cells<F> {
                 bg: (!ground).then(|| channels(c.bg)),
                 bold: c.modifier.contains(Modifier::BOLD),
                 edge: c.modifier.contains(panel::EDGE) && "▄▀▐▌▗▖▝▘".contains(c.symbol()),
-                trace: c.modifier.contains(scope::TRACE),
+                fine: match c.underline_color {
+                    Color::Reset => None,
+                    c => Some(channels(c)),
+                },
             };
             s.put(x.into(), y.into(), ink);
         }
@@ -996,6 +1143,27 @@ pub fn tray_icon(text: &str, color: Color, size: usize) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_smooth_line_stays_between_its_points() {
+        let p = [
+            Some(5.0),
+            Some(5.0),
+            Some(5.0),
+            Some(1.0),
+            Some(1.0),
+            Some(2.0),
+        ];
+        let line: Vec<f32> = (0..=20)
+            .filter_map(|i| smooth(&p, i as f32 / 20.0))
+            .collect();
+        assert_eq!(line.len(), 21);
+        assert!(line.iter().all(|y| (1.0..=5.0).contains(y)), "{line:?}");
+        assert!(line.windows(2).all(|w| w[1] <= w[0]), "{line:?}");
+        let gap = [None, None, Some(3.0), None, None, None];
+        assert_eq!(smooth(&gap, 0.1), Some(3.0));
+        assert_eq!(smooth(&gap, 0.9), None);
+    }
 
     fn row(s: &str) -> Vec<Ink> {
         s.chars().map(|ch| Ink { ch, ..BLANK }).collect()

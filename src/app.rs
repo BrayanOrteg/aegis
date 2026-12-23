@@ -88,11 +88,16 @@ impl Pacer {
 
     /// Time between frames.
     pub fn interval(&self) -> Duration {
+        self.within((Self::MIN_FPS, Self::MAX_FPS))
+    }
+
+    /// The same between other rates, for what moves slowly.
+    pub fn within(&self, (least, most): (u32, u32)) -> Duration {
         if let Some(f) = self.fixed {
             return f;
         }
-        let fastest = Duration::from_secs(1) / Self::MAX_FPS;
-        let slowest = Duration::from_secs(1) / Self::MIN_FPS;
+        let fastest = Duration::from_secs(1) / most;
+        let slowest = Duration::from_secs(1) / least;
         self.cost
             .map_or(fastest, |c| c.div_f64(Self::BUDGET))
             .clamp(fastest, slowest)
@@ -932,11 +937,14 @@ fn event_loop<B: Backend<Error = io::Error>>(
                     false => Duration::from_secs_f64(s).max(gap(pacer.interval())),
                 }),
                 (Tab::Disk, _) => app.disk.frames().map(|s| gap(Duration::from_secs_f64(s))),
+                (Tab::Sensors, _) => app
+                    .sensors
+                    .moves(&app.hw, SystemClock.now().timestamp())
+                    .then(|| gap(pacer.within(sensors::FRAMES))),
                 (Tab::System, _) => app.system.frames().map(|s| gap(Duration::from_secs_f64(s))),
                 (Tab::Energy, Screen::Live) => Some(gap(pacer.interval())),
                 (Tab::Energy, Screen::Calendar) => app.calendar.animated().then(|| gap(cat_frame)),
                 (Tab::Energy, Screen::Chart) => app.chart.animated().then(|| gap(chart_frame)),
-                _ => None,
             }
         }};
     }
@@ -1006,6 +1014,10 @@ fn event_loop<B: Backend<Error = io::Error>>(
                 // the eye asks for a frame only when it moved
                 (Tab::Home, _) => app.dirty |= app.home.animate(t),
                 (Tab::Disk, _) => app.disk.animate(t),
+                (Tab::Sensors, _) => {
+                    let now = SystemClock.now().timestamp();
+                    app.sensors.animate(t, &app.hw, now);
+                }
                 (Tab::System, _) => app.system.animate(t),
                 (_, Screen::Live) => app.live.animate(t),
                 (_, Screen::Calendar) => app.calendar.animate(t),
@@ -1028,7 +1040,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
         let started = Instant::now();
         let mini = host.mini();
         terminal.draw(|f| app.draw(f, now, mini))?;
-        if panel || tab == Tab::Home {
+        if panel || matches!(tab, Tab::Home | Tab::Sensors) {
             pacer.record(started.elapsed());
         }
     }

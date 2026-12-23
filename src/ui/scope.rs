@@ -1,23 +1,61 @@
-//! An oscilloscope's trace: a continuous line of braille dots, two of them
-//! per cell across, over a faint grid. The ground under the line may be tinted.
+//! An oscilloscope's trace: a line over ground that fades down from it, on a
+//! faint grid.
 //!
-//! The window joins the dots of a `TRACE`, a modifier that a terminal does not
-//! show on them, and starts the tint at the line instead of at its cell.
+//! A terminal gets it in braille dots, two per cell across. The window draws
+//! finer: each cell of the trace, marked `FINE`, carries the exact height of
+//! its two points where a terminal would have the colour of an underline, and
+//! the window joins them with a smooth line.
 
 use super::dots::BITS;
 use super::kit::Canvas;
+use crate::theme::color::{from_bits, mix};
 use ratatui::style::{Color, Modifier, Style};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-pub const TRACE: Modifier = Modifier::ITALIC;
+/// A cell that the window draws finer than its glyph. A terminal does not show
+/// this modifier on the glyphs used here.
+pub const FINE: Modifier = Modifier::ITALIC;
+
+/// How many heights there are in a cell, and the one of its top.
+const STEPS: f64 = 32.0;
+const TOP: i32 = 2048;
+/// The room for the line's own width at both ends of the scale, in cells.
+const MARGIN: f64 = 0.08;
+
+static WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// From now on what is drawn goes to a window and not to a terminal.
+pub fn for_window() {
+    WINDOW.store(true, Ordering::Relaxed);
+}
+
+pub fn in_window() -> bool {
+    WINDOW.load(Ordering::Relaxed)
+}
+
+/// Two heights in cells, down from a cell's top, as a colour.
+pub(super) fn pack(points: [Option<f64>; 2]) -> Color {
+    let [a, b] = points.map(|p| p.map_or(0, |y| ((y * STEPS).round() as i32 + TOP).clamp(1, 4095)));
+    from_bits((a << 12 | b) as u32)
+}
+
+/// The heights that `pack` put in a colour.
+pub fn unpack((r, g, b): (u8, u8, u8)) -> [Option<f32>; 2] {
+    let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+    [r << 4 | g >> 4, (g & 15) << 8 | b].map(|n| (n > 0).then(|| (n - TOP) as f32 / STEPS as f32))
+}
 
 /// How a trace looks beyond its own colours.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     pub grid: Color,
-    /// The ground under the line, if not the same as over it.
-    pub under: Option<Color>,
+    pub ground: Color,
+    /// What the ground fades to under the line, brightest at the top.
+    pub fill: Option<Color>,
     /// A level worth a line of its own (a limit), and its colour.
     pub limit: Option<(f64, Color)>,
+    /// Drawn by the window (`in_window`).
+    pub fine: bool,
 }
 
 /// `points`, two per cell and oldest first, in `w`×`h` cells from `(x, y)` at
@@ -40,12 +78,52 @@ pub fn draw(
     };
     let grid = Style::default().fg(look.grid);
     let limit = look.limit.map(|(v, color)| (row(v) / 4, color));
+    // the ground under the line, by row
+    let under = |cy: i32| {
+        let k = 0.4 * (1.0 - f64::from(cy) / f64::from(h));
+        look.fill.map(|ink| mix(look.ground, ink, k))
+    };
+    let newest = points.len() as i32 - 1;
     for cx in 0..w {
-        for cy in (0..h).filter(|cy| cy % 2 == 0 && cx % 4 == 0) {
-            c.set(x + cx, y + cy, '·', grid);
+        for cy in [0, h / 2].into_iter().filter(|_| h > 5) {
+            c.set(x + cx, y + cy, '┄', grid);
         }
         if let Some((cy, color)) = limit {
             c.set(x + cx, y + cy, '┄', Style::default().fg(color));
+        }
+        if look.fine {
+            let deep = |v: f64| MARGIN + (1.0 - v.clamp(0.0, 1.0)) * (f64::from(h) - 2.0 * MARGIN);
+            let pair = [at(cx * 2), at(cx * 2 + 1)];
+            let now = cx * 2 + 1 == newest && pair[1].is_some();
+            for cy in 0..h {
+                // far from the line every height is the same, so that the cell
+                // is not painted again when the line moves
+                let around = || (-2..=3).filter_map(|i| at(cx * 2 + i)).map(|p| deep(p.0));
+                let far = if around().all(|y| y - f64::from(cy) < -1.0) {
+                    Some(-1.5)
+                } else if around().all(|y| y - f64::from(cy) > 2.0) {
+                    Some(2.5)
+                } else {
+                    None
+                };
+                let ys = pair.map(|p| p.map(|(v, _)| far.unwrap_or(deep(v) - f64::from(cy))));
+                // the line comes from the cell before and goes on into the next
+                let touched = (-1..=2).filter_map(|i| at(cx * 2 + i));
+                let touched = touched.map(|p| deep(p.0) - f64::from(cy));
+                let (low, high) =
+                    touched.fold((f64::MAX, f64::MIN), |(l, h), y| (l.min(y), h.max(y)));
+                if let Some((_, ink)) = pair[1].or(pair[0]).filter(|_| low < 1.3 && high > -0.3) {
+                    c.set(x + cx, y + cy, ' ', Style::default().fg(ink));
+                }
+                let mut st = Style::default()
+                    .underline_color(pack(ys))
+                    .add_modifier(FINE);
+                st.bg = under(cy);
+                if now {
+                    st = st.add_modifier(Modifier::BOLD);
+                }
+                c.patch(x + cx, y + cy, st);
+            }
         }
         // the line's dots in this column of cells
         let mut line = vec![0u32; h as usize];
@@ -67,13 +145,11 @@ pub fn draw(
         let mut below = false;
         for (cy, bits) in (0..).zip(line) {
             below |= bits > 0;
-            if let Some(under) = look.under.filter(|_| below) {
-                let st = Style::default().bg(under).add_modifier(TRACE);
-                c.set(x + cx, y + cy, ' ', st);
+            if let Some(under) = under(cy).filter(|_| below && !look.fine) {
+                c.set(x + cx, y + cy, ' ', Style::default().bg(under));
             }
             if let Some(ch) = char::from_u32(0x2800 + bits).filter(|_| bits > 0) {
-                let st = Style::default().fg(ink).add_modifier(TRACE);
-                c.set(x + cx, y + cy, ch, st);
+                c.set(x + cx, y + cy, ch, Style::default().fg(ink));
             }
         }
     }
@@ -87,14 +163,16 @@ mod tests {
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
-    fn drawn(points: &[Option<f64>], under: Option<Color>) -> Buffer {
+    fn drawn(points: &[Option<f64>], fine: bool) -> Buffer {
         let area = Rect::new(0, 0, 4, 2);
         let mut buf = Buffer::empty(area);
         let ink = FIXED.get(Role::Ok);
         let look = Look {
             grid: Color::Reset,
-            under,
+            ground: FIXED.get(Role::Bg),
+            fill: Some(ink),
             limit: None,
+            fine,
         };
         let points: Vec<_> = points.iter().map(|p| p.map(|v| (v, ink))).collect();
         draw(
@@ -109,17 +187,29 @@ mod tests {
     #[test]
     fn the_line_is_not_broken_by_a_jump_and_stops_at_a_gap() {
         let up = [Some(0.0), Some(1.0), Some(1.0), None, None, None, Some(0.0)];
-        let buf = drawn(&up, None);
+        let buf = drawn(&up, false);
         let row = |y| (0..4).map(|x| buf[(x, y)].symbol()).collect::<String>();
         assert_eq!([row(0), row(1)], ["⢸⠁  ", "⡸  ⡀"]);
     }
 
     #[test]
-    fn the_ground_is_tinted_under_the_line_only() {
-        let under = FIXED.get(Role::Off);
-        let buf = drawn(&[Some(0.4), Some(0.4)], Some(under));
-        assert_eq!(buf[(0, 1)].bg, under);
+    fn the_ground_is_lit_under_the_line_only() {
+        let buf = drawn(&[Some(0.4), Some(0.4)], false);
+        assert_ne!(buf[(0, 1)].bg, Color::Reset);
         assert_eq!(buf[(0, 0)].bg, Color::Reset);
         assert_eq!(buf[(1, 1)].bg, Color::Reset, "nothing measured");
+        assert_eq!(buf[(0, 1)].underline_color, Color::Reset, "a terminal");
+    }
+
+    #[test]
+    fn the_window_gets_the_height_of_each_point() {
+        let buf = drawn(&[Some(0.5), None], true);
+        let at = |x, y| buf[(x, y)].underline_color;
+        let (first, second) = ([Some(1.0), None], [Some(0.0), None]);
+        assert_eq!(at(0, 0), pack(first), "at the first cell's bottom");
+        assert_eq!(at(0, 1), pack(second), "which is the second's top");
+        assert_eq!(at(1, 0), pack([None, None]));
+        assert_eq!(unpack((0x81, 0x00, 0)), [Some(0.5), None]);
+        assert!(buf[(0, 0)].modifier.contains(FINE));
     }
 }

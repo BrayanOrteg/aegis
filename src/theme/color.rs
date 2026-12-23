@@ -19,6 +19,12 @@ pub fn mix(a: Color, b: Color, k: f64) -> Color {
     }
 }
 
+/// 24 bits that travel where a colour goes, for the window (`ui::scope`).
+pub fn from_bits(n: u32) -> Color {
+    let [_, r, g, b] = n.to_be_bytes();
+    Color::Rgb(r, g, b)
+}
+
 /// How different two colours look at a glance: 0 the same, 1 black and white.
 pub fn apart(a: Color, b: Color) -> f64 {
     match (a, b) {

@@ -232,10 +232,11 @@ pub enum Series {
     GpuClock,
     Vram,
     Ram,
-    DiskIo,
+    DiskRead,
+    DiskWritten,
 }
 
-const N_SERIES: usize = 8;
+const N_SERIES: usize = 9;
 
 /// `NAN` for a value that could not be read.
 #[derive(Clone, Copy, Debug)]
@@ -244,7 +245,7 @@ struct Point {
     v: [f32; N_SERIES],
 }
 
-/// The last `KEPT` readings, in memory only (12 KB).
+/// The last `KEPT` readings, in memory only (13 KB).
 #[derive(Clone, Debug, Default)]
 pub struct History(VecDeque<Point>);
 
@@ -268,7 +269,8 @@ impl History {
             s.gpu.core_mhz,
             bytes(s.gpu.vram_used),
             bytes(s.ram.used),
-            s.disk_io.map(|d| d.read + d.written),
+            s.disk_io.map(|d| d.read),
+            s.disk_io.map(|d| d.written),
         ];
         self.0.push_back(Point {
             t: s.t,
@@ -331,13 +333,38 @@ pub fn columns(
     n: usize,
     gap: f64,
 ) -> Vec<Option<f64>> {
+    grouped(points, now, span, n, gap, |sum, count, _| {
+        sum / f64::from(count)
+    })
+}
+
+/// The same with the highest of each column: a short peak keeps its height.
+pub fn peaks(
+    points: impl Iterator<Item = (i64, Option<f64>)>,
+    now: i64,
+    span: f64,
+    n: usize,
+    gap: f64,
+) -> Vec<Option<f64>> {
+    grouped(points, now, span, n, gap, |_, _, most| most)
+}
+
+/// `of` gets each column's sum, count and highest.
+fn grouped(
+    points: impl Iterator<Item = (i64, Option<f64>)>,
+    now: i64,
+    span: f64,
+    n: usize,
+    gap: f64,
+    of: impl Fn(f64, u32, f64) -> f64,
+) -> Vec<Option<f64>> {
     if n == 0 {
         return Vec::new();
     }
     let step = span / n as f64;
     let last = (now as f64 / step).floor(); // the column `now` is in
     let first = last - (n - 1) as f64;
-    let mut sums = vec![(0.0, 0u32); n];
+    let mut sums = vec![(0.0, 0u32, f64::MIN); n];
     // The newest point before each column's end, for the empty ones.
     let mut newest: Vec<Option<(i64, Option<f64>)>> = vec![None; n];
     let mut before = None;
@@ -352,14 +379,15 @@ pub fn columns(
         if let Some(v) = v {
             sums[k].0 += v;
             sums[k].1 += 1;
+            sums[k].2 = v.max(sums[k].2);
         }
     }
     (0..n)
         .map(|k| {
             if newest[k].is_some() {
                 before = newest[k];
-                let (sum, count) = sums[k];
-                return (count > 0).then(|| sum / f64::from(count));
+                let (sum, count, most) = sums[k];
+                return (count > 0).then(|| of(sum, count, most));
             }
             let start = (first + k as f64) * step;
             before

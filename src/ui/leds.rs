@@ -1,57 +1,58 @@
-//! Bars as an equaliser's: columns of lamps, or thin solid ones for a small
-//! place; and a field of lamps for what is part of a whole.
+//! Bars as an equaliser's: columns of small lamps, three in each cell; and a
+//! field of lamps for what is part of a whole.
+//!
+//! A terminal gets a bar that is cut at every cell. The window draws the lamps
+//! of a cell marked `FINE`, with the colour of the dark ones where a terminal
+//! would have the one of an underline.
 
 use super::kit::Canvas;
+use super::scope::FINE;
 use crate::theme::color::mix;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 
 const LAMP: char = '■';
-/// Eighths of a cell, from the bottom.
-const EIGHTHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+/// A cell with none of its lamps lit, one, two and three. Not the half blocks:
+/// those are the edge of a section.
+pub const LIT: [char; 4] = ['▁', '▂', '▅', '▇'];
 
-/// Bars of lamps that fit in `w` cells: two wide, and a gap.
-pub fn bars(w: i32) -> i32 {
-    (w + 1) / 3
+/// How the columns look beyond their own colours.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub ground: Color,
+    /// A lamp that is not lit.
+    pub off: Color,
+    /// Drawn by the window (`scope::in_window`).
+    pub fine: bool,
 }
 
-/// Thin bars that fit: one wide, and a gap.
-pub fn thin_bars(w: i32) -> i32 {
-    (w + 1) / 2
-}
-
-/// `values` as columns of lamps, `h` tall, from `(x, y)` at the top left. The
-/// highest lamp of each shines as much as its part that is reached.
+/// `values` as columns of lamps, one per cell and `h` tall, from `(x, y)` at
+/// the top left: brighter the higher, and most the last one lit.
 pub fn columns(
     c: &mut Canvas,
     (x, y, h): (i32, i32, i32),
     values: &[Option<(f64, Color)>],
-    off: Color,
+    look: Look,
 ) {
-    for (x, v) in (0..).map(|k| x + 3 * k).zip(values) {
+    for (x, v) in (x..).zip(values) {
+        // a measured zero is still a lamp
+        let lit = v.map_or(0, |(v, _)| {
+            ((v.clamp(0.0, 1.0) * f64::from(3 * h)).round() as i32).max(1)
+        });
         for row in 0..h {
-            let (level, ink) = v.map_or((0.0, off), |(v, ink)| {
-                (v.clamp(0.0, 1.0) * f64::from(h), ink)
+            let n = (lit - 3 * row).clamp(0, 3);
+            let ink = v.filter(|_| n > 0).map_or(look.off, |(_, ink)| {
+                // by height, the same in every column
+                let up = f64::from(row + 1) / f64::from(h);
+                mix(look.ground, ink, 0.55 + 0.45 * up)
             });
-            // a measured zero is still a glow
-            let floor = if row == 0 && v.is_some() { 0.35 } else { 0.0 };
-            let part = (level - f64::from(row)).clamp(floor, 1.0);
-            let lamp = Style::default().fg(mix(off, ink, part));
-            c.hline(x, x + 1, y + h - 1 - row, LAMP, lamp);
-        }
-    }
-}
-
-/// `values` as thin bars, `h` tall, from `(x, y)` at the top left.
-pub fn thin(c: &mut Canvas, (x, y, h): (i32, i32, i32), values: &[Option<(f64, Color)>]) {
-    for (x, v) in (0..).map(|k| x + 2 * k).zip(values) {
-        let Some((v, ink)) = *v else { continue };
-        let all = (v.clamp(0.0, 1.0) * f64::from(h) * 8.0).round().max(1.0) as i32;
-        for row in 0..h {
-            let n = (all - 8 * row).min(8);
-            if n > 0 {
-                let ch = EIGHTHS[(n - 1) as usize];
-                c.set(x, y + h - 1 - row, ch, Style::default().fg(ink));
+            let mut st = Style::default().fg(ink);
+            if look.fine {
+                st = st.underline_color(look.off).add_modifier(FINE);
             }
+            if n > 0 && lit <= 3 * (row + 1) && lit > 1 {
+                st = st.add_modifier(Modifier::BOLD);
+            }
+            c.set(x, y + h - 1 - row, LIT[n as usize], st);
         }
     }
 }
@@ -94,24 +95,20 @@ mod tests {
     }
 
     #[test]
-    fn the_highest_lamp_glows_by_its_part() {
+    fn a_column_lights_three_lamps_per_cell() {
         let (on, off) = (FIXED.get(Role::Ok), FIXED.get(Role::Off));
-        let values = [Some((0.75, on)), None];
-        let buf = drawn(|c| columns(c, (0, 0, 2), &values, off));
-        assert_eq!(buf[(0, 1)].fg, on);
-        assert_eq!(buf[(1, 0)].fg, mix(off, on, 0.5));
-        assert_eq!(buf[(3, 1)].fg, off, "nothing measured");
-        assert_eq!(buf[(2, 1)].symbol(), " ", "a gap between them");
-    }
-
-    #[test]
-    fn thin_bars_go_by_eighths() {
-        let on = FIXED.get(Role::Ok);
-        let values = [Some((0.75, on)), Some((0.0, on)), None];
-        let buf = drawn(|c| thin(c, (0, 0, 2), &values));
+        let look = Look {
+            ground: FIXED.get(Role::Bg),
+            off,
+            fine: false,
+        };
+        let values = [Some((0.67, on)), Some((0.0, on)), None];
+        let buf = drawn(|c| columns(c, (0, 0, 2), &values, look));
         let at = |x, y| buf[(x, y)].symbol();
-        assert_eq!((at(0, 0), at(0, 1)), ("▄", "█"));
-        assert_eq!((at(2, 1), at(4, 1)), ("▁", " "));
+        assert_eq!((at(0, 0), at(0, 1)), ("▂", "▇"), "four of six");
+        assert!(buf[(0, 0)].modifier.contains(Modifier::BOLD));
+        assert_eq!((at(1, 0), at(1, 1)), ("▁", "▂"), "a zero is one");
+        assert_eq!((at(2, 1), buf[(2, 1)].fg), ("▁", off), "nothing measured");
     }
 
     #[test]

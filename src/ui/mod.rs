@@ -15,6 +15,7 @@ pub mod menu;
 pub mod meter;
 pub mod panel;
 pub mod scope;
+pub mod strokes;
 pub mod tabs;
 pub mod treemap;
 pub mod tween;

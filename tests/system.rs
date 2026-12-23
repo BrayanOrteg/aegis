@@ -607,7 +607,7 @@ fn an_item_that_cannot_be_done_says_why() {
 #[test]
 fn a_closing_can_be_followed() {
     let mut s = system();
-    assert!(s.frames().is_some(), "the meters rise");
+    assert!(s.frames().is_some(), "the drawings rise");
     s.animate(1.0);
     let low = shot(&s, 92, 26);
     s.animate(9.0);
@@ -634,6 +634,20 @@ fn a_closing_can_be_followed() {
     assert!(s.frames().is_some());
 }
 
+/// An open app's processes go in from it on both sides.
+#[test]
+fn the_processes_go_in_with_their_figures() {
+    let mut s = system();
+    press(&mut s, KeyCode::Home);
+    press(&mut s, KeyCode::Enter);
+    let shot = text(&draw_at(&s, now(), 112, 34));
+    let mut lines = shot.lines().filter(|l| l.contains("RDR2.exe"));
+    let (app, process) = (lines.next().unwrap(), lines.next().unwrap());
+    let at = |l: &str, what: &str| l[..l.find(what).unwrap()].chars().count();
+    assert_eq!(at(process, "34.4") + 2, at(app, "34.4"));
+    assert_eq!(at(process, "20 RDR2.exe"), at(app, "RDR2.exe") + 2);
+}
+
 #[test]
 #[ignore = "pictures to look at: AEGIS_SHOTS=folder"]
 fn pictures() {
@@ -650,8 +664,14 @@ fn pictures() {
             let mut hw = Hardware::default();
             (0..KEPT).for_each(|i| {
                 let k = if i < 180 { KEPT - 1 } else { 60 + i / 5 };
+                let x = i as f64;
+                let burst = |a: f64, b: f64| ((x / a).sin() * (x / b).cos()).max(0.0).powi(2);
                 hw.apply(Sample {
                     t: reading(i).t,
+                    disk_io: Some(DiskIo {
+                        read: 90e6 * burst(13.0, 5.0),
+                        written: 60e6 * burst(21.0, 4.0),
+                    }),
                     ..reading(k * (i % 180 + 40) / 220)
                 });
             });
@@ -665,6 +685,9 @@ fn pictures() {
     press(&mut s, KeyCode::Home);
     save("system-all", &s, (112, 34));
     save("system-full", &s, (199, 53));
+    press(&mut s, KeyCode::Enter);
+    save("system-open", &s, (112, 34));
+    press(&mut s, KeyCode::Esc);
     press(&mut s, KeyCode::Right);
     press(&mut s, KeyCode::Right);
     save("system-gpu-92", &s, (92, 26));

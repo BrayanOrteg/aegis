@@ -18,7 +18,7 @@
 //! |---|---|---|
 //! | CPU load, per thread | `% Processor Time`: the time it was busy, as on Linux and in Task Manager since 2025. `% Processor Utility`, Task Manager's before, also counts how fast the clock ran: a third more here (28 for 21) | yes |
 //! | CPU clock, per thread | `Processor Frequency` × `% Processor Performance` / 100 | yes, up to ~4740 MHz |
-//! | CPU temperature | `Thermal Zone Information` | **no**: a desktop board has no ACPI thermal zone (`PDH_NO_DATA`); a Ryzen's own sensor needs a kernel driver and administrator rights. Draw `—` |
+//! | CPU temperature | what AMD Software publishes (`sensors::ryzen`); `Thermal Zone Information` | yes, from AMD Software: 49–61 °C idle, 86 under load. A desktop board has no ACPI thermal zone (`PDH_NO_DATA`), and the sensor itself needs a kernel driver and administrator rights: without AMD Software, `—` |
 //! | RAM, swap | `GlobalMemoryStatusEx`, `Paging File % Usage` | yes |
 //! | disk traffic | `PhysicalDisk(*)` bytes/sec, `_Total` | yes |
 //! | space | `data::space::system_volume` | yes |
@@ -44,6 +44,7 @@
 use super::{Core, Cpu, DiskIo, EVERY, Gpu, MAX_GAP, Ram, Sample, Space, Want};
 use crate::sensors::amd::{Amd, PmLog};
 use crate::sensors::detect::{self, Vendor};
+use crate::sensors::ryzen::{self, Ryzen};
 use crate::sensors::{cpu, wide};
 use std::collections::BTreeMap;
 use std::mem::{size_of, zeroed};
@@ -87,6 +88,8 @@ pub struct Reader {
     /// When the counters were last collected.
     collected: Option<f64>,
     space: Option<(f64, Option<Space>)>,
+    /// The CPU's temperature, from AMD Software.
+    ryzen: Ryzen,
 }
 
 impl Default for Reader {
@@ -105,6 +108,7 @@ impl Reader {
             scanned: None,
             collected: None,
             space: None,
+            ryzen: Ryzen::default(),
         }
     }
 
@@ -133,7 +137,7 @@ impl Reader {
             cpu: Cpu {
                 name: self.cpu_name.clone(),
                 load,
-                temp: None, // a Ryzen's needs a kernel driver
+                temp: self.ryzen.temp(now),
             },
             cores: match (&self.counters, want.detail) {
                 (Some(c), true) => c.cores(near),
@@ -459,6 +463,17 @@ pub fn report() -> String {
         line(name, text);
     }
 
+    let ryzen = match ryzen::read() {
+        None => "AMD Software does not publish it".into(),
+        Some(b) => match ryzen::parse(&b) {
+            Some(f) => format!(
+                "{:.1} °C · {:.0} MHz · {:.3} V, from AMD Software",
+                f.temp, f.mhz, f.volts
+            ),
+            None => "AMD Software publishes it in a layout aegis does not know".into(),
+        },
+    };
+    line("CPU temperature", ryzen);
     line("RAM", ram().unwrap_or("no answer".into()));
     let space = match crate::data::space::system_volume() {
         Ok((volume, s)) => format!(
@@ -866,7 +881,8 @@ mod tests {
         assert!(s.cpu.load.is_some_and(ok), "{:?}", s.cpu);
         assert_eq!(s.cores.len(), threads);
         assert!(s.cores.iter().all(|c| c.load.is_none_or(ok)));
-        assert_eq!((s.cpu.temp, s.gpu.cap_w), (None, None));
+        assert!(s.cpu.temp.is_none_or(|t| (1.0..=125.0).contains(&t)));
+        assert_eq!(s.gpu.cap_w, None);
 
         std::thread::sleep(Duration::from_millis(300));
         let s = reader.read(1020.0, Want::default());

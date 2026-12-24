@@ -42,7 +42,8 @@ the monitor's own:
 - The key `Ctrl+Alt+P`, the icon by the clock, the blur, a change of scale
   between monitors, and sleep and wake.
 - `aegis --sensors`: every value the screens show, or why it is missing.
-  CPU temperature and the GPU's power limit are `—` there; that is known.
+  The GPU's power limit is `—` there; that is known. CPU temperature comes
+  from AMD Software (`src/sensors/ryzen.rs`), `—` without it.
 
 Fix what is broken in its own pull request before starting on a new screen.
 

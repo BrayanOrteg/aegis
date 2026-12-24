@@ -444,6 +444,8 @@ Building needs `libxkbcommon` (`libxkbcommon-dev` on Debian and Ubuntu).
 
 ## Windows
 
+What is left to do here, and how: `docs/windows-next.md`.
+
 Same screens, same files, same fold; only the sampler changes. `power-meter.exe`
 (`src/bin/power-meter.rs`) runs in the background without a window, and does
 the work of `meter/power-meter`, its service and the fold's timer. It needs

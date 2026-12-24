@@ -522,6 +522,37 @@ neither administrator rights nor extra drivers (`src/sensors/`):
 - The profile is Windows' power mode, or the power plan when the mode is
   neutral.
 
+#### CPU temperature: needs AMD Software
+
+Everything else needs only Windows and the GPU's own driver. The CPU's
+temperature also needs **AMD Software (Adrenalin)**, installed and with its
+CPU metrics on:
+
+| | CPU temperature |
+|---|---|
+| Ryzen, with AMD Software | yes |
+| Ryzen, without AMD Software | `—` |
+| Intel | `—` |
+
+The sensor is reached only through a kernel driver, and aegis installs none.
+AMD Software does: at logon its scheduled task `AMDRyzenMasterSDKTask` starts
+`CPUMetricsServer.exe`, elevated, which reads the CPU through Ryzen Master's
+driver and publishes the figures for its own window. aegis reads them there,
+as any user (`src/sensors/ryzen.rs`). So:
+
+- It reads `—` while that server is not running: in the first seconds after
+  logon, or if it ends.
+- Not tried yet: a PC whose GPU is not a Radeon (AMD Software installed for
+  the CPU alone), and Windows' memory integrity (Core isolation) on.
+  `CPUMetricsServer.exe` asks Windows whether it is on, which suggests Ryzen
+  Master's driver may not load with it.
+- What AMD Software publishes is not documented; it was read on a Ryzen 7
+  5700X with AMD Software 26.20.31.05. aegis checks the figures beside the
+  temperature, and reads `—` rather than a wrong number if a new version
+  moves them.
+
+`aegis --sensors` says, on its `CPU temperature` line, which of these it is.
+
 `aegis --sensors` prints what it found and how it reads it. It also asks
 Windows for what the other screens will read (loads, clocks, temperatures,
 memory, counts of processes). If yours is not in the last column, or

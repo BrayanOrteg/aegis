@@ -21,6 +21,8 @@ pub const ADVANCE: f32 = 9.0;
 /// The sizes: of the figure of each view, and of what is secondary.
 pub const BIG: f32 = 2.0;
 pub const SMALL: f32 = 0.84;
+/// What a `Line` keeps under its zero.
+pub const GROUND: f32 = 4.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
@@ -184,7 +186,7 @@ impl Sketch {
     pub fn line(&mut self, y: f32, points: Vec<Option<f32>>, role: Role) {
         let h = SIZE.1 - 2.0 * PAD + 1.0 - y;
         self.dotted(0.0, y, WIDE);
-        self.dotted(0.0, y + h / 2.0, WIDE);
+        self.dotted(0.0, y + (h - GROUND) / 2.0, WIDE);
         self.items.push(Item::Line {
             x: PAD,
             y: PAD + y,

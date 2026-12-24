@@ -893,15 +893,16 @@ impl Surface {
             return;
         }
         let point = |i: i32| usize::try_from(i).ok().and_then(|i| v.get(i).copied()?);
+        // some ground is left under a line at zero, so that it has a shape too
+        let (foot, rise) = (y + h, h - mini::GROUND * self.scale);
         // from the top of the pixels, at a pixel from the line's left
         let top = |px: f32| {
             let at = (px / w * (n - 1) as f32).clamp(0.0, (n - 1) as f32);
             let i = (at.floor() as i32).min(n as i32 - 2);
             let around = std::array::from_fn(|k| point(i - 2 + k as i32));
             let v = smooth(&around, 0.25 + (at - i as f32) / 2.0)?;
-            Some(y + h * (1.0 - v.clamp(0.0, 1.0)))
+            Some(y + rise * (1.0 - v.clamp(0.0, 1.0)))
         };
-        let foot = y + h;
         let half = 0.9 * self.scale;
         let (left, right) = (x as i32, (x + w).ceil() as i32);
         let tops: Vec<Option<f32>> = (left - 3..right + 3)
@@ -915,7 +916,8 @@ impl Surface {
             let Some(line) = near[3] else { continue };
             for py in (line.max(0.0) as usize)..(foot.ceil() as usize).min(self.h) {
                 let down = py as f32 + 0.5 - line;
-                let k = 0.35 * (1.0 - down / (foot - line).max(1.0)).clamp(0.0, 1.0);
+                // as in System's box: brighter the higher it is
+                let k = 0.16 + 0.34 * (foot - py as f32 - 0.5).max(0.0) / h;
                 let p = &mut self.px[py * self.w + px as usize];
                 *p = over(*p, fg, k * (down + 0.5).clamp(0.0, 1.0));
             }

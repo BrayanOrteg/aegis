@@ -880,7 +880,7 @@ impl System {
         let (_, share, (series, all), (of, least, say), role) = things[self.lead()];
         let points = hw.history.series(series);
         let span = hw::KEPT as f64 * hw::EVERY;
-        let past = hw::peaks(points, now, span, 48, hw::MAX_GAP);
+        let past = hw::peaks(points, now, span, 90, hw::MAX_GAP);
         let past = past.into_iter().map(|v| v.map(|v| (v / all) as f32));
         m.line(59.0, past.collect(), role);
 

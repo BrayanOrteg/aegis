@@ -534,7 +534,8 @@ fn draw(buf: &mut Buffer, area: Rect, cal: &Calendar, ctx: &FrameCtx) -> Vec<(Re
         }
         x += len(s.label()) + 3;
     }
-    let ux = w - 3 - if rate { 9 } else { 3 };
+    let symbol = ctx.tariff.currency.symbol();
+    let ux = w - 3 - if rate { 8 + len(symbol) } else { 3 };
     if ux > x {
         p.text(
             ux,
@@ -547,7 +548,7 @@ fn draw(buf: &mut Buffer, area: Rect, cal: &Calendar, ctx: &FrameCtx) -> Vec<(Re
             p.text(
                 ux + 6,
                 1,
-                "$",
+                symbol,
                 if money { Role::Highlight } else { Role::Dim },
             );
         }
@@ -699,14 +700,21 @@ fn draw(buf: &mut Buffer, area: Rect, cal: &Calendar, ctx: &FrameCtx) -> Vec<(Re
         p.text(2, h - 2, " historial no disponible ", Role::Critical);
     }
     let keys = if w >= 104 {
-        " ←→↑↓ mover · [ ] mes · t w m vista · x kWh/$ · ⏎ gráfica · a todo · esc panel "
+        format!(
+            " ←→↑↓ mover · [ ] mes · t w m vista · x kWh/{symbol} · ⏎ gráfica · a todo · esc panel "
+        )
     } else {
-        " ←→↑↓ [ ] · t w m · x · ⏎ · esc "
+        " ←→↑↓ [ ] · t w m · x · ⏎ · esc ".into()
     };
-    if len(keys) < w - 4 {
-        p.text(2, h - 1, keys, Role::Dim);
+    if len(&keys) < w - 4 {
+        p.text(2, h - 1, &keys, Role::Dim);
     }
     hits
+}
+
+/// `5 dic` of `sáb 5 dic`.
+fn no_weekday(date: &str) -> &str {
+    date.split_once(' ').map_or(date, |(_, day)| day)
 }
 
 /// `sáb 5 dic`, `30 nov – 6 dic`, `diciembre 2026`.
@@ -902,6 +910,12 @@ impl Side {
             }
             *y += 1;
         };
+        // the longest that fits beside its label: nothing loses its end
+        let room = self.w - lw;
+        let fits = |ways: [String; 3]| {
+            let last = ways[2].clone();
+            ways.into_iter().find(|s| len(s) <= room).unwrap_or(last)
+        };
         kv(p, &mut y, "Energía", &kwh(Some(k)), Role::Fg, true);
         if let Some(m) = ctx.tariff.money(k, ctx.price) {
             kv(p, &mut y, "Costo", &m, Role::Fg, true);
@@ -940,7 +954,7 @@ impl Side {
         {
             let mut v = kwh(Some(pr));
             if let Some(m) = ctx.tariff.money(pr, ctx.price) {
-                v = format!("{v} · {m}");
+                v = fits([format!("{v} · {m}"), format!("{v} {m}"), v]);
             }
             kv(p, &mut y, "Proyección", &v, Role::Highlight, false);
         }
@@ -1028,16 +1042,27 @@ impl Side {
             }
         }
         if span != Span::Day {
+            let day_and = |d: NaiveDate, v: f64| {
+                let (at, v) = (es::date_short(d), kwh(Some(v)));
+                let short = no_weekday(&at);
+                fits([format!("{at} · {v}"), format!("{short} · {v}"), v])
+            };
             if let Some((d, v)) = sum.low {
-                let s = format!("{} · {}", es::date_short(d), kwh(Some(v)));
+                let s = day_and(d, v);
                 kv(p, &mut y, "Menor", &s, Role::Ok, false);
             }
             if let Some((d, v)) = sum.high {
-                let s = format!("{} · {}", es::date_short(d), kwh(Some(v)));
+                let s = day_and(d, v);
                 kv(p, &mut y, "Mayor", &s, Role::Warn, false);
             }
             if let Some((d, hr, pk)) = sum.peak {
-                let s = format!("{} {hr:02}:00 · {}", es::date_short(d), kwh(Some(pk)));
+                let (at, pk) = (format!("{} {hr:02}:00", es::date_short(d)), kwh(Some(pk)));
+                let short = no_weekday(&at);
+                let s = fits([
+                    format!("{at} · {pk}"),
+                    format!("{short} · {pk}"),
+                    short.into(),
+                ]);
                 kv(p, &mut y, "Hora pico", &s, Role::Fg, false);
             }
         }

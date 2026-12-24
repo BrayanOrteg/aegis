@@ -8,7 +8,7 @@ use aegis::app::{FrameCtx, ModuleEvent};
 use aegis::data::bucket::Bucket;
 use aegis::data::csv::Sample;
 use aegis::modules::energy::live::{self, Live};
-use aegis::modules::energy::panel::{Feed, PanelData};
+use aegis::modules::energy::panel::{Feed, Hit, PanelData};
 use aegis::screen::Range;
 use aegis::tariff::{Price, Tariff};
 use aegis::theme::palette::FIXED;
@@ -374,7 +374,7 @@ fn clicking_hoy_semana_mes_opens_that_range() {
         ("Mes ", Range::Month),
     ] {
         let (x, y) = find_cell(&buf, word).unwrap_or_else(|| panic!("{word}"));
-        assert_eq!(live.on_click(x + 6, y), Some(range), "{word}");
+        assert_eq!(live.on_click(x + 6, y), Some(Hit::Open(range)), "{word}");
     }
     assert_eq!(live.on_click(0, 0), None);
 }
@@ -395,4 +395,39 @@ fn a_backfill_after_the_tail_still_counts_the_whole_day() {
     let cov = d.coverage.unwrap();
     assert!(cov > 0.99, "{cov}");
     assert_eq!(d.peak.as_ref().map(|p| p.0), Some(46.0));
+}
+
+/// The mini window's view: with a tariff and without it, at its widest, and
+/// with nothing to show.
+#[test]
+fn the_mini_view() {
+    let theme = theme();
+    let says = |l: &Live, now: i64, tariff: &Tariff| {
+        let view = l.mini(&ctx(&theme, tariff, now, Price::default()));
+        assert_eq!(view.clash(), None);
+        view.says()
+    };
+    let now = 1_765_000_000;
+    let past = |watts: fn(i64) -> f64| {
+        let row = |i| sample(now - 300 + 2 * i, Some(70.6), Some(watts(i)), "");
+        live_with((0..=150).map(row).collect())
+    };
+    let paid = tariff_from("cop_per_kwh = 900\n");
+    let l = past(|i| 20.0 + 1.15 * i as f64);
+    assert_eq!(
+        says(&l, now, &Tariff::default()),
+        "CPU 71 W GPU 192 W\n263W\nHoy —"
+    );
+    assert_eq!(
+        says(&l, now + 60, &paid),
+        "CPU — GPU —\n—\nHoy —",
+        "too old"
+    );
+    let small = past(|_| 4.2);
+    assert!(says(&small, now, &paid).contains("74.8W"));
+    let large = past(|_| 930.0);
+    assert!(says(&large, now, &paid).contains("1001W"));
+    assert!(says(&Live::default(), now, &paid).contains("esperando"));
+    let why = "no such file: /var/log/power/a-very-long-name.csv";
+    assert!(says(&live_failed(why), now, &paid).contains("…"));
 }

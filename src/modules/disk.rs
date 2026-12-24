@@ -26,6 +26,7 @@ use crate::theme::color::mix;
 use crate::theme::{Role, Roles};
 use crate::ui::es;
 use crate::ui::kit::{Canvas, Line, fit};
+use crate::ui::mini::{self, Sketch, WIDE};
 use crate::ui::treemap;
 use crate::ui::tween::Tween;
 use crate::ui::{floppy, halftone, panel};
@@ -562,50 +563,86 @@ impl Disk {
         }
     }
 
-    /// The always-on-top window. 30 columns.
-    pub fn render_mini(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, hw: &Hardware) {
+    /// The always-on-top window: how full the disk is, and what fills it.
+    pub fn mini(&self, ctx: &FrameCtx, hw: &Hardware) -> Sketch {
         let now = ctx.now.timestamp();
         let space = hw.fresh(now).and_then(|s| s.space);
-        let roles = ctx.theme.roles();
-        let mut c = Canvas::new(f.buffer_mut(), area);
-        let st = |r: Role| Style::default().fg(roles.get(r));
+        let mut m = Sketch::new(ctx.theme.roles(), false);
+        let (dim, soft, fg) = (m.ink(Role::Dim), m.soft(), m.ink(Role::Fg));
         let used = space.and_then(used_percent);
-        let scan = match (self.walking, self.scan()) {
-            (Some(_), _) => (percent_text(self.progress()), Role::Info),
-            (_, Some(s)) => (when(s.at, ctx), Role::Fg),
-            _ => (DASH.into(), Role::Dim),
-        };
-        let lines = [
-            (
-                "Disco usado",
-                used.map_or(DASH.into(), |p| format!("{p:.0} %")),
-                used.map_or(Role::Dim, full),
-            ),
-            (
-                "Libre",
-                space.map_or(DASH.into(), |s| size(s.available)),
-                Role::Fg,
-            ),
-            {
-                let d = self.since_yesterday(space, now);
-                ("Desde ayer", d.map_or(DASH.into(), signed), Role::Fg)
-            },
-            (
-                if self.scanning() {
-                    "Escaneando"
-                } else {
-                    "Escaneo"
-                },
-                scan.0,
-                scan.1,
-            ),
-        ];
-        for (y, (label, value, role)) in (0..).zip(lines) {
-            c.text(0, y, label, st(Role::Dim));
-            let role = if value == DASH { Role::Dim } else { role };
-            let x = 30 - value.chars().count() as i32;
-            c.text(x, y, &value, st(role).add_modifier(Modifier::BOLD));
+        let role = used.map_or(Role::Dim, full);
+        let figure = used.map_or(DASH.into(), |p| format!("{p:.0}%"));
+        let ink = m.ink(role).bold();
+        m.text(0.0, 27.4, &figure, ink.sized(mini::BIG));
+        let x = m.text_to(WIDE, 12.2, "libres", dim) - mini::ADVANCE;
+        let free = space.map_or(DASH.into(), |s| size(s.available));
+        m.text_to(x, 12.2, &free, ink);
+        if self.scanning() {
+            let far = self.progress().map(|p| format!(" ~{p:.0} %"));
+            let text = format!("Escaneando{}", far.unwrap_or_default());
+            m.text_to(WIDE, 31.2, &text, m.ink(Role::Info));
+        } else {
+            let x = m.text_to(WIDE, 31.2, "desde ayer", dim) - mini::ADVANCE;
+            let more = self.since_yesterday(space, now);
+            let ink = if more.is_some() { fg } else { dim };
+            m.text_to(x, 31.2, &more.map_or(DASH.into(), signed), ink);
         }
+
+        // the kinds by themselves, then the rest together, then what is free
+        const NAMED: usize = 4;
+        let mut kinds: Vec<(Kind, u64)> = self.scan().map_or(Vec::new(), |s| {
+            let all = Kind::ALL.into_iter().zip(s.kinds);
+            all.filter(|k| k.1 > 0).collect()
+        });
+        kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
+        let mut parts: Vec<u64> = kinds.iter().take(NAMED).map(|k| k.1).collect();
+        parts.push(kinds.iter().skip(NAMED).map(|k| k.1).sum());
+        if kinds.is_empty() {
+            parts = space.map_or(vec![0], |s| vec![s.total.saturating_sub(s.free)]);
+        }
+        parts.push(space.map_or(0, |s| s.available));
+        // The largest would leave no room for the others: this brings them
+        // closer. The figures under it are exact.
+        let eased: Vec<f32> = parts.iter().map(|&b| (b as f32).powf(0.84)).collect();
+        let all = eased.iter().sum::<f32>().max(1.0);
+        let shade = |i: usize| (0.5 - 0.08 * i as f64).max(0.2);
+        let mut x = 0.0;
+        for (i, part) in eased.iter().enumerate() {
+            let w = part / all * (WIDE + 1.8);
+            let ink = if i + 1 == eased.len() {
+                m.shade(Role::Off, 0.55)
+            } else {
+                m.shade(role, shade(i))
+            };
+            if w > 2.4 {
+                m.block((x, 42.0, w - 1.8, 14.0), 3.0, ink);
+            }
+            x += w;
+        }
+
+        const FOOT: f32 = 78.5;
+        let small = dim.sized(mini::SMALL);
+        let Some(scan) = self.scan() else {
+            m.text(0.0, FOOT, "sin escanear", small);
+            return m;
+        };
+        let at = when(scan.at, ctx);
+        let end = m.text_to(WIDE, FOOT, at.trim_start_matches("hoy "), small);
+        // as many names as there is room for
+        let mut x = 0.0;
+        for (i, (kind, bytes)) in kinds.iter().take(NAMED).enumerate() {
+            let (name, value) = (kind.short(), size_short(*bytes));
+            let gap = 4.0;
+            let long = 10.0 + mini::width(name, mini::SMALL) + gap;
+            if x + long + mini::width(&value, mini::SMALL) + gap > end {
+                break;
+            }
+            let ink = m.shade(role, shade(i) + 0.15);
+            m.block((x, 71.0, 6.0, 6.0), 1.5, ink);
+            let after = m.text(x + 10.0, FOOT, name, small) + gap;
+            x = m.text(after, FOOT, &value, soft.sized(mini::SMALL)) + 9.0;
+        }
+        m
     }
 
     pub fn render(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, hw: &Hardware) {
@@ -746,15 +783,19 @@ pub fn full(percent: f64) -> Role {
     }
 }
 
-fn percent_text(p: Option<f64>) -> String {
-    p.map_or("empezando".into(), |p| format!("~{p:.0} %"))
+/// `334 GB`: no decimals where they say nothing.
+fn size_short(b: u64) -> String {
+    match b as f64 / f64::from(1 << 30) {
+        gb if gb >= 10.0 => format!("{gb:.0} GB"),
+        _ => size(b),
+    }
 }
 
-/// `+14.0 GiB`, `−320 MiB`.
+/// `+14.0 GB`, `−320 MB`.
 fn signed(bytes: i64) -> String {
     let text = size(bytes.unsigned_abs());
     match bytes {
-        _ if text == "0 MiB" => text,
+        _ if text == "0 MB" => text,
         b if b < 0 => format!("−{text}"),
         _ => format!("+{text}"),
     }
@@ -1111,13 +1152,13 @@ impl Painter<'_> {
         let role = full(percent);
         let x = self.text_b(2, 1, &format!("{percent:.0} % usado"), role);
         let used = s.total.saturating_sub(s.free);
-        let of = format!(" · {} de {} GiB", gib(used), gib(s.total));
+        let of = format!(" · {} de {} GB", gib(used), gib(s.total));
         let free = format!("{} libres", size(s.available));
         let end = self.right(2 + w, 1, &free, Role::Fg);
         let day = d.since_yesterday(space, self.ctx.now.timestamp());
         let day = match day.map(signed) {
             None => format!(" · {DASH} desde ayer"),
-            Some(d) if d == "0 MiB" => " · igual que ayer".into(),
+            Some(d) if d == "0 MB" => " · igual que ayer".into(),
             Some(d) => format!(" · {d} desde ayer"),
         };
         // where both do not fit, what changed says more
@@ -1298,7 +1339,7 @@ impl Painter<'_> {
         if grown && rows.is_empty() {
             let text = match d.growth() {
                 None => "hace falta otro escaneo, de otro día, para comparar",
-                Some(_) => "nada creció 1 MiB o más",
+                Some(_) => "nada creció 1 MB o más",
             };
             self.text(3, y + 1, text, Role::Dim);
         } else {
@@ -1490,7 +1531,7 @@ impl Painter<'_> {
             } else {
                 "escaneos guardados"
             };
-            let text = format!("{n} {what} · {mib:.1} MiB");
+            let text = format!("{n} {what} · {mib:.1} MB");
             self.text(2, y + 1, &text, Role::Dim);
             // the list beside the map has no room for them
             if files
@@ -1557,9 +1598,9 @@ mod tests {
         assert_eq!(thousands(0), "0");
         assert_eq!(thousands(1_863_287), "1 863 287");
         assert_eq!(thousands(120_000), "120 000");
-        assert_eq!(signed(14 << 30), "+14.0 GiB");
-        assert_eq!(signed(-(320 << 20)), "−320 MiB");
-        assert_eq!(signed(-4096), "0 MiB");
+        assert_eq!(signed(14 << 30), "+14.0 GB");
+        assert_eq!(signed(-(320 << 20)), "−320 MB");
+        assert_eq!(signed(-4096), "0 MB");
         assert_eq!(tail("/home/ana/Steam/", 8), "…/Steam/");
         assert_eq!(tail("/usr/", 8), "/usr/");
     }

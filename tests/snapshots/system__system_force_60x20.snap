@@ -3,10 +3,10 @@ source: tests/system.rs
 expression: "shot(&s, 60, 20)"
 ---
 ╭─ aegis ───────────────────────────── dom 13 dic · 20:36 ─╮
-│ CPU 45 % 85°  GPU 99 % 62°  RAM 38 %      Disco 61.0 GiB │
+│ CPU 45 % 85°  GPU 99 % 62°  RAM 38 %      Disco 61.0 GB  │
 │  Apps por CPU · 24                             / buscar  │
 │  App                          CPU %  RAM aprox.   GPU %  │
-│  RDR2.exe                      34.4     3.5 GiB    92.9  │
+│  RDR2.exe                      34.4      3.5 GB    92.9  │
 │ ►firef▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖  2.0◄ │
 │  niri ▐  ¿Forzar el cierre de firefox?           ▌  0.8  │
 │  ollam▐                                          ▌    —  │
@@ -16,9 +16,9 @@ expression: "shot(&s, 60, 20)"
 │  small▐                                          ▌  0.0  │
 │  small▐                      › No ‹    Forzar    ▌  0.0  │
 │  small▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘  0.0  │
-│  small06                        0.0       5 MiB     0.0  │
-│  small07                        0.0       5 MiB     0.0  │
-│  small08                        0.0       5 MiB     0.0  │
-│  small09                        0.0       5 MiB     0.0  │
-│  otros / sin acceso             7.2     6.0 GiB     3.0  │
+│  small06                        0.0        5 MB     0.0  │
+│  small07                        0.0        5 MB     0.0  │
+│  small08                        0.0        5 MB     0.0  │
+│  small09                        0.0        5 MB     0.0  │
+│  otros / sin acceso             7.2      6.0 GB     3.0  │
 ╰─ ←→ elegir · ⏎ aceptar · esc no cerrar ───── 1–14 de 24 ─╯

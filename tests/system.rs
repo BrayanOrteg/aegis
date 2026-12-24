@@ -305,7 +305,7 @@ fn the_mouse() {
         let x = line[..line.find(what).unwrap()].chars().count();
         (x as u16, y as u16)
     };
-    let (x, y) = place(&s, "/ 16.0 GiB");
+    let (x, y) = place(&s, "/ 16.0 GB");
     assert!(s.on_click(x, y, false));
     assert_eq!(s.filter, Filter::Gpu);
     assert!(s.on_click(x, y, false));
@@ -368,12 +368,13 @@ fn without_a_list_or_with_an_old_one() {
 #[test]
 fn the_mini_view() {
     let shot = |s: &System| {
-        let mut term = Terminal::new(TestBackend::new(30, 4)).unwrap();
+        let mut says = String::new();
         with_ctx(now(), |ctx| {
-            term.draw(|f| s.render_mini(f, f.area(), ctx, &hardware()))
-                .unwrap();
+            let view = s.mini(ctx, &hardware());
+            assert_eq!(view.clash(), None);
+            says = view.says();
         });
-        text(term.backend().buffer())
+        says
     };
     insta::assert_snapshot!("system_mini_30x4", shot(&system()));
     insta::assert_snapshot!("system_mini_no_data", shot(&System::default()));
@@ -388,6 +389,24 @@ fn the_mini_view() {
         0.0,
     )]));
     insta::assert_snapshot!("system_mini_widest", shot(&s));
+    // the right button goes round what it is about
+    let last = |s: &System| shot(s).lines().last().unwrap().to_string();
+    let first = last(&s);
+    let mut seen = vec![first.clone()];
+    for _ in 0..3 {
+        s.next_lead();
+        seen.push(last(&s));
+    }
+    assert!(
+        seen[0].ends_with("100 %") && seen[3].ends_with("100 %"),
+        "{seen:?}"
+    );
+    assert!(
+        seen[1].ends_with("GB") && seen[2].ends_with("GB"),
+        "{seen:?}"
+    );
+    s.next_lead();
+    assert_eq!(last(&s), first);
 }
 
 /// Chooses `name` from the search, and leaves the list whole.
@@ -644,7 +663,7 @@ fn the_processes_go_in_with_their_figures() {
     let mut lines = shot.lines().filter(|l| l.contains("RDR2.exe"));
     let (app, process) = (lines.next().unwrap(), lines.next().unwrap());
     let at = |l: &str, what: &str| l[..l.find(what).unwrap()].chars().count();
-    for figure in ["34.4", "3.5 GiB"] {
+    for figure in ["34.4", "3.5 GB"] {
         assert_eq!(at(process, figure), at(app, figure) + 2);
     }
     assert_eq!(at(process, "92.9"), at(app, "92.9"), "the last one stays");

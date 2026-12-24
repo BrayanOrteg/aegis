@@ -2,7 +2,8 @@
 source: tests/system.rs
 expression: shot(&s)
 ---
-CPU  gpu_screen_recorde… 100 %
-GPU  gpu_screen_recorde… 100 %
-RAM  gpu_screen_rec… 117.2 GiB
-VRAM gpu_screen_reco… 15.5 GiB
+CPU GPU RAM VRAM
+45% 99% 38% 44%
+99
+%
+gpu_screen_recorder… 100 %

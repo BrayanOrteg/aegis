@@ -1,7 +1,7 @@
 //! The tariff loader and the money format. Nothing here reads a real config:
 //! every case writes its own file, so the suite is portable.
 
-use aegis::tariff::{Price, Tariff};
+use aegis::tariff::{CURRENCIES, Currency, Price, Tariff};
 use std::io::Write;
 use std::path::Path;
 
@@ -27,7 +27,8 @@ fn a_real_tariff_prices_energy_in_whole_pesos() {
     assert_eq!(t.money(0.0, Price::Subsistence), Some("$0".into()));
     assert_eq!(
         t.rate_text(Price::Subsistence),
-        Some("@ $500/kWh media".into())
+        Some("@ $500/kWh".into()),
+        "with one rate there is nothing to tell apart"
     );
     assert_eq!(
         t.label(Price::Subsistence),
@@ -156,4 +157,108 @@ fn the_shipped_example_is_a_working_two_rate_tariff() {
         t.label(Price::Full).is_some_and(|l| !l.is_empty()),
         "the money must say where its number comes from"
     );
+}
+
+fn money(code: &str) -> &'static Currency {
+    CURRENCIES.iter().find(|c| c.code == code).unwrap()
+}
+
+#[test]
+fn each_currency_is_written_its_way() {
+    for (code, v, amount) in [
+        ("COP", 1665.4, "$1.665"),
+        ("USD", 0.284, "US$0.28"),
+        ("USD", 1234.6, "US$1,235"),
+        ("EUR", 0.284, "0,28 €"),
+        ("EUR", 1234.6, "1.235 €"),
+        ("PEN", 12.0, "S/ 12.00"),
+        ("USD", 999.996, "US$1,000"),
+    ] {
+        assert_eq!(money(code).amount(v), amount);
+    }
+    // a rate keeps the decimals that count
+    assert_eq!(money("EUR").rate(0.1734), "0,1734 €");
+    assert_eq!(money("EUR").rate(0.2), "0,20 €");
+    assert_eq!(money("COP").rate(960.3785), "$960");
+    // an axis has no use for zeros
+    assert_eq!(money("USD").round(0.5), "US$0.5");
+    assert_eq!(money("COP").round(2.5), "$2,5");
+    assert_eq!(money("COP").round(2000.0), "$2.000");
+}
+
+#[test]
+fn a_price_is_read_with_a_comma_or_a_point() {
+    for (code, text, v) in [
+        ("COP", "900", Some(900.0)),
+        ("COP", "960,3785", Some(960.3785)),
+        ("COP", "960.38", Some(960.38)),
+        ("COP", "1.050", Some(1050.0)),
+        ("USD", "1,050", Some(1050.0)),
+        ("USD", "0,28", Some(0.28)),
+        ("EUR", "0.283", Some(0.283)),
+        ("EUR", "1.234,56", Some(1234.56)),
+        ("USD", "1.2.3", None),
+        ("USD", ",", None),
+        ("USD", "", None),
+        ("USD", "0", None),
+        ("USD", "1e3", None),
+        ("USD", "-1", None),
+    ] {
+        assert_eq!(money(code).parse(text), v, "{code} {text:?}");
+    }
+    for c in &CURRENCIES {
+        for v in [960.3785, 0.1234, 1234.0, 0.283] {
+            assert_eq!(c.parse(&c.typed(v)), Some(v), "{} {v}", c.code);
+        }
+    }
+}
+
+#[test]
+fn an_unknown_currency_leaves_the_price_unknown() {
+    let t = load("currency = ZZZ\nprice_per_kwh = 3\n");
+    assert_eq!(t.money(1.0, Price::Full), None);
+    let t = load("price_per_kwh = 0.28\ncurrency = eur\n");
+    assert_eq!(t.money(1.0, Price::Full), Some("0,28 €".into()));
+}
+
+#[test]
+fn saving_changes_the_prices_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new folder").join("tariff");
+    // the first time there is not even a folder
+    Tariff::save(&path, money("USD"), (Some(0.28), None)).unwrap();
+    let t = Tariff::load(&path);
+    assert_eq!(t.prices(), (Some(0.28), None));
+    assert_eq!(t.rate_text(Price::Full), Some("@ US$0.28/kWh".into()));
+
+    let mine = "# my bill\ncop_per_kwh = 500\nlabel = mine\n\n\
+                cop_per_kwh_above = 900\nother = 1\ncop_per_kwh = 4";
+    std::fs::write(&path, mine).unwrap();
+    Tariff::save(&path, money("COP"), (Some(960.3785), Some(535.5))).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# my bill\nprice_per_kwh = 535.5\nlabel = mine\n\n\
+         price_per_kwh_above = 960.3785\nother = 1\ncurrency = COP\n"
+    );
+    let t = Tariff::load(&path);
+    assert_eq!(t.prices(), (Some(960.3785), Some(535.5)));
+
+    // one price, and then none
+    Tariff::save(&path, money("COP"), (Some(700.0), None)).unwrap();
+    assert_eq!(Tariff::load(&path).prices(), (Some(700.0), None));
+    Tariff::save(&path, money("COP"), (None, None)).unwrap();
+    let t = Tariff::load(&path);
+    assert_eq!(t.prices(), (None, None));
+    assert_eq!(t.label(Price::Subsistence), Some("mine"));
+    let files = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+    assert_eq!(files, 1, "nothing is left behind");
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_not_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tariff");
+    std::fs::write(&path, b"cop_per_kwh = 500 \xff\n").unwrap();
+    assert!(Tariff::save(&path, money("USD"), (Some(1.0), None)).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"cop_per_kwh = 500 \xff\n");
 }

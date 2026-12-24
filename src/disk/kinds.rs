@@ -50,6 +50,18 @@ impl Kind {
             Kind::Other => "Otros",
         }
     }
+
+    /// In one word, for the mini window.
+    pub fn short(self) -> &'static str {
+        match self {
+            Kind::Models => "Modelos",
+            Kind::Media => "Fotos",
+            Kind::Code => "Código",
+            Kind::Programs => "Sistema",
+            Kind::Archives => "Comprimidos",
+            _ => self.name(),
+        }
+    }
 }
 
 const GAME_FOLDERS: &[&str] = &[

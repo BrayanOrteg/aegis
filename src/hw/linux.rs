@@ -326,7 +326,7 @@ impl Reader {
             out += &format!("  {name:<14}{value:<26}{from}\n");
         };
         let at = |s: &Option<Sensor>| s.as_ref().map(|s| s.source.path.clone());
-        let gib = |b: u64| format!("{:.2} GiB", b as f64 / f64::from(1 << 30));
+        let gib = |b: u64| format!("{:.2} GB", b as f64 / f64::from(1 << 30));
         let unit = |v: Option<f64>, unit: &str| v.map(|v| format!("{v:.1} {unit}"));
         let (stat, mem) = (self.stat.path.as_path(), self.meminfo.path.as_path());
 

@@ -13,12 +13,15 @@ use crate::modules::disk::{self, Disk};
 use crate::modules::energy::calendar::{self, Calendar, Go, Span};
 use crate::modules::energy::chart::{self, Chart};
 use crate::modules::energy::live::{self, Live};
+use crate::modules::energy::panel::Hit;
+use crate::modules::energy::price_form::{self, PriceForm};
 use crate::modules::home::{self, Facts, Home, Past};
 use crate::modules::sensors::{self, Sensors};
 use crate::modules::system::{self, System};
 use crate::screen::{Clicks, Nav, Range, Screen, Tab};
 use crate::tariff::{Price, Tariff};
 use crate::theme::{Theme, dms};
+use crate::ui::mini;
 use crate::ui::wave::{Band, Bands};
 use crate::visibility::{Seen, Visibility};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -238,6 +241,7 @@ pub fn run_in<B: Backend<Error = io::Error>>(
         disk,
     };
     let mut app = App::new(theme, tariff, bands, local_tz(), threads);
+    app.tariff_file = crate::paths::tariff();
     app.system.context = close::Context::here();
     if host.wakes() {
         app.home.sleep();
@@ -306,6 +310,10 @@ pub struct App {
     pub hw: Hardware,
     pub theme: Theme,
     pub tariff: Tariff,
+    /// Where the form writes it.
+    pub tariff_file: PathBuf,
+    /// The form for the price, when it is open (`e` on Energy).
+    form: Option<PriceForm>,
     /// Which contract rate the money on screen answers for (`p`).
     pub price: Price,
     pub tz: Tz,
@@ -343,6 +351,8 @@ impl App {
             hw: Hardware::default(),
             theme,
             tariff,
+            tariff_file: PathBuf::new(),
+            form: None,
             price: Price::default(),
             tz,
             dirty: true,
@@ -395,10 +405,15 @@ impl App {
             {
                 self.dirty |= self.system.on_right_click(m.column, m.row);
             }
-            // The mini mode has no keys: the wheel is all it answers to.
+            // The mini mode has no keys: the wheel turns its views, and
+            // System's changes what it is about with the right button.
             Event::Mouse(m) if self.mini => match m.kind {
                 MouseEventKind::ScrollDown => self.dirty |= self.nav.turn(true),
                 MouseEventKind::ScrollUp => self.dirty |= self.nav.turn(false),
+                MouseEventKind::Down(MouseButton::Right) if self.nav.mini() == Tab::System => {
+                    self.system.next_lead();
+                    self.dirty = true;
+                }
                 _ => {}
             },
             Event::Mouse(m) if self.nav.tab() == Tab::Home => {
@@ -448,6 +463,11 @@ impl App {
     /// its text field, then the rest), then the globals (`0`–`4`, Esc,
     /// Backspace, `c`, `r`, `q`).
     fn on_key(&mut self, k: KeyEvent, host: &mut impl Host) -> bool {
+        if let Some(form) = &mut self.form {
+            let answer = form.on_key(k.code);
+            self.priced(answer);
+            return true;
+        }
         let screen = self.nav.current();
         let action = match self.nav.tab() {
             Tab::Energy => self.energy_key(k),
@@ -503,6 +523,10 @@ impl App {
         match k.code {
             KeyCode::Char('l') => {
                 self.nav.home();
+                return Action::Redraw;
+            }
+            KeyCode::Char('e') => {
+                self.form = Some(PriceForm::new(&self.tariff));
                 return Action::Redraw;
             }
             KeyCode::Char('p') => {
@@ -615,11 +639,36 @@ impl App {
         }
     }
 
+    /// What the form answered.
+    fn priced(&mut self, answer: price_form::Answer) {
+        self.dirty = true;
+        match answer {
+            price_form::Answer::Open => {}
+            price_form::Answer::Cancel => self.form = None,
+            price_form::Answer::Save => {
+                let Some(form) = &mut self.form else { return };
+                let Ok(prices) = form.prices() else { return };
+                match Tariff::save(&self.tariff_file, form.currency(), prices) {
+                    Ok(()) => {
+                        self.tariff = Tariff::load(&self.tariff_file);
+                        self.form = None;
+                    }
+                    Err(e) => form.failed = Some(format!("no se guardó: {e}")),
+                }
+            }
+        }
+    }
+
     fn on_click(&mut self, col: u16, row: u16) {
         let today = self.today();
         let double = self.clicks.press(Instant::now(), col, row);
         let at = ratatui::layout::Position::new(col, row);
-        // the dialog is over everything, the tabs too
+        // the dialogs are over everything, the tabs too
+        if let Some(form) = &mut self.form {
+            let answer = form.on_click(col, row);
+            self.priced(answer);
+            return;
+        }
         if self.system.asking() {
             self.system.on_click(col, row, double);
             self.close_app();
@@ -663,12 +712,16 @@ impl App {
                     self.open_chart(today);
                 }
             }
-            Screen::Live => {
-                if let Some(span) = self.live.on_click(col, row).and_then(Span::from_range) {
-                    self.calendar.open(span, today);
-                    self.nav.open(Screen::Calendar);
+            Screen::Live => match self.live.on_click(col, row) {
+                Some(Hit::Open(range)) => {
+                    if let Some(span) = Span::from_range(range) {
+                        self.calendar.open(span, today);
+                        self.nav.open(Screen::Calendar);
+                    }
                 }
-            }
+                Some(Hit::Price) => self.form = Some(PriceForm::new(&self.tariff)),
+                None => {}
+            },
         }
     }
 
@@ -798,6 +851,7 @@ impl App {
         if area.width < min.0 || area.height < min.1 {
             crate::modules::refuse(f, area, theme, min);
             self.system.cancel();
+            self.form = None;
             return;
         }
         f.render_widget(Block::default().style(crate::modules::screen(theme)), area);
@@ -808,22 +862,21 @@ impl App {
             tz: self.tz,
             price: self.price,
         };
+        // the window paints it by itself (`ui::mini`)
+        let sketch = mini.then(|| match self.nav.mini() {
+            Tab::Sensors => self.sensors.mini(&ctx, &self.hw),
+            Tab::System => self.system.mini(&ctx, &self.hw),
+            Tab::Disk => self.disk.mini(&ctx, &self.hw),
+            _ => self.live.mini(&ctx),
+        });
+        mini::show(sketch);
         let inner = Rect {
             y: area.y + bar,
             height: area.height - bar,
             ..area
         };
         match screen {
-            _ if mini && self.nav.mini() == Tab::Sensors => {
-                self.sensors.render_mini(f, area, &ctx, &self.hw);
-            }
-            _ if mini && self.nav.mini() == Tab::System => {
-                self.system.render_mini(f, area, &ctx, &self.hw);
-            }
-            _ if mini && self.nav.mini() == Tab::Disk => {
-                self.disk.render_mini(f, area, &ctx, &self.hw);
-            }
-            _ if mini => self.live.render_mini(f, area, &ctx),
+            _ if mini => {}
             _ if home => {
                 let facts = self.facts(now.timestamp());
                 self.home.render(f, area, &ctx, &facts);
@@ -838,6 +891,12 @@ impl App {
         if bar == 1 {
             crate::ui::tabs::raise(f.buffer_mut(), area);
             self.tabs = crate::ui::tabs::draw(f.buffer_mut(), area, &self.nav, theme.roles());
+        }
+        if !mini
+            && let Some(form) = &self.form
+            && !form.draw(f.buffer_mut(), area, theme.roles())
+        {
+            self.form = None; // no key is for what cannot be seen
         }
     }
 

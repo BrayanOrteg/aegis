@@ -4,8 +4,8 @@ expression: "shot(&s, 92, 26)"
 ---
 ╭─ aegis ───────────────────────────────────────────────────────────── dom 13 dic · 20:36 ─╮
 │▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖│
-│▐ CPU 45 %     85 °C ▌▐ GPU 99 %     62 °C ▌▐ RAM 38 %  swap 0.5 ▌▐ Disco  61 GiB libres ▌│
-│▐ 26 procesos        ▌▐ 7.0 / 16.0 GiB     ▌▐ 12.0 / 32.0 GiB    ▌▐ lee 12.0 MB/s        ▌│
+│▐ CPU 45 %     85 °C ▌▐ GPU 99 %     62 °C ▌▐ RAM 38 %  swap 0.5 ▌▐ Disco   61 GB libres ▌│
+│▐ 26 procesos        ▌▐ 7.0 / 16.0 GB      ▌▐ 12.0 / 32.0 GB     ▌▐ lee 12.0 MB/s        ▌│
 │▐                    ▌▐ ▁▁▁▁▁▁▁▁▁▁▂▂▂▅▅▅▇▇ ▌▐ ●●●●●●●●●●●●●●···· ▌▐ ····╻╻╻╻╻╻╻╻╻╻┃┃┃┃┃┃ ▌│
 │▐ ⣀⣀⡠⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉ ▌▐ ▂▂▂▂▅▅▅▇▇▇▇▇▇▇▇▇▇▇ ▌▐ ·················· ▌▐ ···················· ▌│
 │▐ máx 45 % en 10 min ▌▐ máx 99 % en 10 min ▌▐ máx 38 % en 10 min ▌▐ escribe 340 kB/s     ▌│
@@ -13,18 +13,18 @@ expression: "shot(&s, 92, 26)"
 │▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖│
 │▐ Apps por GPU · 24                                                             / buscar ▌│
 │▐ App                                      Estado           GPU %  VRAM aprox.     Motor ▌│
-│▐►RDR2.exe                                 ● abierta         92.9      4.8 GiB        3D◄▌│
-│▐ firefox                                  ● abierta          2.0      406 MiB        3D ▌│
-│▐ niri                                     ● abierta          0.8       56 MiB        3D ▌│
-│▐ small00                                  ● abierta          0.0        0 MiB           ▌│
-│▐ small01                                  ● abierta          0.0        0 MiB           ▌│
-│▐ small02                                  ● abierta          0.0        0 MiB           ▌│
-│▐ small03                                  ● abierta          0.0        0 MiB           ▌│
-│▐ small04                                  ● abierta          0.0        0 MiB           ▌│
-│▐ small05                                  ● abierta          0.0        0 MiB           ▌│
-│▐ small06                                  ● abierta          0.0        0 MiB           ▌│
-│▐ small07                                  ● abierta          0.0        0 MiB           ▌│
-│▐ small08                                  ● abierta          0.0        0 MiB           ▌│
-│▐ otros / sin acceso                       ○ sin acceso       3.0      1.8 GiB         — ▌│
+│▐►RDR2.exe                                 ● abierta         92.9       4.8 GB        3D◄▌│
+│▐ firefox                                  ● abierta          2.0       406 MB        3D ▌│
+│▐ niri                                     ● abierta          0.8        56 MB        3D ▌│
+│▐ small00                                  ● abierta          0.0         0 MB           ▌│
+│▐ small01                                  ● abierta          0.0         0 MB           ▌│
+│▐ small02                                  ● abierta          0.0         0 MB           ▌│
+│▐ small03                                  ● abierta          0.0         0 MB           ▌│
+│▐ small04                                  ● abierta          0.0         0 MB           ▌│
+│▐ small05                                  ● abierta          0.0         0 MB           ▌│
+│▐ small06                                  ● abierta          0.0         0 MB           ▌│
+│▐ small07                                  ● abierta          0.0         0 MB           ▌│
+│▐ small08                                  ● abierta          0.0         0 MB           ▌│
+│▐ otros / sin acceso                       ○ sin acceso       3.0       1.8 GB         — ▌│
 │▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘│
 ╰─ ←→ filtrar · x cerrar · / buscar · esc quitar filtro ────────────────────── 1–12 de 24 ─╯

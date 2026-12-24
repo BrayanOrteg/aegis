@@ -3,13 +3,13 @@ source: tests/system.rs
 expression: "shot(&s, 60, 20)"
 ---
 ╭─ aegis ───────────────────────────── dom 13 dic · 20:36 ─╮
-│ CPU 45 % 85°  GPU 99 % 62°  RAM 38 %      Disco 61.0 GiB │
+│ CPU 45 % 85°  GPU 99 % 62°  RAM 38 %      Disco 61.0 GB  │
 │  Apps por GPU · 1                                / fire  │
 │  App                       GPU %  VRAM aprox.     Motor  │
-│ ►firefox                     2.0      406 MiB        3D◄ │
-│    10 firefox                  2.0      350 MiB      3D  │
-│    12 RDD Process              0.0       56 MiB          │
-│    11 Isolated Web Co          0.0        0 MiB          │
+│ ►firefox                     2.0       406 MB        3D◄ │
+│    10 firefox                  2.0       350 MB      3D  │
+│    12 RDD Process              0.0        56 MB          │
+│    11 Isolated Web Co          0.0         0 MB          │
 │                                                          │
 │                                                          │
 │                                                          │

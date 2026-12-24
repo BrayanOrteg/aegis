@@ -2,7 +2,8 @@
 source: tests/system.rs
 expression: shot(&system())
 ---
-CPU  RDR2.exe             34 %
-GPU  RDR2.exe             93 %
-RAM  RDR2.exe          3.5 GiB
-VRAM RDR2.exe          4.8 GiB
+CPU GPU RAM VRAM
+45% 99% 38% 44%
+99
+%
+RDR2.exe 93 %

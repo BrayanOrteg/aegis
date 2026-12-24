@@ -1,6 +1,44 @@
 # aegis
 
-Live power consumption and energy history TUI for this PC. Rust + ratatui.
+What the PC is doing, and what it costs: live power and its history, who uses
+the hardware, the sensors and what fills the disk. In a window of its own or in
+a terminal. Rust + ratatui.
+
+![Home: the eye wakes, the Geass flies out and the ring of the four screens opens](docs/media/home.webp)
+
+## A look
+
+The real app on a made-up PC. System and Disk are only on Linux for now.
+
+**Energía**: what the PC draws now; the calendar in kWh or in money; and how a
+week added up.
+
+![Energy: the live panel, the calendar and the chart](docs/media/energy.webp)
+
+Your currency and what your kWh costs, from the app (`e`).
+
+![The form for the price: another currency, a price and the panel with it](docs/media/price.webp)
+
+**Sistema**: who uses the CPU, the GPU, the memory and the disk. Search an app,
+open it to see its processes, close it.
+
+![System: the apps ordered by each component, a search and the closing dialog](docs/media/system.webp)
+
+**Sensores**: the CPU and the GPU, with their last ten minutes.
+
+![Sensors: load, temperature, power, clocks and memory](docs/media/sensors.webp)
+
+**Disco**: what fills the disk, by folder and by kind, and what grew.
+
+![Disk: into a folder, the kinds of file and what grew in a week](docs/media/disk.webp)
+
+**Mini mode**: a small window, always on top; the wheel goes from one view to
+the next.
+
+![The four mini views: Energy, System, Sensors and Disk](docs/media/mini.png)
+
+## The screens
+
 Design: `docs/designs/aegis.md` (project root, rev. 3), and for the tabs and
 the new screens `docs/designs/aegis-pantallas.md`.
 
@@ -47,6 +85,7 @@ nothing), `c` switches fixed ↔ dynamic colours, `r` re-reads the data now,
 | space | | | | draw it again |
 | `l` | | | the panel | the panel |
 | `p` | | the price reading | the price reading | the price reading |
+| `e` | | set the price | set the price | set the price |
 
 On Sensores, `←` `→` go from the CPU to the GPU when both do not fit, and
 `r` also reads the hardware now.
@@ -67,7 +106,9 @@ the folder; on what grew, to where it is. `Esc` leaves the folder, and from
 grew, `t` `w` `m` compare with a day, a week or a month ago. `r` also reads
 the saved scans again.
 
-`l` and `p` belong to Energy and mean nothing elsewhere.
+`l`, `p` and `e` belong to Energy and mean nothing elsewhere. While the form
+for the price is open every key is its own: `↑` `↓` choose a field, `←` `→` the
+currency, `Enter` goes on, `Esc` leaves it as it was.
 
 The mouse clicks: the tabs, a destination on Home, Hoy / Semana / Mes on
 the panel, a day on the calendar (double click opens its chart), and the
@@ -119,28 +160,33 @@ list, its rows) open as they obey. 3.1 s, once each time aegis-app starts.
 Any key, click or wheel skips it and does what it does; moving the pointer
 does not.
 
-## Energy totals and money (COP)
+## Energy totals and money
 
 Totals come from `hourly.tsv`, so they are as fresh as the timer (10 min),
 while the watts are the latest 5 s sample. A span with no records reads `—`,
 never `0`.
 
-Money is not a measurement — it is your contract, so it comes from a file and
-is never guessed:
+Money is not a measurement — it is your contract, so it is never guessed: until
+you say what a kWh costs, there is no money on screen. `e` on Energy (or a
+click on "Tarifa") opens a form with the currency, the price and, for a bill
+with two, the other one. The currency (16 of them, `CURRENCIES` in
+`src/tariff.rs`) only says how an amount is written, `$1.665`, `US$0.28`,
+`0,28 €`: nothing is converted. It writes a file, that can be edited too:
 
 ```
 ~/.config/aegis/tariff          (or $AEGIS_TARIFF)
-  cop_per_kwh = 500
+  currency = COP
+  price_per_kwh = 500
   label = Example utility, subsidized rate
-  cop_per_kwh_above = 900
+  price_per_kwh_above = 900
   label_above = Example utility, full rate
 ```
 
-`make install` copies `config/tariff.example` (the made-up numbers above) only
-when there is no file yet: it never overwrites your contract. No file, no
-price: the money sections simply do not exist.
+Saving changes only those lines: comments and labels stay. The first names,
+`cop_per_kwh` and `cop_per_kwh_above`, are still read. A currency that is not
+in the list leaves the price unknown. No installer writes this file.
 
-`p` switches between the two readings of the same contract, and the screen says
+With two prices, `p` switches between the two readings of the same contract, and the screen says
 which one it is showing: `@ $900/kWh marginal` by default (what this PC adds
 once the home has used up its subsidized allowance, the honest reading for a
 house with a fridge) or `@ $500/kWh media` (what the subsidized energy costs).
@@ -359,6 +405,9 @@ of about 0.5 MB. If they pass 50 MB the oldest go, never the last one. A
 damaged one is ignored. If the disk is too full to write it, the scan is
 shown anyway and the screen says it was not saved.
 
+Sizes say GB and MB and count in powers of 1024, as RAM is sold and as Windows
+does; a disk's maker counts in powers of 1000, so its GB are more.
+
 ## Colours
 
 The UI names roles (`src/theme`), never colours; `tests/no_color_literals.rs`
@@ -391,9 +440,11 @@ a folder), and Disco while a scan runs. The mini mode never does.
   the screen it was showing. It is at least 60×21 cells.
 - The first of the title bar's buttons is the mini mode: a small window,
   always on top. With the pointer on it, the wheel goes from one view to the
-  next: Energy (the watts and the wave), System (who uses the most CPU, GPU,
-  RAM and VRAM; Linux), Sensors (load, clock, temperature and memory) and Disk
-  (how full it is, and since yesterday; Linux).
+  next: Energy (the watts, their parts, today's cost and the last five
+  minutes), System (how much of the CPU, GPU, RAM and VRAM is in use, and of
+  one of them its last ten minutes and who uses the most; the right button
+  changes which one; Linux), Sensors (load, clock, temperature and memory) and
+  Disk (how full it is, since yesterday, and with what; Linux).
   It opens on the screen you were on, or on Energy from Home.
   Drag it anywhere; double-click to go back.
 - Drag the title bar to move it, any side or corner to resize it. It remembers
@@ -438,6 +489,8 @@ binds {
 Building needs `libxkbcommon` (`libxkbcommon-dev` on Debian and Ubuntu).
 
 ## Windows
+
+What is left to do here, and how: `docs/windows-next.md`.
 
 Same screens, same files, same fold; only the sampler changes. `power-meter.exe`
 (`src/bin/power-meter.rs`) runs in the background without a window, and does
@@ -580,6 +633,11 @@ the pacer brings to 12 fps (0.8 and 1.7 % of a core), and only while it
 moves. Choosing another quarter paints two of them again for a quarter of a
 second, at 10 to 16 ms a frame; new data, every 2 s, about 4 to 6 ms.
 
+The window in full screen, 2560×1440, on 2026-12-24 (11 s each, a nearly idle
+desktop, 71–73 MB of memory): Home 0.43, Energy 1.99, System 0.50, Sensors
+1.74 and Disk 0.11 % of a core. Energy and Sensors pass their limit there: they
+never stop moving, and the pacer does not go below its slowest rate.
+
 `bash tools/selfcost.sh --app hidden` (or `shown`, or `system`) measures the `aegis-app`
 already running, for as long as `SECS`, without touching it; the mini window
 counts as shown. Hidden, it spends 0.08–0.09 % of a core (limit 0.1), of
@@ -628,6 +686,7 @@ make install        # binary + user timer + linger
 make install-meter  # deploy meter/ (sudo): the root sampler and its unit
 make meter-status   # deployed sampler == repo?
 make selfcost       # ~5 min, against the installed binary
+bash tools/readme-media.sh  # the pictures above, again (needs ffmpeg)
 ```
 
 ## Install

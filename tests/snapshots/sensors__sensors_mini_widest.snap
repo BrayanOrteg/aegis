@@ -2,7 +2,8 @@
 source: tests/sensors.rs
 expression: shot(&hw)
 ---
-CPU  100 %   4.60 GHz   100 °C
-GPU   99 %   2.99 GHz    65 °C
-RAM   78 %   100.0 / 128.0 GiB
-VRAM  81 %     13.0 / 16.0 GiB
+CPU 100% ° GPU 99%
+100 65
+4.6 GHz 2.99 GHz
+RAM 78% VRAM 81%
+100/128 GB 13.0/16.0 GB

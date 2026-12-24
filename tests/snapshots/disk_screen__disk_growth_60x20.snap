@@ -3,16 +3,16 @@ source: tests/disk_screen.rs
 expression: "shot(&d, 60, 20)"
 ---
 ╭─ aegis ───────────────────────────── dom 13 dic · 20:36 ─╮
-│ 95 % usado · +14.0 GiB desde ayer        24.0 GiB libres │
+│ 95 % usado · +14.0 GB desde ayer          24.0 GB libres │
 │ ●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●●··· │
 │ escaneo: hoy 19:36 · 3 carpetas sin acceso               │
 │▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖│
 │▐ Carpetas   Tipos   Qué creció        día  semana  mes  ▌│
 │▐ Carpeta                              Creció     Tamaño ▌│
-│▐►…/Steam/common/New Game/ · nueva  +13.7 GiB   13.7 GiB◄▌│
-│▐ /home/ana/vm/windows.qcow2         +7.8 GiB   37.1 GiB ▌│
-│▐ /home/ana/.cache/                  +400 MiB   12.1 GiB ▌│
-│▐ /usr/                              +100 MiB   22.6 GiB ▌│
+│▐►…/Steam/common/New Game/ · nueva   +13.7 GB    13.7 GB◄▌│
+│▐ /home/ana/vm/windows.qcow2          +7.8 GB    37.1 GB ▌│
+│▐ /home/ana/.cache/                   +400 MB    12.1 GB ▌│
+│▐ /usr/                               +100 MB    22.6 GB ▌│
 │▐                                                        ▌│
 │▐                                                        ▌│
 │▐                                                        ▌│
@@ -20,5 +20,5 @@ expression: "shot(&d, 60, 20)"
 │▐                                                        ▌│
 │▐                                                        ▌│
 │▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘│
-│ desde el escaneo de sáb 5 dic · en total +22.6 GiB       │
+│ desde el escaneo de sáb 5 dic · en total +22.6 GB        │
 ╰─ t w m periodo · ⏎ ir · s escanear · esc inicio ─────────╯

@@ -2,7 +2,8 @@
 source: tests/sensors.rs
 expression: "shot(&Hardware::default())"
 ---
-CPU      —          —        —
-GPU      —          —        —
-RAM      —                   —
-VRAM     —                   —
+CPU — GPU —
+— —
+— —
+RAM — VRAM —
+— —

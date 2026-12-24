@@ -14,7 +14,7 @@ use super::stats::midnight;
 use crate::app::{FrameCtx, ModuleEvent};
 use crate::data::bucket::Bucket;
 use crate::screen::Range;
-use crate::tariff::cop;
+use crate::tariff::Currency;
 use crate::theme::color::{apart, mix};
 use crate::theme::{Role, Roles};
 use crate::ui::kit::{Canvas, Line};
@@ -380,7 +380,9 @@ impl Chart {
         let today = ctx.now.with_timezone(&ctx.tz).date_naive();
         let rate = ctx.tariff.rate(ctx.price);
         let unit = Unit {
-            rate: rate.filter(|_| self.money),
+            rate: rate
+                .filter(|_| self.money)
+                .map(|r| (r, ctx.tariff.currency)),
         };
         self.frame(&mut p, w, h, ctx);
         self.header(&mut p, w, today, rate.is_some(), ctx);
@@ -539,7 +541,7 @@ impl Chart {
                 let other = if unit.rate.is_some() {
                     Some(kwh(Some(k)))
                 } else {
-                    rate.map(|r| cop(k * r))
+                    ctx.tariff.money(k, ctx.price)
                 };
                 if let Some(o) = other {
                     p.text(x, 3, &o, Role::Dim);
@@ -582,7 +584,8 @@ impl Chart {
             self.back
         };
         let long = format!(
-            " ←→ anterior/siguiente · t w m a periodo · x kWh/$ · espacio repetir · clic detalle · esc {back} "
+            " ←→ anterior/siguiente · t w m a periodo · x kWh/{} · espacio repetir · clic detalle · esc {back} ",
+            ctx.tariff.currency.symbol()
         );
         let keys = if len(&long) < w - 4 {
             long
@@ -636,12 +639,13 @@ impl Chart {
         }
         let money = self.money && priced;
         let pick = |on: bool| if on { Role::Highlight } else { Role::Dim };
-        let ux = w - 3 - if priced { 7 } else { 3 };
+        let symbol = ctx.tariff.currency.symbol();
+        let ux = w - 3 - if priced { 6 + len(symbol) } else { 3 };
         if ux > x {
             p.text(ux, 1, "kWh", pick(!money));
             if priced {
                 p.text(ux + 4, 1, "·", Role::Off);
-                p.text(ux + 6, 1, "$", pick(money));
+                p.text(ux + 6, 1, symbol, pick(money));
             }
         }
     }
@@ -792,12 +796,12 @@ fn gap_role(roles: Roles, ink: Role) -> Role {
 /// kWh, or money at `rate`.
 #[derive(Clone, Copy)]
 struct Unit {
-    rate: Option<f64>,
+    rate: Option<(f64, &'static Currency)>,
 }
 
 impl Unit {
     fn of(self, kwh: f64) -> f64 {
-        kwh * self.rate.unwrap_or(1.0)
+        kwh * self.rate.map_or(1.0, |r| r.0)
     }
 
     /// Energy is the accent everywhere; money gets its own colour, so the two
@@ -811,9 +815,7 @@ impl Unit {
 
     fn tick(self, v: f64) -> String {
         match self.rate {
-            // under a few pesos a whole number would repeat itself
-            Some(_) if v > 0.0 && v < 10.0 => format!("${}", round_text(v)),
-            Some(_) => cop(v),
+            Some((_, money)) => money.round(v),
             None => round_text(v),
         }
     }
@@ -829,7 +831,7 @@ impl Unit {
     /// A measured number, with its unit.
     fn value(self, v: f64) -> String {
         match self.rate {
-            Some(_) => cop(v),
+            Some((_, money)) => money.amount(v),
             None => kwh(Some(v)),
         }
     }

@@ -251,11 +251,18 @@ the most memory; NVIDIA and Intel cards are not read yet.
 | value | on Linux | on Windows |
 |---|---|---|
 | CPU load | `/proc/stat` | the `% Processor Time` counter, as Task Manager since 2025 |
-| CPU temperature | hwmon `k10temp`, `zenpower` or `coretemp` | `—`: it needs a kernel driver |
+| CPU temperature | hwmon `k10temp`, `zenpower` or `coretemp` | a Ryzen's, from AMD Software (below); `—` without it |
 | CPU clock (its fastest thread) and threads' clocks | `cpufreq` in `/sys/devices/system/cpu` | the `% Processor Performance` counter × the nominal clock |
 | RAM and swap | `/proc/meminfo` (used = total minus available) | `GlobalMemoryStatusEx`, the `Paging File` counter |
 | GPU | the `amdgpu` files in `/sys/class/drm` and their hwmon | ADL, from AMD's driver; its power limit is `—` |
 | GPU name | `/usr/share/libdrm/amdgpu.ids` | DXCore |
+
+A CPU's temperature sensor is reached only through a kernel driver. On
+Windows aegis installs none: it reads what AMD Software (Adrenalin) already
+publishes for its own window, which it reads through Ryzen Master's driver.
+So a Ryzen's temperature shows when AMD Software is installed, and reads `—`
+with an Intel CPU, without AMD Software, or if a new version changes what it
+publishes. `aegis --sensors` says which.
 
 On Windows the GPU's load is the card's own sensor, as on Linux. Task Manager
 shows its busiest engine instead, and reads a few points less at idle (6 for

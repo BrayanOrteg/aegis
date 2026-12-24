@@ -21,6 +21,7 @@ pub mod detect;
 pub mod intel;
 pub mod nvidia;
 mod profile;
+pub mod ryzen;
 
 use crate::meter::Reading;
 use detect::{Gpu, Vendor};

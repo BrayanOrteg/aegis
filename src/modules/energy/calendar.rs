@@ -709,6 +709,11 @@ fn draw(buf: &mut Buffer, area: Rect, cal: &Calendar, ctx: &FrameCtx) -> Vec<(Re
     hits
 }
 
+/// `5 dic` of `sáb 5 dic`.
+fn no_weekday(date: &str) -> &str {
+    date.split_once(' ').map_or(date, |(_, day)| day)
+}
+
 /// `sáb 5 dic`, `30 nov – 6 dic`, `diciembre 2026`.
 pub(crate) fn sel_label(span: Span, a: NaiveDate) -> String {
     match span {
@@ -902,6 +907,12 @@ impl Side {
             }
             *y += 1;
         };
+        // the longest that fits beside its label: nothing loses its end
+        let room = self.w - lw;
+        let fits = |ways: [String; 3]| {
+            let last = ways[2].clone();
+            ways.into_iter().find(|s| len(s) <= room).unwrap_or(last)
+        };
         kv(p, &mut y, "Energía", &kwh(Some(k)), Role::Fg, true);
         if let Some(m) = ctx.tariff.money(k, ctx.price) {
             kv(p, &mut y, "Costo", &m, Role::Fg, true);
@@ -940,7 +951,7 @@ impl Side {
         {
             let mut v = kwh(Some(pr));
             if let Some(m) = ctx.tariff.money(pr, ctx.price) {
-                v = format!("{v} · {m}");
+                v = fits([format!("{v} · {m}"), format!("{v} {m}"), v]);
             }
             kv(p, &mut y, "Proyección", &v, Role::Highlight, false);
         }
@@ -1028,16 +1039,27 @@ impl Side {
             }
         }
         if span != Span::Day {
+            let day_and = |d: NaiveDate, v: f64| {
+                let (at, v) = (es::date_short(d), kwh(Some(v)));
+                let short = no_weekday(&at);
+                fits([format!("{at} · {v}"), format!("{short} · {v}"), v])
+            };
             if let Some((d, v)) = sum.low {
-                let s = format!("{} · {}", es::date_short(d), kwh(Some(v)));
+                let s = day_and(d, v);
                 kv(p, &mut y, "Menor", &s, Role::Ok, false);
             }
             if let Some((d, v)) = sum.high {
-                let s = format!("{} · {}", es::date_short(d), kwh(Some(v)));
+                let s = day_and(d, v);
                 kv(p, &mut y, "Mayor", &s, Role::Warn, false);
             }
             if let Some((d, hr, pk)) = sum.peak {
-                let s = format!("{} {hr:02}:00 · {}", es::date_short(d), kwh(Some(pk)));
+                let (at, pk) = (format!("{} {hr:02}:00", es::date_short(d)), kwh(Some(pk)));
+                let short = no_weekday(&at);
+                let s = fits([
+                    format!("{at} · {pk}"),
+                    format!("{short} · {pk}"),
+                    short.into(),
+                ]);
                 kv(p, &mut y, "Hora pico", &s, Role::Fg, false);
             }
         }

@@ -346,3 +346,32 @@ fn new_buckets_replace_the_cached_days() {
     let after = to_text(&draw_at(&c, 120, 36, &Tariff::default()));
     assert!(!before.contains("1.00 kWh") && after.contains("1.00 kWh"));
 }
+
+/// The side panel grows with the window: at no width may a line lose its end.
+/// It is drawn wide too, where all fits, to know what each may say.
+#[test]
+fn the_side_panel_cuts_nothing_at_any_width() {
+    const LONG: [&str; 4] = ["Proyección", "Menor", "Mayor", "Hora pico"];
+    for span in [Span::Week, Span::Month] {
+        let value = |w: u16, label: &str| {
+            let text = to_text(&draw_at(&calendar(span), w, 36, &tariff_at(500.0)));
+            let line = text.lines().find(|l| l.contains(label))?.to_string();
+            let value = line.split(label).nth(1)?.trim_end_matches('│');
+            Some(value.trim().to_string())
+        };
+        for label in LONG {
+            let Some(full) = value(130, label) else {
+                assert_eq!((label, span), ("Proyección", Span::Week));
+                continue;
+            };
+            let words: Vec<&str> = full.split(' ').collect();
+            for w in 84..130 {
+                let text = value(w, label).unwrap();
+                // whole words of the full line, and its unit with the figure
+                assert!(text.split(' ').all(|t| words.contains(&t)), "{w}: {text}");
+                let ends = ["kWh", "20:00"].iter().any(|e| text.ends_with(e));
+                assert!(ends || text.contains('$'), "{w}: {text}");
+            }
+        }
+    }
+}

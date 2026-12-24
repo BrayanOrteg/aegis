@@ -359,6 +359,9 @@ of about 0.5 MB. If they pass 50 MB the oldest go, never the last one. A
 damaged one is ignored. If the disk is too full to write it, the scan is
 shown anyway and the screen says it was not saved.
 
+Sizes say GB and MB and count in powers of 1024, as RAM is sold and as Windows
+does; a disk's maker counts in powers of 1000, so its GB are more.
+
 ## Colours
 
 The UI names roles (`src/theme`), never colours; `tests/no_color_literals.rs`
@@ -391,9 +394,11 @@ a folder), and Disco while a scan runs. The mini mode never does.
   the screen it was showing. It is at least 60×21 cells.
 - The first of the title bar's buttons is the mini mode: a small window,
   always on top. With the pointer on it, the wheel goes from one view to the
-  next: Energy (the watts and the wave), System (who uses the most CPU, GPU,
-  RAM and VRAM; Linux), Sensors (load, clock, temperature and memory) and Disk
-  (how full it is, and since yesterday; Linux).
+  next: Energy (the watts, their parts, today's cost and the last five
+  minutes), System (how much of the CPU, GPU, RAM and VRAM is in use, and of
+  one of them its last ten minutes and who uses the most; the right button
+  changes which one; Linux), Sensors (load, clock, temperature and memory) and
+  Disk (how full it is, since yesterday, and with what; Linux).
   It opens on the screen you were on, or on Energy from Home.
   Drag it anywhere; double-click to go back.
 - Drag the title bar to move it, any side or corner to resize it. It remembers

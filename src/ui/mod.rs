@@ -14,6 +14,7 @@ pub mod kit;
 pub mod leds;
 pub mod menu;
 pub mod meter;
+pub mod mini;
 pub mod panel;
 pub mod ring;
 pub mod scope;

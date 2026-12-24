@@ -354,7 +354,7 @@ fn to_sensors(a: &mut App, h: &mut Fake) {
 fn mini_frame(a: &mut App) -> String {
     let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 4)).unwrap();
     t.draw(|f| a.draw(f, chrono::Utc::now(), true)).unwrap();
-    t.backend().to_string()
+    aegis::ui::mini::current().expect("a view").says()
 }
 
 /// The mini mode: the wheel goes from view to view and stops at the ends.
@@ -363,7 +363,7 @@ fn the_wheel_turns_the_mini_views() {
     let mut a = app();
     let mut h = Fake::new();
     a.ask(true);
-    assert!(mini_frame(&mut a).contains('●'), "Energy, from Home");
+    assert!(mini_frame(&mut a).contains("Hoy"), "Energy, from Home");
     a.dirty = false;
     a.on_event(wheel(false), &mut h);
     assert!(!a.dirty, "nothing before Energy");
@@ -375,6 +375,9 @@ fn the_wheel_turns_the_mini_views() {
         assert_eq!(a.nav.tab(), Tab::System);
         a.ask(true);
         assert!(mini_frame(&mut a).contains("—"), "nothing read yet");
+        a.dirty = false;
+        a.on_event(right_click(0, 0), &mut h);
+        assert!(a.dirty, "another part leads");
     }
     to_sensors(&mut a, &mut h);
     assert_eq!(a.nav.tab(), Tab::Sensors, "where the full window opens");
@@ -387,7 +390,7 @@ fn the_wheel_turns_the_mini_views() {
     if Tab::Disk.available() {
         assert_eq!(a.nav.tab(), Tab::Disk);
         a.ask(true);
-        assert!(mini_frame(&mut a).contains("Libre"));
+        assert!(mini_frame(&mut a).contains("libres"));
         a.dirty = false;
         a.on_event(wheel(true), &mut h);
         assert!(!a.dirty, "nothing after Disk");
@@ -398,7 +401,7 @@ fn the_wheel_turns_the_mini_views() {
     a.on_event(wheel(false), &mut h);
     a.on_event(wheel(false), &mut h);
     assert_eq!(a.nav.tab(), Tab::Energy);
-    assert!(mini_frame(&mut a).contains('●'));
+    assert!(mini_frame(&mut a).contains("Hoy"));
     a.dirty = false;
     a.feed(reading(50.0));
     assert!(!a.dirty, "and not here");

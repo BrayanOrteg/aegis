@@ -10,6 +10,7 @@
 
 use crate::theme::Role;
 use crate::theme::palette::{self, channels};
+use crate::ui::mini::{self, Item, Sketch};
 use crate::ui::scope::smooth;
 use crate::ui::{big, leds, panel, ring, scope, strokes};
 use fontdue::{Font, FontSettings};
@@ -28,7 +29,7 @@ const FONT: f32 = 15.0;
 const CELL: (f32, f32) = (9.0, 20.0);
 const TITLE: f32 = 38.0;
 const BUTTON: f32 = 46.0;
-const MINI_PAD: f32 = 10.0;
+const MINI_PAD: f32 = mini::PAD;
 /// The corners' radius: a section's, as much as the half cell of its edge
 /// allows, and the one of a line or a tab with its own ground.
 const ROUND: f32 = 10.0;
@@ -140,6 +141,11 @@ pub struct Surface {
     stale: Vec<usize>,
     fonts: [Font; 2],
     cache: HashMap<(char, bool, usize), Raster>,
+    /// The mini views' letters, by their size in 64ths of a pixel; `y` is from
+    /// the line they stand on.
+    figures: HashMap<(char, bool, u32), Raster>,
+    /// The mini view on screen.
+    sketch: Option<Sketch>,
     dirty: Option<Area>,
 }
 
@@ -169,6 +175,8 @@ impl Surface {
             stale: Vec::new(),
             fonts: [font(REGULAR), font(BOLD)],
             cache: HashMap::new(),
+            figures: HashMap::new(),
+            sketch: None,
             dirty: None,
         };
         s.layout(1, 1, 1.0, false);
@@ -198,6 +206,7 @@ impl Surface {
         if scale != self.scale {
             self.scale = scale;
             self.cache.clear();
+            self.figures.clear();
         }
         (self.cw, self.ch) = cell(scale);
         self.mini = mini;
@@ -214,6 +223,7 @@ impl Surface {
         }
         self.cells = vec![BLANK; self.cols * self.rows];
         self.stale.clear();
+        self.sketch = None;
         self.px.clear();
         self.px.resize(self.w * self.h, self.back);
         self.hover = None;
@@ -807,6 +817,161 @@ impl Surface {
         }
     }
 
+    /// A mini view, whole, when it is not the one on screen.
+    fn paint_sketch(&mut self, sketch: &Sketch) {
+        self.stale.clear();
+        if self.sketch.as_ref() == Some(sketch) {
+            return;
+        }
+        let all = (0, 0, self.w, self.h);
+        self.fill(all, self.back);
+        self.touch(all);
+        let k = self.scale;
+        // the pixels something is in
+        let around = |l: f32, t: f32, r: f32, b: f32| {
+            let [l, t] = [l, t].map(|v| (v - 1.0).max(0.0) as usize);
+            let [r, b] = [r, b].map(|v| (v + 1.0).ceil().max(0.0) as usize);
+            (l, t, r, b)
+        };
+        for item in &sketch.items {
+            match item {
+                Item::Text {
+                    x,
+                    foot,
+                    size,
+                    bold,
+                    ink,
+                    text,
+                } => {
+                    for (i, ch) in text.chars().enumerate().filter(|(_, ch)| *ch != ' ') {
+                        let x = x + i as f32 * mini::ADVANCE * size;
+                        self.figure(
+                            (x * k, foot * k),
+                            ch,
+                            FONT * size * k,
+                            *bold,
+                            channels(*ink),
+                        );
+                    }
+                }
+                Item::Block {
+                    x,
+                    y,
+                    w,
+                    h,
+                    round,
+                    ink,
+                } => {
+                    let (l, t, r, b) = (x * k, y * k, (x + w) * k, (y + h) * k);
+                    self.shape(around(l, t, r, b), channels(*ink), |x, y| {
+                        depth((x - l).min(r - x), (y - t).min(b - y), round * k)
+                    });
+                }
+                Item::Dot { x, y, r, ink } => {
+                    let (x, y, r) = (x * k, y * k, r * k);
+                    let at = around(x - r, y - r, x + r, y + r);
+                    self.disc(at, (x, y), r, channels(*ink));
+                }
+                Item::Line {
+                    x,
+                    y,
+                    w,
+                    h,
+                    points,
+                    ink,
+                } => self.history((x * k, y * k, w * k, h * k), points, channels(*ink)),
+            }
+        }
+        self.sketch = Some(sketch.clone());
+    }
+
+    /// The last minutes in a mini view: a smooth line, the ground under it and
+    /// a dot where it is now.
+    fn history(&mut self, (x, y, w, h): (f32, f32, f32, f32), v: &[Option<f32>], fg: Rgb) {
+        let n = v.len();
+        if n < 2 {
+            return;
+        }
+        let point = |i: i32| usize::try_from(i).ok().and_then(|i| v.get(i).copied()?);
+        // from the top of the pixels, at a pixel from the line's left
+        let top = |px: f32| {
+            let at = (px / w * (n - 1) as f32).clamp(0.0, (n - 1) as f32);
+            let i = (at.floor() as i32).min(n as i32 - 2);
+            let around = std::array::from_fn(|k| point(i - 2 + k as i32));
+            let v = smooth(&around, 0.25 + (at - i as f32) / 2.0)?;
+            Some(y + h * (1.0 - v.clamp(0.0, 1.0)))
+        };
+        let foot = y + h;
+        let half = 0.9 * self.scale;
+        let (left, right) = (x as i32, (x + w).ceil() as i32);
+        let tops: Vec<Option<f32>> = (left - 3..right + 3)
+            .map(|px| {
+                let at = px as f32 + 0.5 - x;
+                (-3.0..w + 3.0).contains(&at).then(|| top(at)).flatten()
+            })
+            .collect();
+        for px in left.max(0)..right.min(self.w as i32) {
+            let near = &tops[(px - left) as usize..][..7];
+            let Some(line) = near[3] else { continue };
+            for py in (line.max(0.0) as usize)..(foot.ceil() as usize).min(self.h) {
+                let down = py as f32 + 0.5 - line;
+                let k = 0.35 * (1.0 - down / (foot - line).max(1.0)).clamp(0.0, 1.0);
+                let p = &mut self.px[py * self.w + px as usize];
+                *p = over(*p, fg, k * (down + 0.5).clamp(0.0, 1.0));
+            }
+            let ys = || near.iter().flatten();
+            let low = ys().fold(f32::MAX, |a, &b| a.min(b)) - half - 1.0;
+            let high = ys().fold(f32::MIN, |a, &b| a.max(b)) + half + 1.0;
+            let at = (
+                px as usize,
+                low.max(0.0) as usize,
+                px as usize + 1,
+                high.ceil() as usize,
+            );
+            self.shape(at, fg, |x, y| {
+                let mut far = f32::MAX;
+                for (i, pair) in near.windows(2).enumerate() {
+                    if let &[Some(a), Some(b)] = pair {
+                        let ax = px as f32 - 2.5 + i as f32;
+                        far = far.min(segment((x, y), (ax, a), (ax + 1.0, b)));
+                    }
+                }
+                half - far
+            });
+        }
+        if let Some(y) = top(w).filter(|_| v[n - 1].is_some()) {
+            let (x, r) = (x + w, 2.6 * self.scale);
+            let [l, t] = [x - r, y - r].map(|v| (v - 1.0).max(0.0) as usize);
+            let at = (l, t, (x + r) as usize + 2, (y + r) as usize + 2);
+            self.disc(at, (x, y), r, light(fg, 0.3));
+        }
+    }
+
+    /// A letter of a mini view, `size` pixels large, from its left and the
+    /// line it stands on.
+    fn figure(&mut self, (x, foot): (f32, f32), ch: char, size: f32, bold: bool, fg: Rgb) {
+        let font = &self.fonts[usize::from(bold)];
+        let key = (ch, bold, (size * 64.0) as u32);
+        let g = self.figures.entry(key).or_insert_with(|| {
+            let (m, alpha) = font.rasterize(ch, size);
+            Raster {
+                x: m.xmin,
+                y: -m.ymin - m.height as i32,
+                w: m.width.max(1),
+                alpha,
+            }
+        });
+        let (x, y) = (x.round() as i32 + g.x, foot.round() as i32 + g.y);
+        for (i, &a) in g.alpha.iter().enumerate().filter(|(_, a)| **a > 0) {
+            let (x, y) = (x + (i % g.w) as i32, y + (i / g.w) as i32);
+            if (0..self.w as i32).contains(&x) && (0..self.h as i32).contains(&y) {
+                let a = (f32::from(a) / 255.0).powf(0.8);
+                let p = &mut self.px[y as usize * self.w + x as usize];
+                *p = over(*p, fg, a);
+            }
+        }
+    }
+
     fn fill(&mut self, (l, t, r, b): Area, c: u32) {
         let (r, b) = (r.min(self.w), b.min(self.h));
         for y in t..b {
@@ -1061,7 +1226,10 @@ impl<F: FnMut(&mut Surface)> Backend for Cells<F> {
             };
             s.put(x.into(), y.into(), ink);
         }
-        s.settle();
+        match mini::current().filter(|_| s.mini) {
+            Some(sketch) => s.paint_sketch(&sketch),
+            None => s.settle(),
+        }
         if title {
             s.paint_title();
         }
@@ -1284,6 +1452,42 @@ mod tests {
             ] {
                 assert!(shots(scale, &[from, to]) == shots(scale, &[to]));
             }
+        }
+    }
+
+    /// A mini view is painted whole, only when it changes, and leaves nothing
+    /// of the one before.
+    #[test]
+    fn a_mini_view_is_painted_when_it_changes() {
+        for scale in [1.0, 1.25, 2.0] {
+            let (w, h) = Surface::size_for(MINI, scale, true);
+            let new = || {
+                let mut s = Surface::new(0.8);
+                s.layout(w as usize, h as usize, scale, true);
+                s.take_dirty();
+                s
+            };
+            let view = |text: &str, v: f32| {
+                let mut m = Sketch::new(palette::FIXED, false);
+                let ink = m.ink(Role::Ok);
+                m.text(0.0, 27.0, text, ink.sized(mini::BIG));
+                m.meter(100.0, 20.0, 80.0, Some(0.5), Role::Ok);
+                m.line(60.0, vec![None, Some(v), Some(1.0), Some(v)], Role::Ok);
+                m
+            };
+            let (one, two) = (view("95%", 0.0), view("7", 0.4));
+            let mut s = new();
+            s.paint_sketch(&one);
+            assert_eq!(s.take_dirty(), Some((0, 0, w as usize, h as usize)));
+            s.paint_sketch(&one);
+            assert_eq!(s.take_dirty(), None, "the same");
+            s.paint_sketch(&two);
+            let mut alone = new();
+            alone.paint_sketch(&two);
+            assert!(s.px == alone.px);
+            s.layout(w as usize, h as usize, scale, true);
+            s.paint_sketch(&two);
+            assert!(s.px == alone.px, "again after a new size");
         }
     }
 

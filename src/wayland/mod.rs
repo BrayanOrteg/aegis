@@ -1184,10 +1184,11 @@ impl PointerHandler for App {
                 PointerEventKind::Press { button, serial, .. } if button == LEFT => {
                     self.on_press(e.position, serial);
                 }
-                // only for the screens: the mini mode and the title bar have
-                // no use for it
+                // only for the screens: the title bar has no use for it
                 PointerEventKind::Press { button, .. } if button == RIGHT => {
-                    if let Some((column, row)) = self.cell_at(e.position) {
+                    // the mini window is one whole thing
+                    let mini = self.is_mini().then_some((0, 0));
+                    if let Some((column, row)) = mini.or_else(|| self.cell_at(e.position)) {
                         self.send(Event::Mouse(MouseEvent {
                             kind: MouseEventKind::Down(MouseButton::Right),
                             column,

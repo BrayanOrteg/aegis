@@ -150,7 +150,13 @@ fn shot(d: &Disk, w: u16, h: u16) -> String {
 }
 
 fn mini(d: &Disk) -> String {
-    with_frame(30, 4, |f, ctx, hw| d.render_mini(f, f.area(), ctx, hw))
+    let mut says = String::new();
+    with_frame(30, 4, |_, ctx, hw| {
+        let view = d.mini(ctx, hw);
+        assert_eq!(view.clash(), None);
+        says = view.says();
+    });
+    says
 }
 
 /// Draws at 92×26 and clicks on `text`; returns whether it was somewhere.

@@ -7,10 +7,12 @@
 //! Pure drawing: `draw` takes a `PanelData` and paints a `Buffer`; nothing
 //! here reads a file or a clock.
 
+use crate::hw;
 use crate::screen::Range;
 use crate::theme::{Role, Roles};
 use crate::ui::halftone;
-use crate::ui::kit::{Canvas, Line};
+use crate::ui::kit::{Canvas, Line, fit};
+use crate::ui::mini::{self, Sketch, Type};
 use crate::ui::wave::{Band, Bands, ripple};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -119,25 +121,65 @@ pub fn draw(buf: &mut Buffer, area: Rect, d: &PanelData, roles: Roles) -> Hits {
     hits
 }
 
-/// The total, its parts, and the wave: no box, for a small window.
-pub fn draw_mini(buf: &mut Buffer, area: Rect, d: &PanelData, roles: Roles) {
-    let mut p = Painter {
-        c: Canvas::new(buf, area),
-        roles,
-        origin: (area.x, area.y),
-    };
-    let (w, h) = (p.c.width(), p.c.height());
+/// The mini window: the total, its parts, today's cost and the last minutes in
+/// dots.
+pub fn mini(d: &PanelData, roles: Roles) -> Sketch {
+    const ROWS: i32 = 4;
+    const COLUMNS: usize = 30;
     let live = matches!(d.feed, Feed::Live(a) if a < STALE_S);
+    let mut m = Sketch::new(roles, !live);
+    let dim = m.ink(Role::Dim);
+    let role = |w: Option<f64>| w.map_or(Role::Dim, |w| d.bands.band(w).role());
     let total = d.total.filter(|_| live);
-    let role = total.map_or(Role::Dim, |t| d.bands.band(t).role());
-    p.text(0, 0, "●", role);
-    p.text_b(2, 0, &watts(total), role);
-    let part = |w: Option<f64>| w.map_or("—".into(), |w| format!("{w:.0}"));
-    let parts = format!("cpu {} · gpu {}", part(d.cpu), part(d.gpu));
-    if live {
-        p.text(w - parts.chars().count() as i32, 0, &parts, Role::Dim);
+    let figure = m.ink(role(total)).bold().sized(mini::BIG);
+    m.text(0.0, 27.4, &watts(total).replace(' ', ""), figure);
+    for (x, name, part) in [(100.0, "CPU", d.cpu), (192.0, "GPU", d.gpu)] {
+        let (part, end) = (part.filter(|_| live), x + 78.0);
+        m.text(x, 11.2, name, dim);
+        let value = part.map_or("—".into(), |w| format!("{w:.0} W"));
+        m.text_to(end, 11.2, &value, m.ink(role(part)));
+        let share = part.zip(total.filter(|t| *t > 0.0)).map(|(w, t)| w / t);
+        m.meter(x + 1.0, 17.0, 75.0, share, role(part));
     }
-    p.wave(0, 1, w, h - 1, d);
+    // without a tariff there is no money to tell
+    let today = d.money[0].clone().unwrap_or_else(|| kwh(d.totals.today));
+    let x = m.text(100.0, 38.2, "Hoy", dim) + mini::ADVANCE;
+    let known = d.totals.today.is_some();
+    let ink = m.ink(if known { Role::Fg } else { Role::Dim });
+    m.text(x, 38.2, &today, ink.bold());
+
+    let word = match &d.feed {
+        Feed::NoSource(why) => Some((fit(why, 35), Role::Critical)),
+        Feed::Collecting => Some(("esperando la primera muestra…".into(), Role::Dim)),
+        Feed::Live(_) => None,
+    };
+    if let Some((word, role)) = word {
+        let ink = Type {
+            ink: roles.get(role),
+            ..dim
+        };
+        m.text(0.0, 70.0, &word, ink.sized(mini::SMALL));
+        return m;
+    }
+    let points = d
+        .series
+        .iter()
+        .map(|&(t, c, g)| (t, c.zip(g).map(|(c, g)| c + g)));
+    let past = hw::peaks(points, d.now as i64, WAVE_S, COLUMNS, MAX_DT);
+    for (i, w) in (0..).zip(past) {
+        let x = i as f32 * mini::WIDE / (COLUMNS - 1) as f32;
+        let level = w.map_or(0.0, |w| d.bands.level(w).max(0.1)) * f64::from(ROWS);
+        for row in 0..ROWS {
+            let y = 77.5 - row as f32 * 7.8;
+            let part = (level - f64::from(row)).clamp(0.0, 1.0) as f32;
+            if part > 0.0 {
+                m.dot(x, y, 0.8 + 2.7 * part, m.ink(role(w)).ink);
+            } else {
+                m.dot(x, y, 0.7, roles.get(Role::Off));
+            }
+        }
+    }
+    m
 }
 
 struct Painter<'a> {

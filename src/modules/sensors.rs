@@ -19,6 +19,7 @@ use crate::modules::energy::live::{self, Live, STALE_S};
 use crate::theme::color::mix;
 use crate::theme::{Role, Roles};
 use crate::ui::kit::{Canvas, Line, fit};
+use crate::ui::mini::{self, Sketch, WIDE};
 use crate::ui::wave::{Band, ripple};
 use crate::ui::{leds, panel, scope};
 use ratatui::Frame;
@@ -165,48 +166,60 @@ impl Sensors {
         hit
     }
 
-    /// The always-on-top window: load, clock and temperature of both parts,
-    /// and the two memories. 30 columns, with the widest values.
-    pub fn render_mini(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, hw: &Hardware) {
-        let roles = ctx.theme.roles();
-        let stale = hw.stale(ctx.now.timestamp()).is_some();
-        let mut c = Canvas::new(f.buffer_mut(), area);
+    /// The always-on-top window: a side for each part, its temperature first,
+    /// and its memory under it.
+    pub fn mini(&self, ctx: &FrameCtx, hw: &Hardware) -> Sketch {
+        const HALF: f32 = 124.0;
         let empty = Sample::default();
         let s = hw.last.as_ref().unwrap_or(&empty);
-        // `text` ends at column `end`
-        let mut put = |end: i32, y: i32, text: &str, role: Role| {
-            let role = if stale || text == DASH {
-                Role::Dim
-            } else {
-                role
+        let stale = hw.last.is_none() || hw.stale(ctx.now.timestamp()).is_some();
+        let mut m = Sketch::new(ctx.theme.roles(), stale);
+        let (dim, soft) = (m.ink(Role::Dim), m.soft());
+        let sides = [
+            (
+                ("CPU", s.cpu.load, s.cpu_mhz(), s.cpu.temp),
+                ("RAM", s.ram.used, s.ram.total),
+            ),
+            (
+                ("GPU", s.gpu.load, s.gpu.core_mhz, s.gpu.edge),
+                ("VRAM", s.gpu.vram_used, s.gpu.vram_total),
+            ),
+        ];
+        let share = |v: Option<f64>| v.map_or(DASH.into(), |v| format!("{v:.0}%"));
+        for (x, ((name, load, mhz, temp), (memory, used, total))) in
+            [0.0, WIDE - HALF].into_iter().zip(sides)
+        {
+            let end = x + HALF;
+            let value = temp.map_or(DASH.into(), |t| format!("{t:.0}"));
+            let ink = m.ink(temp.map_or(Role::Dim, |t| heat(t, false))).bold();
+            let after = m.text(x, 27.4, &value, ink.sized(mini::BIG));
+            // three digits leave no room for the sign, nor for all the clock
+            let long = value.len() > 2 && temp.is_some();
+            if !long && temp.is_some() {
+                m.text(after + 1.0, 12.2, "°", ink);
+            }
+            m.text(x + if long { 57.0 } else { 52.0 }, 12.2, name, dim);
+            m.text_to(end, 12.2, &share(load), m.ink(Role::Ok).bold());
+            let clock = match mhz {
+                Some(mhz) if long => format!("{:.1} GHz", mhz / 1000.0),
+                _ => ghz(mhz),
             };
-            let st = Style::default()
-                .fg(roles.get(role))
-                .add_modifier(Modifier::BOLD);
-            c.text(end - text.chars().count() as i32, y, text, st);
-        };
-        let parts = [
-            (s.cpu.load, s.cpu_mhz(), s.cpu.temp),
-            (s.gpu.load, s.gpu.core_mhz, s.gpu.edge),
-        ];
-        for (y, (load, mhz, temp)) in (0..).zip(parts) {
-            put(10, y, &show(load, "%"), Role::Ok);
-            put(21, y, &ghz(mhz), Role::Accent);
-            let role = temp.map_or(Role::Dim, |t| heat(t, false));
-            put(30, y, &show(temp, "°C"), role);
+            m.text_to(end, 31.2, &clock, soft);
+            m.text(x, 57.2, memory, dim);
+            let part = share(percent(used, total));
+            m.text_to(end, 57.2, &part, m.ink(Role::Highlight).bold());
+            let of = of_total(used, total).replace(" / ", "/");
+            // `100.0/128.0 GB` is wider than the side
+            let of = if mini::width(&of, 1.0) > HALF {
+                of.replace(".0", "")
+            } else {
+                of
+            };
+            let small = mini::width(&of, 1.0) > HALF;
+            let size = if small { mini::SMALL } else { 1.0 };
+            m.text_to(end, 76.2, &of, soft.sized(size));
         }
-        let memories = [
-            (s.ram.used, s.ram.total),
-            (s.gpu.vram_used, s.gpu.vram_total),
-        ];
-        for (y, (used, total)) in (2..).zip(memories) {
-            put(10, y, &show(percent(used, total), "%"), Role::Highlight);
-            put(30, y, &of_total(used, total), Role::Highlight);
-        }
-        let dim = Style::default().fg(roles.get(Role::Dim));
-        for (y, label) in (0..).zip(["CPU", "GPU", "RAM", "VRAM"]) {
-            c.text(0, y, label, dim);
-        }
+        m
     }
 
     pub fn render(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, hw: &Hardware, live: &Live) {

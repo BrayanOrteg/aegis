@@ -11,6 +11,7 @@ use crate::app::{Action, FrameCtx, ModuleEvent, Now};
 use crate::data::bucket::Bucket;
 use crate::data::csv::Sample;
 use crate::screen::Range;
+use crate::ui::mini::Sketch;
 use crate::ui::wave::Bands;
 use chrono::{Datelike, TimeZone, Timelike};
 use chrono_tz::Tz;
@@ -151,9 +152,9 @@ impl Live {
         })
     }
 
-    /// The always-on-top window: the watts and the wave.
-    pub fn render_mini(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx) {
-        panel::draw_mini(f.buffer_mut(), area, &self.data(ctx), ctx.theme.roles());
+    /// The always-on-top window.
+    pub fn mini(&self, ctx: &FrameCtx) -> Sketch {
+        panel::mini(&self.data(ctx), ctx.theme.roles())
     }
 
     /// Everything the panel shows, computed from module state only.

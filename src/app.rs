@@ -19,6 +19,7 @@ use crate::modules::system::{self, System};
 use crate::screen::{Clicks, Nav, Range, Screen, Tab};
 use crate::tariff::{Price, Tariff};
 use crate::theme::{Theme, dms};
+use crate::ui::mini;
 use crate::ui::wave::{Band, Bands};
 use crate::visibility::{Seen, Visibility};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -395,10 +396,15 @@ impl App {
             {
                 self.dirty |= self.system.on_right_click(m.column, m.row);
             }
-            // The mini mode has no keys: the wheel is all it answers to.
+            // The mini mode has no keys: the wheel turns its views, and
+            // System's changes what it is about with the right button.
             Event::Mouse(m) if self.mini => match m.kind {
                 MouseEventKind::ScrollDown => self.dirty |= self.nav.turn(true),
                 MouseEventKind::ScrollUp => self.dirty |= self.nav.turn(false),
+                MouseEventKind::Down(MouseButton::Right) if self.nav.mini() == Tab::System => {
+                    self.system.next_lead();
+                    self.dirty = true;
+                }
                 _ => {}
             },
             Event::Mouse(m) if self.nav.tab() == Tab::Home => {
@@ -808,22 +814,21 @@ impl App {
             tz: self.tz,
             price: self.price,
         };
+        // the window paints it by itself (`ui::mini`)
+        let sketch = mini.then(|| match self.nav.mini() {
+            Tab::Sensors => self.sensors.mini(&ctx, &self.hw),
+            Tab::System => self.system.mini(&ctx, &self.hw),
+            Tab::Disk => self.disk.mini(&ctx, &self.hw),
+            _ => self.live.mini(&ctx),
+        });
+        mini::show(sketch);
         let inner = Rect {
             y: area.y + bar,
             height: area.height - bar,
             ..area
         };
         match screen {
-            _ if mini && self.nav.mini() == Tab::Sensors => {
-                self.sensors.render_mini(f, area, &ctx, &self.hw);
-            }
-            _ if mini && self.nav.mini() == Tab::System => {
-                self.system.render_mini(f, area, &ctx, &self.hw);
-            }
-            _ if mini && self.nav.mini() == Tab::Disk => {
-                self.disk.render_mini(f, area, &ctx, &self.hw);
-            }
-            _ if mini => self.live.render_mini(f, area, &ctx),
+            _ if mini => {}
             _ if home => {
                 let facts = self.facts(now.timestamp());
                 self.home.render(f, area, &ctx, &facts);

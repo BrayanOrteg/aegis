@@ -159,10 +159,9 @@ fn the_mini_view() {
         price: Price::default(),
     };
     let shot = |hw: &Hardware| {
-        let mut term = Terminal::new(TestBackend::new(30, 4)).unwrap();
-        term.draw(|f| Sensors::default().render_mini(f, f.area(), &ctx, hw))
-            .unwrap();
-        text(term.backend().buffer())
+        let view = Sensors::default().mini(&ctx, hw);
+        assert_eq!(view.clash(), None);
+        view.says()
     };
     insta::assert_snapshot!("sensors_mini_30x4", shot(&hardware(|_| true).0));
     insta::assert_snapshot!("sensors_mini_no_data", shot(&Hardware::default()));

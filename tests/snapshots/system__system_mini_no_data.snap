@@ -2,7 +2,8 @@
 source: tests/system.rs
 expression: "shot(&System::default())"
 ---
-CPU                          —
-GPU                          —
-RAM                          —
-VRAM                         —
+CPU GPU RAM VRAM
+45% 99% 38% 44%
+99
+%
+—

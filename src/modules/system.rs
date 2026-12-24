@@ -23,6 +23,7 @@ use crate::ui::dialog::{Answer, Dialog};
 use crate::ui::input::Input;
 use crate::ui::kit::{Canvas, Line, fit};
 use crate::ui::menu::{Item, Menu, Pick};
+use crate::ui::mini::{self, Sketch};
 use crate::ui::tween::Tween;
 use crate::ui::{flip, leds, panel, scope, strokes};
 use ratatui::Frame;
@@ -203,6 +204,8 @@ pub struct System {
     /// The app whose state changed last, what it was, and its letters.
     turned: Option<(Key, State)>,
     turning: Tween,
+    /// How many times the mini window changed what it is about.
+    leads: usize,
 }
 
 /// What a row is made of.
@@ -795,64 +798,118 @@ impl System {
         true
     }
 
-    /// The always-on-top window: who uses the most of each thing.
-    pub fn render_mini(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, hw: &Hardware) {
-        let roles = ctx.theme.roles();
-        let old = hw.stale(ctx.now.timestamp()).is_some();
-        let mut c = Canvas::new(f.buffer_mut(), area);
-        let st = |r: Role| Style::default().fg(roles.get(r));
-        let apps = self.apps.as_deref().unwrap_or_default();
-        let top = |of: fn(&App) -> Option<f64>| {
-            apps.iter()
-                .filter(|a| a.key != Key::Rest)
-                .filter_map(|a| Some((a, of(a)?)))
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-        };
+    /// The mini window's next protagonist.
+    pub fn next_lead(&mut self) {
+        self.leads += 1;
+    }
+
+    /// The GPU first: it is what a game is about.
+    fn lead(&self) -> usize {
+        (1 + self.leads) % 4
+    }
+
+    /// The always-on-top window: how much of each thing is in use, and of the
+    /// one that leads, its last minutes and who uses the most of it.
+    pub fn mini(&self, ctx: &FrameCtx, hw: &Hardware) -> Sketch {
+        let now = ctx.now.timestamp();
+        let empty = Sample::default();
+        let s = hw.last.as_ref().unwrap_or(&empty);
+        let stale = hw.last.is_none() || hw.stale(now).is_some();
+        let mut m = Sketch::new(ctx.theme.roles(), stale);
+        let dim = m.ink(Role::Dim);
+        type Use = fn(&App) -> Option<f64>;
         let load = |v: f64| format!("{v:.0} %");
         let memory = |v: f64| size(v as u64);
-        type Line<'a> = (
+        let (ram, vram) = (s.ram.total, s.gpu.vram_total);
+        // its share in use; its past and what is all of it; an app's part, and
+        // the least that counts
+        type Thing<'a> = (
             &'a str,
-            Option<(&'a App, f64)>,
-            f64,
-            fn(f64) -> String,
+            Option<f64>,
+            (Series, f64),
+            (Use, f64, &'a dyn Fn(f64) -> String),
             Role,
         );
-        let lines: [Line; 4] = [
-            ("CPU", top(|a| a.cpu), 0.5, load, Role::Ok),
-            ("GPU", top(|a| a.gpu), 0.5, load, Role::Ok),
+        let whole = |b: Option<u64>| b.unwrap_or(1).max(1) as f64;
+        let things: [Thing; 4] = [
+            (
+                "CPU",
+                s.cpu.load,
+                (Series::CpuLoad, 100.0),
+                (|a| a.cpu, 0.5, &load),
+                Role::Ok,
+            ),
+            (
+                "GPU",
+                s.gpu.load,
+                (Series::GpuLoad, 100.0),
+                (|a| a.gpu, 0.5, &load),
+                Role::Ok,
+            ),
             (
                 "RAM",
-                top(|a| Some(a.mem? as f64)),
-                1e6,
-                memory,
+                percent(s.ram.used, ram),
+                (Series::Ram, whole(ram)),
+                (|a| Some(a.mem? as f64), 1e6, &memory),
                 Role::Highlight,
             ),
             (
                 "VRAM",
-                top(|a| Some(a.vram? as f64)),
-                1e6,
-                memory,
+                percent(s.gpu.vram_used, vram),
+                (Series::Vram, whole(vram)),
+                (|a| Some(a.vram? as f64), 1e6, &memory),
                 Role::Highlight,
             ),
         ];
-        for (y, (label, top, least, text, role)) in (0..).zip(lines) {
-            c.text(0, y, label, st(Role::Dim));
-            // nobody uses it
-            let Some((app, v)) = top.filter(|t| t.1 >= least) else {
-                c.text(29, y, DASH, st(Role::Dim));
-                continue;
-            };
-            let value = text(v);
-            let end = 30 - value.chars().count() as i32;
-            let (name, role) = if old {
-                (Role::Dim, Role::Dim)
-            } else {
-                (Role::Fg, role)
-            };
-            c.text(5, y, &fit(&app.name, (end - 6) as usize), st(name));
-            let bold = st(role).add_modifier(Modifier::BOLD);
-            c.text(end, y, &value, bold);
+        for (i, (name, share, _, _, role)) in things.iter().enumerate() {
+            let x = 106.0 + 44.0 * i as f32;
+            let leads = i == self.lead();
+            let (mut label, mut value) = (dim, m.ink(*role));
+            if leads {
+                (label, value) = (m.ink(Role::Fg).bold(), value.bold());
+            }
+            if share.is_none() {
+                value = dim;
+            }
+            m.text(x, 8.0, name, label.sized(mini::SMALL));
+            let text = share.map_or(DASH.into(), |v| format!("{v:.0}%"));
+            m.text(x, 22.5, &text, value.sized(0.87));
+            m.meter(x + 1.0, 29.0, 28.0, share.map(|v| v / 100.0), *role);
         }
+
+        let (_, share, (series, all), (of, least, say), role) = things[self.lead()];
+        let points = hw.history.series(series);
+        let span = hw::KEPT as f64 * hw::EVERY;
+        let past = hw::peaks(points, now, span, 48, hw::MAX_GAP);
+        let past = past.into_iter().map(|v| v.map(|v| (v / all) as f32));
+        m.line(66.0, past.collect(), role);
+
+        let figure = share.map_or(DASH.into(), |v| format!("{v:.0}"));
+        let ink = m.ink(if share.is_some() { role } else { Role::Dim });
+        let x = m.text(0.0, 24.4, &figure, ink.bold().sized(mini::BIG));
+        if share.is_some() {
+            m.text(x + 4.0, 29.2, "%", ink.bold());
+        }
+        let top = self
+            .apps
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|a| a.key != Key::Rest)
+            .filter_map(|a| Some((a, of(a)?)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|t| t.1 >= least);
+        match top {
+            Some((app, v)) => {
+                let name = m.ink(Role::Fg).bold();
+                let x = m.text(0.0, 54.2, &fit(&app.name, 20), name);
+                m.text(x + 9.0, 54.2, &say(v), dim.sized(mini::SMALL));
+            }
+            None => {
+                m.text(0.0, 54.2, DASH, dim);
+            }
+        }
+        m
     }
 
     pub fn render(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx, hw: &Hardware) {

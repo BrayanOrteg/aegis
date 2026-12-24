@@ -36,4 +36,19 @@ perm=$(stat -c %a "$CSV"); [[ ${perm: -1} == 4 || ${perm: -1} == 6 ]] || { echo 
 echo $((NOW-600)) >"$AEGIS_STATE"; mk; prune
 [[ $(rows) == 3 ]] || { echo "FAIL case4: esperaba 3 filas, hay $(rows)"; exit 1; }
 
+# case 5: no AEGIS_STATE, as the service runs -> every home is searched, and the
+# fold that is furthest behind decides; a home without aegis, a broken state and
+# a pipe change nothing (and the pipe does not block)
+unset AEGIS_STATE
+homes() { printf '%s\n' "$d/none" "$d/ana" "$d/late one" "$d/broken" "$d/pipe"; }
+for h in ana "late one" broken pipe; do mkdir -p "$d/$h/.local/share/aegis"; done
+echo $((NOW-600)) >"$d/ana/.local/share/aegis/ingest.state"
+echo "not a number" >"$d/broken/.local/share/aegis/ingest.state"
+mkfifo "$d/pipe/.local/share/aegis/ingest.state"
+mk; prune
+[[ $(rows) == 3 ]] || { echo "FAIL case5: expected 3 rows, got $(rows)"; exit 1; }
+echo $((NOW-216000)) >"$d/late one/.local/share/aegis/ingest.state"
+mk; prune
+[[ $(rows) == 5 ]] || { echo "FAIL case5: expected 5 rows, got $(rows)"; exit 1; }
+
 echo "PRUNE-OK"

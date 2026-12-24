@@ -674,8 +674,12 @@ is 0.7–1.7 ms there, hence its 4 s out of sight.
   number for a corrupt history.
 - v1 prunes nothing from derived data. Raw is pruned by `power-meter` per R4.
   Raw grows ~1.1 MB/day while the fold is stalled; ~2.2 MB steady otherwise.
+- The pruner finds the fold's state in `~/.local/share/aegis/` of every user, and
+  keeps what the one furthest behind has not folded. With another
+  `XDG_DATA_HOME`, tell it where: `sudo systemctl edit power-meter`, then
+  `[Service]` and `Environment=AEGIS_STATE=/your/path/aegis/ingest.state`.
 - Privacy gate: `make privacy` (part of `make check`) fails if `/home/brayan`
-  appears anywhere under `tests/` or `src/`. No real CSVs in git.
+  appears anywhere under `tests/`, `src/` or `meter/`. No real CSVs in git.
 
 ## Dev
 

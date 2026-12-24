@@ -131,8 +131,9 @@ pub fn mini(d: &PanelData, roles: Roles) -> Sketch {
     let dim = m.ink(Role::Dim);
     let role = |w: Option<f64>| w.map_or(Role::Dim, |w| d.bands.band(w).role());
     let total = d.total.filter(|_| live);
-    let figure = m.ink(role(total)).bold().sized(mini::BIG);
-    m.text(0.0, 27.4, &watts(total).replace(' ', ""), figure);
+    // smaller than the others': it is the longest, `55.1W`
+    let figure = m.ink(role(total)).bold().sized(1.65);
+    m.text(0.0, 25.5, &watts(total).replace(' ', ""), figure);
     for (x, name, part) in [(100.0, "CPU", d.cpu), (192.0, "GPU", d.gpu)] {
         let (part, end) = (part.filter(|_| live), x + 78.0);
         m.text(x, 11.2, name, dim);

@@ -882,7 +882,7 @@ impl System {
         let span = hw::KEPT as f64 * hw::EVERY;
         let past = hw::peaks(points, now, span, 48, hw::MAX_GAP);
         let past = past.into_iter().map(|v| v.map(|v| (v / all) as f32));
-        m.line(66.0, past.collect(), role);
+        m.line(59.0, past.collect(), role);
 
         let figure = share.map_or(DASH.into(), |v| format!("{v:.0}"));
         let ink = m.ink(if share.is_some() { role } else { Role::Dim });
@@ -902,11 +902,11 @@ impl System {
         match top {
             Some((app, v)) => {
                 let name = m.ink(Role::Fg).bold();
-                let x = m.text(0.0, 54.2, &fit(&app.name, 20), name);
-                m.text(x + 9.0, 54.2, &say(v), dim.sized(mini::SMALL));
+                let x = m.text(0.0, 50.5, &fit(&app.name, 20), name);
+                m.text(x + 9.0, 50.5, &say(v), dim.sized(mini::SMALL));
             }
             None => {
-                m.text(0.0, 54.2, DASH, dim);
+                m.text(0.0, 50.5, DASH, dim);
             }
         }
         m

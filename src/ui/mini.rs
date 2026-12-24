@@ -179,15 +179,16 @@ impl Sketch {
         }
     }
 
-    /// The last minutes, across the whole window and down to its edge.
+    /// The last minutes, between the margins: at the window's edge a low line
+    /// is lost, and its round corners cut it.
     pub fn line(&mut self, y: f32, points: Vec<Option<f32>>, role: Role) {
-        let h = SIZE.1 - PAD - y;
-        self.dotted(-PAD, y, SIZE.0);
-        self.dotted(-PAD, y + h / 2.0, SIZE.0);
+        let h = SIZE.1 - 2.0 * PAD + 1.0 - y;
+        self.dotted(0.0, y, WIDE);
+        self.dotted(0.0, y + h / 2.0, WIDE);
         self.items.push(Item::Line {
-            x: 0.0,
+            x: PAD,
             y: PAD + y,
-            w: SIZE.0 - 6.0,
+            w: WIDE,
             h,
             points,
             ink: self.ink(role).ink,

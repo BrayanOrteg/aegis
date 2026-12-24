@@ -21,11 +21,22 @@ profile() {
   if [[ $v == 's "'*'"' ]]; then v=${v#s \"}; echo "${v%\"}"; else powerprofilesctl get 2>/dev/null; fi
 }
 
-prune() { # R4: conserva filas mas nuevas que min(now-2d, W); W = watermark del fold
-  local now=${NOW_OVERRIDE:-$(date +%s)} cutoff w
+homes() { getent passwd | awk -F: '$3>=1000 && $3<65534 {print $6}' | sort -u; }
+
+# The fold's state files. This runs as root and the fold as a user, so it looks in
+# every user's home. AEGIS_STATE names the file when XDG_DATA_HOME moved it.
+states() {
+  if [[ -n ${AEGIS_STATE:-} ]]; then echo "$AEGIS_STATE"; else homes | sed 's|$|/.local/share/aegis/ingest.state|'; fi
+}
+
+prune() { # R4: conserva filas mas nuevas que min(now-2d, W); W = watermark del fold mas atrasado
+  local now=${NOW_OVERRIDE:-$(date +%s)} cutoff f w
   cutoff=$(( now - 172800 ))
-  w=$(head -1 "${AEGIS_STATE:-/home/brayan/.local/share/aegis/ingest.state}" 2>/dev/null) || w=
-  [[ $w =~ ^[0-9]+$ ]] && (( w < cutoff )) && cutoff=$w
+  while IFS= read -r f; do
+    [[ -f $f ]] || continue # a pipe left there would block the sampler
+    w=$(head -c 32 "$f" 2>/dev/null | head -1) || w=
+    [[ $w =~ ^[0-9]{1,15}$ ]] && (( 10#$w < cutoff )) && cutoff=$(( 10#$w ))
+  done < <(states)
   awk -F, -v c="$cutoff" 'NR==1{print;next} $1+0>=c' "$CSV" >"$CSV.tmp" \
     && chmod a+r "$CSV.tmp" && mv "$CSV.tmp" "$CSV"
 }

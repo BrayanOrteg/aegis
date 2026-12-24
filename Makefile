@@ -40,7 +40,7 @@ test-oracle:
 
 # No personal paths in tests or code (README "Privacy gate").
 privacy:
-	@! grep -rn '/home/brayan' tests/ src/ || { echo "FAIL: personal path in tests/ or src/"; exit 1; }
+	@! grep -rn '/home/brayan' tests/ src/ meter/ || { echo "FAIL: personal path in tests/, src/ or meter/"; exit 1; }
 
 # Self-cost of the TUI (installed binary), ~2 min.
 selfcost:

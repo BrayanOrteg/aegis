@@ -2,7 +2,12 @@
 
 #![cfg(target_os = "linux")]
 
-use aegis::hw::apps::{App, Key, Totals, group};
+use aegis::hw::apps::{App, Key, Rules, Totals, group_as};
+
+/// These are Linux's rules, whatever system runs the tests.
+fn group(procs: &[Proc], totals: &Totals) -> Vec<App> {
+    group_as(Rules::Linux, procs, totals)
+}
 use aegis::hw::close::{Id, Order, Outcome, run};
 use aegis::hw::proc::linux::{Ask, Reader, start};
 use std::os::unix::process::{CommandExt, ExitStatusExt};

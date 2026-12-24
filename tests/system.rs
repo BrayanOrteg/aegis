@@ -4,7 +4,12 @@
 mod pixels;
 
 use aegis::app::{Action, FrameCtx};
-use aegis::hw::apps::{App, Key, Totals, group};
+use aegis::hw::apps::{App, Key, Rules, Totals, group_as};
+
+/// Made-up processes shaped as on Linux, grouped by its rules on any system.
+fn group(procs: &[aegis::hw::proc::Proc], totals: &Totals) -> Vec<App> {
+    group_as(Rules::Linux, procs, totals)
+}
 use aegis::hw::close::{Id, Outcome};
 use aegis::hw::proc::{GpuUse, Proc};
 use aegis::hw::{Cpu, DiskIo, Gpu, Hardware, KEPT, Ram, Sample, Space};

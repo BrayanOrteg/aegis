@@ -1,6 +1,11 @@
 //! Who may be closed, which processes get the signal, and what closes with them.
 
-use aegis::hw::apps::{App, Key, Totals, group};
+use aegis::hw::apps::{App, Key, Rules, Totals, group_as};
+
+/// These are Linux's rules, whatever system runs the tests.
+fn group(procs: &[Proc], totals: &Totals) -> Vec<App> {
+    group_as(Rules::Linux, procs, totals)
+}
 use aegis::hw::close::{Context, Id, Order, Reason, check, inside, targets};
 use aegis::hw::proc::{GpuUse, Proc};
 

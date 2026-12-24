@@ -168,6 +168,8 @@ impl Reader {
                 uid: k.uid,
                 name: k.name.clone(),
                 exe: k.exe.clone(),
+                folder: None,
+                system: false,
                 script: k.script.clone(),
                 game: k.game,
                 unit: k.unit.clone(),

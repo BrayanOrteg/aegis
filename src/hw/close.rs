@@ -111,7 +111,8 @@ pub fn targets(app: &App) -> Vec<&Proc> {
                 .filter(|p| line(p, &by_pid).skip(1).all(shell))
                 .collect()
         }
-        Key::Rest => Vec::new(),
+        // Windows' own and what no row can tell are never closed
+        Key::System | Key::Rest => Vec::new(),
     }
 }
 

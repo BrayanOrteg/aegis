@@ -16,6 +16,25 @@ use super::proc::{Engine, Proc};
 use super::{DiskIo, Sample};
 use std::collections::{BTreeMap, HashMap};
 
+mod windows;
+
+/// Whose ideas group the processes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rules {
+    /// Terminals' jobs, Steam's games, systemd's units.
+    Linux,
+    /// Who started what, and where each program lives (`windows`).
+    Windows,
+}
+
+impl Rules {
+    pub const HERE: Rules = if cfg!(windows) {
+        Rules::Windows
+    } else {
+        Rules::Linux
+    };
+}
+
 /// What tells a row from the others, from one reading to the next.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
@@ -25,6 +44,8 @@ pub enum Key {
     Game(i32),
     /// The app's name: its windows are one row, whatever their units.
     Unit(String),
+    /// Windows' own processes, in one row.
+    System,
     Rest,
 }
 
@@ -71,13 +92,20 @@ impl From<&Sample> for Totals {
 /// The apps, in no particular order, and "otros" at the end, always. With
 /// it, the rows of a column add up to its total.
 pub fn group(procs: &[Proc], totals: &Totals) -> Vec<App> {
+    group_as(Rules::HERE, procs, totals)
+}
+
+/// `group`, by the rules of either system.
+pub fn group_as(rules: Rules, procs: &[Proc], totals: &Totals) -> Vec<App> {
     let by_pid: HashMap<i32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
     let units = Units::new(procs, &by_pid);
     let mut rows: BTreeMap<Key, Vec<Proc>> = BTreeMap::new();
     for p in procs {
-        rows.entry(key(p, &by_pid, &units))
-            .or_default()
-            .push(p.clone());
+        let key = match rules {
+            Rules::Linux => key(p, &by_pid, &units),
+            Rules::Windows => windows::key(p, &by_pid),
+        };
+        rows.entry(key).or_default().push(p.clone());
     }
     let rest = rows.remove(&Key::Rest).unwrap_or_default();
     let mut apps: Vec<App> = rows.into_iter().map(|(k, p)| row(k, p)).collect();
@@ -275,6 +303,7 @@ fn row(key: Key, procs: Vec<Proc>) -> App {
                 p.script.clone().unwrap_or_else(|| p.name.clone())
             })
         }
+        Key::System => "Windows".into(),
         Key::Rest => "otros / sin acceso".into(),
     };
     let (gpu, engine) = busiest(&procs);

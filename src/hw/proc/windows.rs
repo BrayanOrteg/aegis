@@ -122,6 +122,8 @@ pub struct Reader {
     gpu: Option<GpuQuery>,
     /// When the GPU's counters were last tried, when they could not open.
     gpu_tried: Option<f64>,
+    /// The Windows folder, `C:\Windows`.
+    windows: String,
 }
 
 impl Default for Reader {
@@ -138,6 +140,7 @@ impl Reader {
             known: HashMap::new(),
             gpu: None,
             gpu_tried: None,
+            windows: std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()),
         }
     }
 
@@ -163,6 +166,14 @@ impl Reader {
                 Some(k) => k.exe,
                 None => path(s.pid),
             };
+            let folder = exe
+                .as_deref()
+                .and_then(|e| e.rsplit_once('\\'))
+                .map(|f| f.0);
+            let system = match folder {
+                Some(f) => inside(f, &self.windows),
+                None => KERNEL.contains(&s.name.as_str()),
+            };
             list.push(Proc {
                 pid: s.pid as i32,
                 start: s.start as u64,
@@ -173,6 +184,8 @@ impl Reader {
                 uid: 0,
                 name: s.name,
                 exe: exe.as_deref().map(file_name),
+                folder: folder.map(str::to_string),
+                system,
                 script: None,
                 game: false,
                 unit: String::new(),
@@ -267,6 +280,33 @@ impl Reader {
         }
         uses
     }
+}
+
+/// Windows' own processes whose program cannot be asked for: the kernel's,
+/// and the session's.
+const KERNEL: [&str; 14] = [
+    "System",
+    "Registry",
+    "Memory Compression",
+    "Secure System",
+    "smss",
+    "csrss",
+    "wininit",
+    "winlogon",
+    "services",
+    "svchost",
+    "lsass",
+    "LsaIso",
+    "fontdrvhost",
+    "dwm",
+];
+
+/// Whether `folder` is `root` or inside it, as Windows compares: without
+/// case.
+fn inside(folder: &str, root: &str) -> bool {
+    let (f, r) = (folder.to_lowercase(), root.to_lowercase());
+    let r = r.trim_end_matches('\\');
+    f == r || f.starts_with(&format!("{r}\\"))
 }
 
 /// A share of the whole CPU, in %, from two readings of a process' time.
@@ -465,6 +505,9 @@ mod tests {
         assert_eq!(program("SYSTEMSETTINGS.EXE"), "SYSTEMSETTINGS");
         assert_eq!(program("Registry"), "Registry");
         assert_eq!(file_name(r"C:\Program Files\Steam\steam.exe"), "steam");
+        assert!(inside(r"C:\WINDOWS\system32", r"C:\Windows"));
+        assert!(inside(r"C:\Windows", r"C:\Windows\"));
+        assert!(!inside(r"C:\WindowsApps\x", r"C:\Windows"));
     }
 
     #[test]
@@ -505,7 +548,12 @@ mod tests {
             .find(|p| p.pid == std::process::id() as i32)
             .unwrap();
         assert!(me.exe.is_some() && me.mem.is_some_and(|m| m > 0));
-        assert!(first.iter().any(|p| p.name == "System" && p.exe.is_none()));
+        assert!(
+            first
+                .iter()
+                .any(|p| p.name == "System" && p.exe.is_none() && p.system)
+        );
+        assert!(!me.system && me.folder.is_some());
         std::thread::sleep(std::time::Duration::from_millis(300));
         let second = r.read(1000.5, ask).unwrap();
         let me = second

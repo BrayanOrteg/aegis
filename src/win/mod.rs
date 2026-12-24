@@ -857,6 +857,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 UI.with(|u| u.pressed.set(button_of(wp)));
                 return 0;
             }
+            // The mini view is all caption, to be dragged: its right button
+            // is the app's, which turns System's leader, as on Linux. The
+            // window's menu stays on the tray icon.
+            WM_NCRBUTTONUP if is_mini() => {
+                send(Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Right),
+                    column: 0,
+                    row: 0,
+                    modifiers: KeyModifiers::NONE,
+                }));
+                return 0;
+            }
             WM_NCRBUTTONUP => {
                 menu(hwnd);
                 return 0;

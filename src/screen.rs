@@ -62,8 +62,8 @@ impl Tab {
     pub fn available(self) -> bool {
         match self {
             Tab::Home | Tab::Energy => true,
-            Tab::System | Tab::Disk => cfg!(target_os = "linux"),
-            Tab::Sensors => cfg!(any(target_os = "linux", windows)),
+            Tab::Disk => cfg!(target_os = "linux"),
+            Tab::System | Tab::Sensors => cfg!(any(target_os = "linux", windows)),
         }
     }
 

@@ -1042,14 +1042,15 @@ fn bytes(b: Option<u64>) -> String {
     b.map_or(DASH.into(), size)
 }
 
-/// `3.5 GiB`, `141 MiB`.
+/// `3.5 GB`, `141 MB`: powers of 1024 under the short names, as Windows and
+/// everybody's RAM do. The whole app says it this way.
 pub(super) fn size(b: u64) -> String {
     const MIB: f64 = (1 << 20) as f64;
     let mib = b as f64 / MIB;
     if mib < 1000.0 {
-        format!("{mib:.0} MiB")
+        format!("{mib:.0} MB")
     } else {
-        format!("{} GiB", gib(b))
+        format!("{} GB", gib(b))
     }
 }
 
@@ -1202,7 +1203,7 @@ impl Painter<'_> {
                     (String::new(), Role::Dim),
                     (
                         last.space.map_or(String::new(), |v| {
-                            format!("{:.0} GiB libres", v.available as f64 / GIB)
+                            format!("{:.0} GB libres", v.available as f64 / GIB)
                         }),
                         Role::Fg,
                     ),
@@ -1503,7 +1504,7 @@ impl Painter<'_> {
             for (k, c) in columns.iter().enumerate() {
                 end += c.w;
                 let text = (c.text)(row, last);
-                let idle = matches!(text.as_str(), "0.0" | "0" | "0 MiB" | DASH);
+                let idle = matches!(text.as_str(), "0.0" | "0" | "0 MB" | DASH);
                 let role = match () {
                     _ if idle => Role::Off,
                     _ if rest || self.old.is_some() => Role::Dim,
@@ -1596,9 +1597,9 @@ mod tests {
 
     #[test]
     fn numbers_read_short() {
-        assert_eq!(size(141 << 20), "141 MiB");
-        assert_eq!(size(3578 << 20), "3.5 GiB");
-        assert_eq!(size(1010 << 20), "1.0 GiB");
+        assert_eq!(size(141 << 20), "141 MB");
+        assert_eq!(size(3578 << 20), "3.5 GB");
+        assert_eq!(size(1010 << 20), "1.0 GB");
         assert_eq!(rate(0.0), "0");
         assert_eq!(rate(12_300.0), "12 kB/s");
         assert_eq!(rate(3.44e6), "3.4 MB/s");

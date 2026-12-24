@@ -353,12 +353,12 @@ pub(super) fn gib(b: u64) -> String {
     format!("{:.1}", b as f64 / f64::from(1 << 30))
 }
 
-/// `6.8 / 31.2 GiB`; a missing part reads `—`.
+/// `6.8 / 31.2 GB`; a missing part reads `—`.
 pub(super) fn of_total(used: Option<u64>, total: Option<u64>) -> String {
     let part = |v: Option<u64>| v.map_or(DASH.into(), gib);
     match (used, total) {
         (None, None) => DASH.into(),
-        _ => format!("{} / {} GiB", part(used), part(total)),
+        _ => format!("{} / {} GB", part(used), part(total)),
     }
 }
 
@@ -761,7 +761,7 @@ impl Painter<'_> {
             return;
         }
         // one line for all of it
-        let widest = "RAM 100.0 / 128.0 GiB ".len() as i32;
+        let widest = "RAM 100.0 / 128.0 GB ".len() as i32;
         let note = head.note.chars().count() as i32 + 2;
         let (x, y, w, _) = self.tile(place, head);
         let bar = w - widest - note;

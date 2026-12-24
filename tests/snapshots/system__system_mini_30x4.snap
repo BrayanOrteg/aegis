@@ -4,5 +4,5 @@ expression: shot(&system())
 ---
 CPU  RDR2.exe             34 %
 GPU  RDR2.exe             93 %
-RAM  RDR2.exe          3.5 GiB
-VRAM RDR2.exe          4.8 GiB
+RAM  RDR2.exe           3.5 GB
+VRAM RDR2.exe           4.8 GB

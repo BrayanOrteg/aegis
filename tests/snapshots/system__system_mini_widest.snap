@@ -4,5 +4,5 @@ expression: shot(&s)
 ---
 CPU  gpu_screen_recorde… 100 %
 GPU  gpu_screen_recorde… 100 %
-RAM  gpu_screen_rec… 117.2 GiB
-VRAM gpu_screen_reco… 15.5 GiB
+RAM  gpu_screen_reco… 117.2 GB
+VRAM gpu_screen_recor… 15.5 GB

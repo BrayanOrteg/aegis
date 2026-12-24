@@ -305,7 +305,7 @@ fn the_mouse() {
         let x = line[..line.find(what).unwrap()].chars().count();
         (x as u16, y as u16)
     };
-    let (x, y) = place(&s, "/ 16.0 GiB");
+    let (x, y) = place(&s, "/ 16.0 GB");
     assert!(s.on_click(x, y, false));
     assert_eq!(s.filter, Filter::Gpu);
     assert!(s.on_click(x, y, false));
@@ -644,7 +644,7 @@ fn the_processes_go_in_with_their_figures() {
     let mut lines = shot.lines().filter(|l| l.contains("RDR2.exe"));
     let (app, process) = (lines.next().unwrap(), lines.next().unwrap());
     let at = |l: &str, what: &str| l[..l.find(what).unwrap()].chars().count();
-    for figure in ["34.4", "3.5 GiB"] {
+    for figure in ["34.4", "3.5 GB"] {
         assert_eq!(at(process, figure), at(app, figure) + 2);
     }
     assert_eq!(at(process, "92.9"), at(app, "92.9"), "the last one stays");

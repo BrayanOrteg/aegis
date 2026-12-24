@@ -750,11 +750,11 @@ fn percent_text(p: Option<f64>) -> String {
     p.map_or("empezando".into(), |p| format!("~{p:.0} %"))
 }
 
-/// `+14.0 GiB`, `−320 MiB`.
+/// `+14.0 GB`, `−320 MB`.
 fn signed(bytes: i64) -> String {
     let text = size(bytes.unsigned_abs());
     match bytes {
-        _ if text == "0 MiB" => text,
+        _ if text == "0 MB" => text,
         b if b < 0 => format!("−{text}"),
         _ => format!("+{text}"),
     }
@@ -1111,13 +1111,13 @@ impl Painter<'_> {
         let role = full(percent);
         let x = self.text_b(2, 1, &format!("{percent:.0} % usado"), role);
         let used = s.total.saturating_sub(s.free);
-        let of = format!(" · {} de {} GiB", gib(used), gib(s.total));
+        let of = format!(" · {} de {} GB", gib(used), gib(s.total));
         let free = format!("{} libres", size(s.available));
         let end = self.right(2 + w, 1, &free, Role::Fg);
         let day = d.since_yesterday(space, self.ctx.now.timestamp());
         let day = match day.map(signed) {
             None => format!(" · {DASH} desde ayer"),
-            Some(d) if d == "0 MiB" => " · igual que ayer".into(),
+            Some(d) if d == "0 MB" => " · igual que ayer".into(),
             Some(d) => format!(" · {d} desde ayer"),
         };
         // where both do not fit, what changed says more
@@ -1298,7 +1298,7 @@ impl Painter<'_> {
         if grown && rows.is_empty() {
             let text = match d.growth() {
                 None => "hace falta otro escaneo, de otro día, para comparar",
-                Some(_) => "nada creció 1 MiB o más",
+                Some(_) => "nada creció 1 MB o más",
             };
             self.text(3, y + 1, text, Role::Dim);
         } else {
@@ -1490,7 +1490,7 @@ impl Painter<'_> {
             } else {
                 "escaneos guardados"
             };
-            let text = format!("{n} {what} · {mib:.1} MiB");
+            let text = format!("{n} {what} · {mib:.1} MB");
             self.text(2, y + 1, &text, Role::Dim);
             // the list beside the map has no room for them
             if files
@@ -1557,9 +1557,9 @@ mod tests {
         assert_eq!(thousands(0), "0");
         assert_eq!(thousands(1_863_287), "1 863 287");
         assert_eq!(thousands(120_000), "120 000");
-        assert_eq!(signed(14 << 30), "+14.0 GiB");
-        assert_eq!(signed(-(320 << 20)), "−320 MiB");
-        assert_eq!(signed(-4096), "0 MiB");
+        assert_eq!(signed(14 << 30), "+14.0 GB");
+        assert_eq!(signed(-(320 << 20)), "−320 MB");
+        assert_eq!(signed(-4096), "0 MB");
         assert_eq!(tail("/home/ana/Steam/", 8), "…/Steam/");
         assert_eq!(tail("/usr/", 8), "/usr/");
     }

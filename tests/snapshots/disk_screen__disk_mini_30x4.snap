@@ -3,6 +3,6 @@ source: tests/disk_screen.rs
 expression: mini(&d)
 ---
 Disco usado               95 %
-Libre                 24.0 GiB
-Desde ayer           +14.0 GiB
+Libre                  24.0 GB
+Desde ayer            +14.0 GB
 Escaneo              hoy 19:36

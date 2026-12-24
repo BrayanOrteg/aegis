@@ -3,7 +3,7 @@ source: tests/system.rs
 expression: "shot(&s, 60, 20)"
 ---
 ╭─ aegis ───────────────────────────── dom 13 dic · 20:36 ─╮
-│ CPU 45 % 85°  GPU 99 % 62°  RAM 38 %      Disco 61.0 GiB │
+│ CPU 45 % 85°  GPU 99 % 62°  RAM 38 %      Disco 61.0 GB  │
 │  Apps por disco · 24                           / buscar  │
 │  App                                Leído/s   Escrito/s  │
 │ ►RDR2.exe                         11.0 MB/s           0◄ │

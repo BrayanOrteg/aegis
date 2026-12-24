@@ -4,8 +4,8 @@ expression: "shot(&s, 112, 34)"
 ---
 ╭─ aegis ───────────────────────────────────────────────────────────────────────────────── dom 13 dic · 20:36 ─╮
 │▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖│
-│▐ CPU 45 %          85 °C ▌▐ GPU 99 %          62 °C ▌▐ RAM 38 %       swap 0.5 ▌▐ Disco       61 GiB libres ▌│
-│▐ 26 procesos             ▌▐ 7.0 / 16.0 GiB          ▌▐ 12.0 / 32.0 GiB         ▌▐ lee 12.0 MB/s             ▌│
+│▐ CPU 45 %          85 °C ▌▐ GPU 99 %          62 °C ▌▐ RAM 38 %       swap 0.5 ▌▐ Disco        61 GB libres ▌│
+│▐ 26 procesos             ▌▐ 7.0 / 16.0 GB           ▌▐ 12.0 / 32.0 GB          ▌▐ lee 12.0 MB/s             ▌│
 │▐                         ▌▐ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▂▂▂▅▅▇▇ ▌▐ ●●●●●●●●●●●●●●●●●●●●●●● ▌▐        ····╻╻╻╻╻╻╻╻┃┃┃┃┃┃ ▌│
 │▐                 ⣀⣀⣀⣀⡠⠤⠤ ▌▐ ▁▁▁▁▁▁▁▁▂▂▂▅▅▅▇▇▇▇▇▇▇▇▇ ▌▐ ●●●···················· ▌▐ ···╹╹╹╹╹╹╹╹╹╹╹╹╹╹╹╹╹╹╹╹╹╹ ▌│
 │▐ ⣀⣀⠤⠤⠤⠤⠔⠒⠒⠒⠒⠊⠉⠉⠉⠉        ▌▐ ▂▂▂▅▅▅▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ ▌▐ ······················· ▌▐                           ▌│
@@ -14,25 +14,25 @@ expression: "shot(&s, 112, 34)"
 │▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖│
 │▐ Apps por CPU · 24                                                                                 / buscar ▌│
 │▐ App                                                     Estado               CPU %    RAM aprox.     GPU % ▌│
-│▐►RDR2.exe                                                ● abierta             34.4       3.5 GiB      92.9◄▌│
-│▐ firefox                                                 ● abierta              2.0       2.3 GiB       2.0 ▌│
-│▐ niri                                                    ● abierta              1.2        23 MiB       0.8 ▌│
-│▐ ollama                                                  ● abierta              0.0        14 MiB         — ▌│
-│▐ small00                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small01                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small02                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small03                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small04                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small05                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small06                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small07                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small08                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small09                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small10                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small11                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small12                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small13                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ small14                                                 ● abierta              0.0         5 MiB       0.0 ▌│
-│▐ otros / sin acceso                                      ○ sin acceso           7.2       6.0 GiB       3.0 ▌│
+│▐►RDR2.exe                                                ● abierta             34.4        3.5 GB      92.9◄▌│
+│▐ firefox                                                 ● abierta              2.0        2.3 GB       2.0 ▌│
+│▐ niri                                                    ● abierta              1.2         23 MB       0.8 ▌│
+│▐ ollama                                                  ● abierta              0.0         14 MB         — ▌│
+│▐ small00                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small01                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small02                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small03                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small04                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small05                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small06                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small07                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small08                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small09                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small10                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small11                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small12                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small13                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ small14                                                 ● abierta              0.0          5 MB       0.0 ▌│
+│▐ otros / sin acceso                                      ○ sin acceso           7.2        6.0 GB       3.0 ▌│
 │▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘│
 ╰─ ←→ filtrar · ↑↓ elegir · ⏎ desplegar · x cerrar · / buscar · r leer · esc inicio · q salir ──── 1–19 de 24 ─╯

@@ -4,5 +4,5 @@ expression: shot(&hardware(|_| true).0)
 ---
 CPU  100 %   4.60 GHz    85 °C
 GPU   99 %   2.99 GHz    65 °C
-RAM   47 %     15.0 / 32.0 GiB
-VRAM  81 %     13.0 / 16.0 GiB
+RAM   47 %      15.0 / 32.0 GB
+VRAM  81 %      13.0 / 16.0 GB

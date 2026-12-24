@@ -4,5 +4,5 @@ expression: shot(&hw)
 ---
 CPU  100 %   4.60 GHz   100 °C
 GPU   99 %   2.99 GHz    65 °C
-RAM   78 %   100.0 / 128.0 GiB
-VRAM  81 %     13.0 / 16.0 GiB
+RAM   78 %    100.0 / 128.0 GB
+VRAM  81 %      13.0 / 16.0 GB

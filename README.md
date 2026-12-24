@@ -15,6 +15,10 @@ week added up.
 
 ![Energy: the live panel, the calendar and the chart](docs/media/energy.webp)
 
+Your currency and what your kWh costs, from the app (`e`).
+
+![The form for the price: another currency, a price and the panel with it](docs/media/price.webp)
+
 **Sistema**: who uses the CPU, the GPU, the memory and the disk. Search an app,
 open it to see its processes, close it.
 
@@ -81,6 +85,7 @@ nothing), `c` switches fixed ↔ dynamic colours, `r` re-reads the data now,
 | space | | | | draw it again |
 | `l` | | | the panel | the panel |
 | `p` | | the price reading | the price reading | the price reading |
+| `e` | | set the price | set the price | set the price |
 
 On Sensores, `←` `→` go from the CPU to the GPU when both do not fit, and
 `r` also reads the hardware now.
@@ -101,7 +106,9 @@ the folder; on what grew, to where it is. `Esc` leaves the folder, and from
 grew, `t` `w` `m` compare with a day, a week or a month ago. `r` also reads
 the saved scans again.
 
-`l` and `p` belong to Energy and mean nothing elsewhere.
+`l`, `p` and `e` belong to Energy and mean nothing elsewhere. While the form
+for the price is open every key is its own: `↑` `↓` choose a field, `←` `→` the
+currency, `Enter` goes on, `Esc` leaves it as it was.
 
 The mouse clicks: the tabs, a destination on Home, Hoy / Semana / Mes on
 the panel, a day on the calendar (double click opens its chart), and the
@@ -153,28 +160,33 @@ list, its rows) open as they obey. 3.1 s, once each time aegis-app starts.
 Any key, click or wheel skips it and does what it does; moving the pointer
 does not.
 
-## Energy totals and money (COP)
+## Energy totals and money
 
 Totals come from `hourly.tsv`, so they are as fresh as the timer (10 min),
 while the watts are the latest 5 s sample. A span with no records reads `—`,
 never `0`.
 
-Money is not a measurement — it is your contract, so it comes from a file and
-is never guessed:
+Money is not a measurement — it is your contract, so it is never guessed: until
+you say what a kWh costs, there is no money on screen. `e` on Energy (or a
+click on "Tarifa") opens a form with the currency, the price and, for a bill
+with two, the other one. The currency (16 of them, `CURRENCIES` in
+`src/tariff.rs`) only says how an amount is written, `$1.665`, `US$0.28`,
+`0,28 €`: nothing is converted. It writes a file, that can be edited too:
 
 ```
 ~/.config/aegis/tariff          (or $AEGIS_TARIFF)
-  cop_per_kwh = 500
+  currency = COP
+  price_per_kwh = 500
   label = Example utility, subsidized rate
-  cop_per_kwh_above = 900
+  price_per_kwh_above = 900
   label_above = Example utility, full rate
 ```
 
-`make install` copies `config/tariff.example` (the made-up numbers above) only
-when there is no file yet: it never overwrites your contract. No file, no
-price: the money sections simply do not exist.
+Saving changes only those lines: comments and labels stay. The first names,
+`cop_per_kwh` and `cop_per_kwh_above`, are still read. A currency that is not
+in the list leaves the price unknown. No installer writes this file.
 
-`p` switches between the two readings of the same contract, and the screen says
+With two prices, `p` switches between the two readings of the same contract, and the screen says
 which one it is showing: `@ $900/kWh marginal` by default (what this PC adds
 once the home has used up its subsidized allowance, the honest reading for a
 house with a fridge) or `@ $500/kWh media` (what the subsidized energy costs).

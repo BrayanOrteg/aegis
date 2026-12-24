@@ -11,13 +11,6 @@ check: privacy test-prune test-prune-days3 test-oracle
 install: build
 	install -D target/release/aegis $(HOME)/.local/bin/aegis
 	install -D target/release/aegis-app $(HOME)/.local/bin/aegis-app
-	@# Never overwrite a real tariff: it is the user's contract, not a default.
-	@if [ -e $(HOME)/.config/aegis/tariff ]; then \
-	  echo "tariff kept: $(HOME)/.config/aegis/tariff"; \
-	else \
-	  install -D -m 644 config/tariff.example $(HOME)/.config/aegis/tariff; \
-	  echo "tariff installed (example rate - edit it): $(HOME)/.config/aegis/tariff"; \
-	fi
 	install -D systemd/aegis-ingest.service $(HOME)/.config/systemd/user/aegis-ingest.service
 	install -D systemd/aegis-ingest.timer $(HOME)/.config/systemd/user/aegis-ingest.timer
 	install -D systemd/aegis-app.service $(HOME)/.config/systemd/user/aegis-app.service

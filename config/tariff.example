@@ -1,17 +1,22 @@
-# Energy price for aegis. Not a measurement: it is YOUR contract. The numbers
-# below are made up; put the ones from your bill.
+# Energy price for aegis. Not a measurement: it is YOUR contract. The easy way
+# is `e` on the Energy screen, which writes this file; nothing installs it. The
+# numbers below are made up.
+#
+# currency: COP USD EUR MXN ARS CLP PEN BRL UYU BOB PYG VES CRC GTQ DOP GBP.
+# It only says how money is written: nothing is converted.
 #
 # Which of the two rates is right depends on something this PC cannot know:
 # where the subsidy for the first kWh applies, it applies to the WHOLE
 # household, and aegis only measures this machine.
 #
-#   marginal   = cop_per_kwh_above: what this PC ADDS to the bill once the
+#   marginal   = price_per_kwh_above: what this PC ADDS to the bill once the
 #                home has used up its subsidized allowance.
-#   media      = cop_per_kwh: what the subsidized energy costs.
+#   media      = price_per_kwh: what the subsidized energy costs.
 #
 # aegis starts on marginal; `p` switches between the two. With one rate only,
 # leave the `_above` lines out.
-cop_per_kwh = 500
+currency = COP
+price_per_kwh = 500
 label = Example utility, subsidized rate
-cop_per_kwh_above = 900
+price_per_kwh_above = 900
 label_above = Example utility, full rate

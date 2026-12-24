@@ -10,7 +10,6 @@ use super::stats::{self, DayTrack};
 use crate::app::{Action, FrameCtx, ModuleEvent, Now};
 use crate::data::bucket::Bucket;
 use crate::data::csv::Sample;
-use crate::screen::Range;
 use crate::ui::mini::Sketch;
 use crate::ui::wave::Bands;
 use chrono::{Datelike, TimeZone, Timelike};
@@ -124,12 +123,12 @@ impl Live {
     }
 
     /// What a click at `(col, row)` opens, if anything.
-    pub fn on_click(&self, col: u16, row: u16) -> Option<Range> {
+    pub fn on_click(&self, col: u16, row: u16) -> Option<panel::Hit> {
         self.hits
             .borrow()
             .iter()
             .find(|(r, _)| r.contains(Position::new(col, row)))
-            .map(|&(_, range)| range)
+            .map(|&(_, hit)| hit)
     }
 
     pub fn render(&self, f: &mut Frame, area: Rect, ctx: &FrameCtx) {

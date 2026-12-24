@@ -76,7 +76,15 @@ pub struct PanelData {
 }
 
 /// What a click on the panel opens.
-pub type Hits = Vec<(Rect, Range)>;
+pub type Hits = Vec<(Rect, Hit)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// A range, on the calendar.
+    Open(Range),
+    /// The price: its form.
+    Price,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -226,7 +234,7 @@ impl Painter<'_> {
         self.c.text(x, y, s, st);
     }
 
-    fn hit(&self, hits: &mut Hits, x: i32, y: i32, w: i32, r: Range) {
+    fn hit(&self, hits: &mut Hits, x: i32, y: i32, w: i32, r: Hit) {
         if x < 0 || y < 0 || w <= 0 {
             return;
         }
@@ -250,9 +258,9 @@ impl Painter<'_> {
             self.text(rx, 0, &right, Role::Dim);
         }
         let keys = if w >= 70 {
-            " t w m calendario · c tema · p tarifa · esc inicio · q salir "
+            " t w m calendario · c tema · e tarifa · esc inicio · q salir "
         } else {
-            " t w m · c · p · esc · q "
+            " t w m · c · e · esc · q "
         };
         if (keys.chars().count() as i32) < w - 4 {
             self.text(2, h - 1, keys, Role::Dim);
@@ -282,7 +290,7 @@ impl Painter<'_> {
 
         let ys = y2 + th2 + 1;
         self.rule(ys, w);
-        self.meter_row(ys + 1, w, d);
+        self.meter_row(ys + 1, w, d, hits);
         let yw = ys + 4;
         self.wave_header(yw, w, d, band);
         self.wave(2, yw + 1, w - 4, h - 2 - yw, d);
@@ -489,7 +497,7 @@ impl Painter<'_> {
                 let mx = x + w - 2 - m.chars().count() as i32;
                 self.text(mx, yy, m, Role::Highlight);
             }
-            self.hit(hits, x + 1, yy, w - 2, range);
+            self.hit(hits, x + 1, yy, w - 2, Hit::Open(range));
         }
 
         // The arc group sits on the box's floor, as the thermostat's does.
@@ -558,6 +566,7 @@ impl Painter<'_> {
                 self.text(x + 2, verdict_y, "hoy aún sin datos", Role::Dim);
             }
         }
+        self.hit(hits, x + 1, rate_y, w - 2, Hit::Price);
         match &d.rate {
             Some(r) => {
                 let s = if d.two_rates {
@@ -567,7 +576,7 @@ impl Painter<'_> {
                 };
                 self.text(x + 2, rate_y, &s, Role::Dim);
             }
-            None => self.text(x + 2, rate_y, "sin tarifa: solo kWh", Role::Dim),
+            None => self.text(x + 2, rate_y, "sin tarifa: solo kWh  (e)", Role::Dim),
         }
     }
 
@@ -608,7 +617,7 @@ impl Painter<'_> {
     }
 
     /// The device row: the meter, the rate, the month's pace, the average day.
-    fn meter_row(&mut self, y: i32, w: i32, d: &PanelData) {
+    fn meter_row(&mut self, y: i32, w: i32, d: &PanelData, hits: &mut Hits) {
         let cw = (w - 4) / 4;
         let (meter, mrole) = meter_text(&d.feed);
         let rate = d.rate.clone().unwrap_or_else(|| "sin tarifa".into());
@@ -629,7 +638,18 @@ impl Painter<'_> {
         ];
         for (i, (label, value, role)) in cells.into_iter().enumerate() {
             let x = 2 + i as i32 * cw;
-            let fit: String = value.chars().take((cw - 1).max(1) as usize).collect();
+            let room = (cw - 1).max(1) as usize;
+            let mut fit: String = value.chars().take(room).collect();
+            if label == "Tarifa" {
+                // which of the two it is goes before half a word
+                if value.chars().count() > room
+                    && let Some((rate, _)) = value.rsplit_once(' ')
+                {
+                    fit = rate.chars().take(room).collect();
+                }
+                self.hit(hits, x, y, cw - 1, Hit::Price);
+                self.hit(hits, x, y + 1, cw - 1, Hit::Price);
+            }
             self.text(x, y, label, Role::Dim);
             self.text(x, y + 1, &fit, role);
         }
@@ -773,7 +793,7 @@ impl Painter<'_> {
             if let (Some(m), Some(_)) = (money, k) {
                 self.text(x + 19, yy, m, Role::Highlight);
             }
-            self.hit(hits, x, yy, w, range);
+            self.hit(hits, x, yy, w, Hit::Open(range));
         }
     }
 
@@ -794,7 +814,7 @@ impl Painter<'_> {
         if let (Some(m), Some(_)) = (&d.money[0], d.totals.today) {
             self.text(17, 2, m, Role::Highlight);
         }
-        self.hit(hits, 2, 2, w - 4, Range::Today);
+        self.hit(hits, 2, 2, w - 4, Hit::Open(Range::Today));
         let (meter, mrole) = meter_text(&d.feed);
         self.text(2, 3, &meter, mrole);
         self.wave(2, 4, w - 4, h - 5, d);

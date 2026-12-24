@@ -12,7 +12,7 @@ mkdir -p "$out"
 AEGIS_SHOTS=$raw cargo test --release --test readme -- --ignored
 
 jobs=()
-for clip in home energy system sensors disk; do
+for clip in home energy price system sensors disk; do
   ffmpeg -v error -y -i "$raw/$clip.mkv" -c:v libwebp_anim -lossless 0 -q:v 82 \
     -compression_level 5 -loop 0 "$out/$clip.webp" &
   jobs+=($!)

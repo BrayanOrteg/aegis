@@ -36,6 +36,9 @@ the monitor's own:
 - Mini mode: the wheel goes from Energía to Sensores and back, drag, double
   click to return. It is painted on pixels (`src/ui/mini.rs`, `paint_sketch` in
   `src/window/surface.rs`). Text must not touch or leave the window.
+- The price: `e` on Energía, another currency, a price, save. It writes
+  `%APPDATA%\aegis\tariff`. A decimal comma and a point must both work, the
+  numeric keypad's too.
 - The key `Ctrl+Alt+P`, the icon by the clock, the blur, a change of scale
   between monitors, and sleep and wake.
 - `aegis --sensors`: every value the screens show, or why it is missing.

@@ -8,7 +8,7 @@ use aegis::app::{FrameCtx, ModuleEvent};
 use aegis::data::bucket::Bucket;
 use aegis::data::csv::Sample;
 use aegis::modules::energy::live::{self, Live};
-use aegis::modules::energy::panel::{Feed, PanelData};
+use aegis::modules::energy::panel::{Feed, Hit, PanelData};
 use aegis::screen::Range;
 use aegis::tariff::{Price, Tariff};
 use aegis::theme::palette::FIXED;
@@ -374,7 +374,7 @@ fn clicking_hoy_semana_mes_opens_that_range() {
         ("Mes ", Range::Month),
     ] {
         let (x, y) = find_cell(&buf, word).unwrap_or_else(|| panic!("{word}"));
-        assert_eq!(live.on_click(x + 6, y), Some(range), "{word}");
+        assert_eq!(live.on_click(x + 6, y), Some(Hit::Open(range)), "{word}");
     }
     assert_eq!(live.on_click(0, 0), None);
 }

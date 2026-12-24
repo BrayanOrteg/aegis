@@ -534,7 +534,8 @@ fn draw(buf: &mut Buffer, area: Rect, cal: &Calendar, ctx: &FrameCtx) -> Vec<(Re
         }
         x += len(s.label()) + 3;
     }
-    let ux = w - 3 - if rate { 9 } else { 3 };
+    let symbol = ctx.tariff.currency.symbol();
+    let ux = w - 3 - if rate { 8 + len(symbol) } else { 3 };
     if ux > x {
         p.text(
             ux,
@@ -547,7 +548,7 @@ fn draw(buf: &mut Buffer, area: Rect, cal: &Calendar, ctx: &FrameCtx) -> Vec<(Re
             p.text(
                 ux + 6,
                 1,
-                "$",
+                symbol,
                 if money { Role::Highlight } else { Role::Dim },
             );
         }
@@ -699,12 +700,14 @@ fn draw(buf: &mut Buffer, area: Rect, cal: &Calendar, ctx: &FrameCtx) -> Vec<(Re
         p.text(2, h - 2, " historial no disponible ", Role::Critical);
     }
     let keys = if w >= 104 {
-        " ←→↑↓ mover · [ ] mes · t w m vista · x kWh/$ · ⏎ gráfica · a todo · esc panel "
+        format!(
+            " ←→↑↓ mover · [ ] mes · t w m vista · x kWh/{symbol} · ⏎ gráfica · a todo · esc panel "
+        )
     } else {
-        " ←→↑↓ [ ] · t w m · x · ⏎ · esc "
+        " ←→↑↓ [ ] · t w m · x · ⏎ · esc ".into()
     };
-    if len(keys) < w - 4 {
-        p.text(2, h - 1, keys, Role::Dim);
+    if len(&keys) < w - 4 {
+        p.text(2, h - 1, &keys, Role::Dim);
     }
     hits
 }

@@ -10,7 +10,9 @@ use aegis::tariff::Tariff;
 use aegis::theme::Theme;
 use aegis::ui::wave::Bands;
 use aegis::visibility::Seen;
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use std::io;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -828,4 +830,119 @@ fn the_mini_mode_leaves_the_eye_asleep() {
     };
     a.on_event(Event::Mouse(wheel), &mut Fake::new());
     assert!(a.home.asleep());
+}
+
+/// What the app draws, as text.
+fn screen(a: &mut App, w: u16, h: u16) -> String {
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+    term.draw(|f| a.draw(f, chrono::Utc::now(), false)).unwrap();
+    let buf = term.backend().buffer().clone();
+    let row = |y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>();
+    (0..h).map(row).collect::<Vec<_>>().join("\n")
+}
+
+fn press(a: &mut App, keys: &[KeyCode]) {
+    let mut window = Fake::new();
+    for &k in keys {
+        assert!(a.on_event(key(k), &mut window));
+    }
+    assert_eq!(window.quits, 0);
+}
+
+fn typed(a: &mut App, text: &str) {
+    text.chars().for_each(|c| press(a, &[KeyCode::Char(c)]));
+}
+
+#[test]
+fn the_price_is_set_from_energy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.tariff_file = dir.path().join("tariff");
+    press(&mut a, &[KeyCode::Char('1'), KeyCode::Char('e')]);
+    assert!(screen(&mut a, 112, 35).contains("COP · peso colombiano"));
+    // a dollar, and its price; digits and `q` are the form's
+    press(&mut a, &[KeyCode::Right, KeyCode::Down]);
+    typed(&mut a, "q0,2x8");
+    let shot = screen(&mut a, 112, 35);
+    assert!(shot.contains("1.85 kWh = US$0.52"), "{shot}");
+    press(&mut a, &[KeyCode::Enter, KeyCode::Enter, KeyCode::Enter]);
+    assert_eq!(a.tariff.prices(), (Some(0.28), None));
+    let shot = screen(&mut a, 112, 35);
+    assert!(
+        !shot.contains("Tu tarifa") && shot.contains("@ US$0.28/kWh"),
+        "{shot}"
+    );
+
+    // Esc forgets what was typed, and does not leave the screen
+    press(&mut a, &[KeyCode::Char('e'), KeyCode::Down]);
+    typed(&mut a, "7");
+    press(&mut a, &[KeyCode::Esc]);
+    assert_eq!(a.tariff.prices(), (Some(0.28), None));
+    assert_eq!(a.nav.tab(), Tab::Energy);
+}
+
+#[test]
+fn a_wrong_price_is_not_saved_and_the_form_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.tariff_file = dir.path().join("tariff");
+    press(&mut a, &[KeyCode::Char('1'), KeyCode::Char('e')]);
+    press(&mut a, &[KeyCode::Down, KeyCode::Down]);
+    typed(&mut a, "500");
+    press(&mut a, &[KeyCode::Down, KeyCode::Enter]);
+    let shot = screen(&mut a, 112, 35);
+    assert!(shot.contains("falta el valor del kWh"), "{shot}");
+    assert!(!a.tariff_file.exists());
+    // the file's place is a folder: said, and what was typed stays
+    std::fs::create_dir(&a.tariff_file).unwrap();
+    press(&mut a, &[KeyCode::Up, KeyCode::Up]);
+    typed(&mut a, "900");
+    press(&mut a, &[KeyCode::Down, KeyCode::Down, KeyCode::Enter]);
+    let shot = screen(&mut a, 112, 35);
+    assert!(
+        shot.contains("no se guardó") && shot.contains("900"),
+        "{shot}"
+    );
+}
+
+#[test]
+fn the_form_fits_the_smallest_window_or_closes() {
+    let mut a = app();
+    press(&mut a, &[KeyCode::Char('1'), KeyCode::Char('e')]);
+    let shot = screen(&mut a, 40, 12);
+    assert!(
+        shot.contains("Guardar") && shot.contains("Cancelar"),
+        "{shot}"
+    );
+    screen(&mut a, 30, 8);
+    assert!(!screen(&mut a, 112, 35).contains("Tu tarifa"));
+}
+
+#[test]
+fn the_form_answers_to_the_mouse() {
+    let mut a = app();
+    press(&mut a, &[KeyCode::Char('1')]);
+    let mut click = |a: &mut App, text: &str, inside: &str| {
+        let shot = screen(a, 112, 35);
+        let rows = shot.lines().enumerate();
+        let mut rows = rows.filter(|(_, l)| l.contains(inside));
+        let (y, line) = rows.find(|(_, l)| l.contains(text)).expect(text);
+        let from = line.find(inside).unwrap();
+        let at = from + line[from..].find(text).unwrap();
+        let m = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: line[..at].chars().count() as u16,
+            row: y as u16,
+            modifiers: KeyModifiers::NONE,
+        };
+        a.on_event(Event::Mouse(m), &mut Fake::new());
+    };
+    click(&mut a, "Tarifa", "Tarifa");
+    click(&mut a, "›", "Moneda");
+    assert!(screen(&mut a, 112, 35).contains("USD · dólar"));
+    click(&mut a, "‹", "Moneda");
+    click(&mut a, "Medidor", "Medidor"); // out of it: nothing
+    assert!(screen(&mut a, 112, 35).contains("COP · peso"));
+    click(&mut a, "Cancelar", "Cancelar");
+    assert!(!screen(&mut a, 112, 35).contains("Tu tarifa"));
 }

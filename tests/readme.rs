@@ -533,6 +533,30 @@ fn energy() {
     film.end();
 }
 
+/// A price in dollars, on a PC that has none.
+#[test]
+#[ignore = "makes the README's pictures"]
+fn price() {
+    let Some(mut film) = Film::new("price", SIZE, 1.0, false) else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    film.app.tariff = Tariff::default();
+    film.app.tariff_file = folder.path().join("tariff");
+    film.key(KeyCode::Char('1'), 1.2);
+    film.key(KeyCode::Char('e'), 1.2);
+    film.key(KeyCode::Right, 0.9);
+    film.key(KeyCode::Down, 0.5);
+    for c in "0.28".chars() {
+        film.key(KeyCode::Char(c), 0.2);
+    }
+    film.wait(0.8);
+    film.key(KeyCode::Down, 0.6);
+    film.key(KeyCode::Down, 0.7);
+    film.key(KeyCode::Enter, 2.5);
+    film.end();
+}
+
 #[test]
 #[ignore = "makes the README's pictures"]
 fn system() {

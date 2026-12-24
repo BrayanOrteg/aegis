@@ -358,6 +358,47 @@ the GPU is found by looking at every open file, every 10 s; a new process is
 looked at as it appears. The disk is asked of each process only with its box
 chosen.
 
+### On Windows
+
+The same screen, read without administrator rights
+(`src/hw/proc/windows.rs`): one `SystemProcessInformation` question gives
+every process with its CPU time, memory and I/O, the system's too, as Task
+Manager asks it; the GPU comes from the `GPU Engine` and `GPU Process Memory`
+counters. A reading takes about 4 ms.
+
+Windows has no terminals' jobs, units or Steam `reaper`, so an app is told by
+who started it and where its program lives (`src/hw/apps/windows.rs`):
+
+1. A process goes with the one that started it, up to one started by a
+   launcher of Windows (`explorer`, `services`, `svchost`…) or by one that
+   ended. That one names the row, by its program's name; rows of one
+   program are one (a browser's 25 processes, its two windows).
+2. A program from another folder than its parent's is an app of its own: a
+   game a launcher started, a command typed in a terminal. One cut a line,
+   the nearest its top, so what a command or a game starts stays with it. A
+   subfolder of the parent's, a program of Windows (`cmd`, `conhost`), a web
+   view's engine and a terminal's console do not cut.
+3. A service is a row of its own: `MsMpEng` is Defender.
+4. Windows' own processes are one row, "Windows": the kernel's, the
+   session's, `dwm`, `explorer`, the shared `svchost`s and what they start.
+   A task that `svchost` started elevated cannot be told from Windows'
+   brokers, and goes there too. A shell opened from the desktop is an app.
+
+| column | on Windows |
+|---|---|
+| CPU % | without the children that ended: Windows does not keep them |
+| RAM aprox. | the private working set, Task Manager's "Memoria" |
+| GPU %, VRAM aprox. | Task Manager's, of every GPU |
+| Leído/s, Escrito/s | all its file and device I/O, not only the disk's |
+
+Closing asks with `WM_CLOSE` to the app's windows, as their close button. One
+without a window "no responde" at once, and forcing (`TerminateProcess`) is
+asked for, as on Linux. What is not in your session (services, another
+person's) is "de otro usuario": Windows refuses it without administrator
+rights. "Windows" cannot be closed: "es parte de Windows". In the mini view
+the right button turns which component leads; the window's menu is on the
+tray icon.
+
 ## Disco
 
 The free space on top, with what changed since yesterday (from `space.tsv`, no

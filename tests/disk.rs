@@ -568,8 +568,16 @@ mod run {
     /// The disk's thread, with a script in place of `aegis --scan`.
     fn thread(d: &TempDir, script: &str) -> (Sender<Ask>, Receiver<ModuleEvent>) {
         let program = d.path().join("fake");
-        fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let text = d.path().join("fake.txt");
+        fs::write(&text, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&text, fs::Permissions::from_mode(0o755)).unwrap();
+        // Another process writes the program: a file this one had open to write
+        // can be inherited by a test that starts its own at that moment, and
+        // Linux does not run a file somebody can still write.
+        let copied = std::process::Command::new("cp")
+            .args([&text, &program])
+            .status();
+        assert!(copied.unwrap().success());
         let (tx, rx) = channel();
         (spawn_with(tx, d.path().into(), program), rx)
     }

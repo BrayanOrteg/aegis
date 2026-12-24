@@ -15,7 +15,9 @@
 //! - Its I/O is all its file and device I/O, not only the disk's: Windows
 //!   counts no other per process without administrator rights.
 //! - There are no process groups, terminals, users or units: `pgrp` is the
-//!   pid, `tty` 0, `uid` 0 and `unit` empty.
+//!   pid, `tty` 0 and `unit` empty, and `uid` is the session: another
+//!   session's are another person's, and the services' (session 0) are
+//!   the system's.
 
 use super::super::windows::{Handle, Values, add, engine, values};
 use super::super::{DiskIo, MAX_GAP};
@@ -181,7 +183,8 @@ impl Reader {
                 pgrp: s.pid as i32,
                 session: s.session as i32,
                 tty: 0,
-                uid: 0,
+                // the session: whose processes are the person's own
+                uid: s.session,
                 name: s.name,
                 exe: exe.as_deref().map(file_name),
                 folder: folder.map(str::to_string),

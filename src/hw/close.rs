@@ -1,8 +1,9 @@
 //! Closing an app: who may be closed, who gets the signal, and sending it.
 //!
 //! The first part is pure: it decides from the list of apps. The second one
-//! signals, only on Linux, in a thread of its own, so it works even while a
-//! GPU that does not answer holds the hardware's thread.
+//! sends the order (signals on Linux, `close::windows` on Windows) in a
+//! thread of its own, so it works even while a GPU that does not answer
+//! holds the hardware's thread.
 
 use super::apps::{App, Key, line};
 use super::proc::Proc;
@@ -46,12 +47,16 @@ pub enum Reason {
     /// Every X11 app draws through it.
     XServer,
     OtherUser,
+    /// Windows' own processes.
+    System,
 }
 
 /// Whether `app`, one of `apps`, may be closed.
 pub fn check(app: &App, apps: &[App], ctx: &Context) -> Result<(), Reason> {
-    if app.key == Key::Rest {
-        return Err(Reason::Rest);
+    match app.key {
+        Key::Rest => return Err(Reason::Rest),
+        Key::System => return Err(Reason::System),
+        _ => {}
     }
     let by_pid = by_pid(apps);
     let mine: HashSet<i32> = by_pid
@@ -184,21 +189,26 @@ pub enum Outcome {
 
 #[cfg(target_os = "linux")]
 pub use linux::{run, spawn};
+#[cfg(windows)]
+pub use windows::{run, spawn};
 
 /// Nothing closes here yet: the orders are dropped.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn spawn(
     _: std::sync::mpsc::Sender<crate::app::ModuleEvent>,
 ) -> std::sync::mpsc::Sender<Order> {
     std::sync::mpsc::channel().0
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl Context {
     pub fn here() -> Context {
         Context::default()
     }
 }
+
+#[cfg(windows)]
+mod windows;
 
 #[cfg(target_os = "linux")]
 mod linux {

@@ -964,6 +964,7 @@ fn refusal(why: Reason) -> &'static str {
         Reason::Session => "es parte de la sesión",
         Reason::XServer => "las apps X11 dependen de él",
         Reason::OtherUser => "es de otro usuario",
+        Reason::System => "es parte de Windows",
     }
 }
 

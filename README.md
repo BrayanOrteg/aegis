@@ -1,6 +1,40 @@
 # aegis
 
-Live power consumption and energy history TUI for this PC. Rust + ratatui.
+What the PC is doing, and what it costs: live power and its history, who uses
+the hardware, the sensors and what fills the disk. In a window of its own or in
+a terminal. Rust + ratatui.
+
+![Home: the eye wakes, the Geass flies out and the ring of the four screens opens](docs/media/home.webp)
+
+## A look
+
+The real app on a made-up PC. System and Disk are only on Linux for now.
+
+**Energía**: what the PC draws now; the calendar in kWh or in money; and how a
+week added up.
+
+![Energy: the live panel, the calendar and the chart](docs/media/energy.webp)
+
+**Sistema**: who uses the CPU, the GPU, the memory and the disk. Search an app,
+open it to see its processes, close it.
+
+![System: the apps ordered by each component, a search and the closing dialog](docs/media/system.webp)
+
+**Sensores**: the CPU and the GPU, with their last ten minutes.
+
+![Sensors: load, temperature, power, clocks and memory](docs/media/sensors.webp)
+
+**Disco**: what fills the disk, by folder and by kind, and what grew.
+
+![Disk: into a folder, the kinds of file and what grew in a week](docs/media/disk.webp)
+
+**Mini mode**: a small window, always on top; the wheel goes from one view to
+the next.
+
+![The four mini views: Energy, System, Sensors and Disk](docs/media/mini.png)
+
+## The screens
+
 Design: `docs/designs/aegis.md` (project root, rev. 3), and for the tabs and
 the new screens `docs/designs/aegis-pantallas.md`.
 
@@ -587,6 +621,11 @@ the pacer brings to 12 fps (0.8 and 1.7 % of a core), and only while it
 moves. Choosing another quarter paints two of them again for a quarter of a
 second, at 10 to 16 ms a frame; new data, every 2 s, about 4 to 6 ms.
 
+The window in full screen, 2560×1440, on 2026-12-24 (11 s each, a nearly idle
+desktop, 71–73 MB of memory): Home 0.43, Energy 1.99, System 0.50, Sensors
+1.74 and Disk 0.11 % of a core. Energy and Sensors pass their limit there: they
+never stop moving, and the pacer does not go below its slowest rate.
+
 `bash tools/selfcost.sh --app hidden` (or `shown`, or `system`) measures the `aegis-app`
 already running, for as long as `SECS`, without touching it; the mini window
 counts as shown. Hidden, it spends 0.08–0.09 % of a core (limit 0.1), of
@@ -635,6 +674,7 @@ make install        # binary + user timer + linger
 make install-meter  # deploy meter/ (sudo): the root sampler and its unit
 make meter-status   # deployed sampler == repo?
 make selfcost       # ~5 min, against the installed binary
+bash tools/readme-media.sh  # the pictures above, again (needs ffmpeg)
 ```
 
 ## Install

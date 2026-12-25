@@ -111,11 +111,11 @@ pub fn folder(data: &Path) -> std::path::PathBuf {
     data.join("scans")
 }
 
-#[cfg(target_os = "linux")]
-pub use linux::{child, spawn, spawn_with};
+#[cfg(any(target_os = "linux", windows))]
+pub use process::{child, spawn, spawn_with};
 
-/// Nobody scans here yet: the thread that would is not there.
-#[cfg(not(target_os = "linux"))]
+/// Nobody scans here: the thread that would is not there.
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn spawn(
     _: std::sync::mpsc::Sender<crate::app::ModuleEvent>,
     _: std::path::PathBuf,
@@ -123,18 +123,17 @@ pub fn spawn(
     std::sync::mpsc::channel().0
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", windows))]
+mod process {
     use super::{Ask, End, Found, Report, Unsaved, Walking, folder};
     use crate::app::ModuleEvent;
     use crate::data::clock::{Clock, SystemClock, local_tz};
     use crate::data::space;
     use crate::disk::Scan;
-    use crate::disk::scan::{Progress, roots, scan};
+    use crate::disk::scan::{Progress, here, scan, used};
     use crate::disk::store::{self, Saved};
-    use std::fs::{DirBuilder, File, TryLockError};
+    use std::fs::{File, TryLockError};
     use std::io::{self, BufRead, BufReader, Read, Write};
-    use std::os::unix::fs::DirBuilderExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdout, Command, Stdio};
     use std::sync::atomic::Ordering::Relaxed;
@@ -152,11 +151,10 @@ mod linux {
 
     /// `--scan`. Returns the exit code.
     pub fn child(data: &Path) -> i32 {
-        // of this thread, and of those it starts
-        let _ = rustix::process::nice(19);
+        lowest();
         let dir = folder(data);
         let _ = std::fs::create_dir_all(data);
-        let _ = DirBuilder::new().mode(0o700).create(&dir);
+        private(&dir);
         // held until the process ends, however it does; without a folder to
         // hold it in there is nothing to write either
         let lock = File::create(dir.join("lock"));
@@ -167,19 +165,12 @@ mod linux {
             return 1;
         }
 
-        let home = std::env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from);
-        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-        let roots = roots(&mounts, &home);
+        let roots = here();
         if roots.enter.is_empty() {
             eprintln!("no mount to scan");
             return 1;
         }
-        let used = || -> u64 {
-            let all = roots.filesystems.iter();
-            all.filter_map(|p| rustix::fs::statvfs(p).ok())
-                .map(|v| v.f_blocks.saturating_sub(v.f_bfree) * v.f_frsize)
-                .sum()
-        };
+        let used = || used(&roots);
         let before = used();
         let progress = Progress::default();
         let tell = || {
@@ -237,8 +228,7 @@ mod linux {
 
     /// Starts the disk's thread. `data` is aegis' data folder.
     pub fn spawn(tx: Sender<ModuleEvent>, data: PathBuf) -> Sender<Ask> {
-        // itself, even if the file was replaced by an update since it started
-        spawn_with(tx, data, "/proc/self/exe".into())
+        spawn_with(tx, data, itself())
     }
 
     /// The same, with the program that scans.
@@ -302,13 +292,15 @@ mod linux {
         if r.child.is_some() {
             return true;
         }
-        let child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .arg("--scan")
             .env("AEGIS_DATA", data)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
+            .stderr(Stdio::null());
+        quiet(&mut command);
+        let child = command.spawn();
         let Ok(mut child) = child else {
             return send(tx, Report::Ended(End::Failed));
         };
@@ -352,7 +344,8 @@ mod linux {
             if !matches!(out.read_line(&mut line), Ok(1..)) {
                 return (End::Failed, None);
             }
-            let mut f = line.trim_end_matches('\n').split('\t');
+            // a batch file's `echo` ends it in `\r\n`
+            let mut f = line.trim_end_matches(['\n', '\r']).split('\t');
             match f.next() {
                 Some("walking") => {
                     let mut n = || f.next().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -383,5 +376,59 @@ mod linux {
                 _ => {}
             }
         }
+    }
+
+    /// Of this thread, and of those it starts: the walk waits for everything
+    /// else, its disk reads too.
+    #[cfg(target_os = "linux")]
+    fn lowest() {
+        let _ = rustix::process::nice(19);
+    }
+
+    /// The whole process, its disk reads too.
+    #[cfg(windows)]
+    fn lowest() {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, PROCESS_MODE_BACKGROUND_BEGIN, SetPriorityClass,
+        };
+        // SAFETY: the pseudo handle of this process needs no closing.
+        unsafe { SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN) };
+    }
+
+    /// The scans' folder, for the user's eyes only: they have the names of
+    /// their folders.
+    #[cfg(target_os = "linux")]
+    fn private(dir: &Path) {
+        use std::os::unix::fs::DirBuilderExt;
+        let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
+    }
+
+    /// Under the user's `AppData\Local`, which only they and the system may
+    /// read, and what is made in it inherits that.
+    #[cfg(windows)]
+    fn private(dir: &Path) {
+        let _ = std::fs::create_dir(dir);
+    }
+
+    /// Itself, even if the file was replaced by an update since it started.
+    #[cfg(target_os = "linux")]
+    fn itself() -> PathBuf {
+        "/proc/self/exe".into()
+    }
+
+    #[cfg(windows)]
+    fn itself() -> PathBuf {
+        std::env::current_exe().unwrap_or_else(|_| "aegis-app.exe".into())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn quiet(_: &mut Command) {}
+
+    /// Without a console window, when the program is `aegis.exe`.
+    #[cfg(windows)]
+    fn quiet(command: &mut Command) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
     }
 }

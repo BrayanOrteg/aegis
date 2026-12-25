@@ -33,7 +33,7 @@ fn main() {
             }
         }
         // What the Disk screen starts; `disk::run` has what it says.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         Some("--scan") => std::process::exit(aegis::disk::run::child(&paths::data_dir())),
         Some("--dump-theme") => {
             // Resolved role table: the Phase 2 acceptance check.

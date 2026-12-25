@@ -81,8 +81,8 @@ fn draw(home: &Home, w: u16, h: u16) -> String {
         .join("\n")
 }
 
-/// Only on Linux: elsewhere System and Disk are still "pronto".
-#[cfg(target_os = "linux")]
+/// Where every screen can be read: elsewhere they are "pronto".
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn snapshots() {
     let home = Home::default();

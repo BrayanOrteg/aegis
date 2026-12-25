@@ -16,8 +16,8 @@ with what a real PC answered.
 | Energía | done; the new drawings need a look |
 | Sensores | done; the new drawings need a look |
 | Sistema | done |
-| Disco | dimmed, no scan yet |
-| mini views | Energía, Sensores and Sistema work; Disco's comes with its screen |
+| Disco | done; needs a look |
+| mini views | all four work; Disco's needs a look |
 
 The screens are shared: they draw from plain data and do not change. What is
 missing is what fills that data on Windows. A tab is lit by `Tab::available`
@@ -59,22 +59,12 @@ core (the budget is 2 %). The author tried the screen and its right click.
 
 ## Step 3: Disco
 
-Its own pull request. The kinds, the growth, the saved scans and the screen are
-shared. To write:
+Written, in its own pull request: the walk (`src/disk/scan/windows.rs`), the
+scan's process at the lowest priority, Windows' kinds, and the tab. The
+README's "Disco" says how, with what a real PC measured.
 
-- **The walk**: `src/disk/scan.rs` is for Linux (mounts, blocks in use, inodes).
-  On Windows: the system's volume and the user's; do not follow junctions or
-  symbolic links; count a file with several names once; use the size on disk,
-  and do not download OneDrive's files that are only in the cloud.
-- **The process**: `aegis --scan` in `src/disk/run.rs` and `src/main.rs`, and
-  in `aegis-app`, with the lowest priority. No administrator rights: what it may
-  not open is "sin acceso".
-- **The kinds**: `src/disk/kinds.rs` knows Linux's folders. Add Windows' own
-  (`Program Files`, `AppData`, the stores' game folders).
-- A scan holds the names of the user's folders. It stays on the PC, in a folder
-  only they can read: never in a test, a log, a commit or an issue.
-
-`data::space` already records the free space on Windows.
+Left: a look at the screen, at the three sizes, with a scan running and one
+done, and cancelling one.
 
 ## What binds every change
 

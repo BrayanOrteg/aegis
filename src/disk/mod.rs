@@ -7,7 +7,7 @@
 pub mod growth;
 pub mod kinds;
 pub mod run;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod scan;
 pub mod store;
 

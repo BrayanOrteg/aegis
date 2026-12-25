@@ -1,6 +1,6 @@
-//! aegis in its own window. `--tray` starts it hidden, by the clock; on Linux,
-//! `--toggle` shows or hides the one that is running, and `--scan` is what the
-//! Disk screen starts.
+//! aegis in its own window. `--tray` starts it hidden, by the clock; `--scan`
+//! is what the Disk screen starts; on Linux, `--toggle` shows or hides the one
+//! that is running.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 fn has(flag: &str) -> bool {
@@ -9,6 +9,9 @@ fn has(flag: &str) -> bool {
 
 #[cfg(windows)]
 fn main() -> std::io::Result<()> {
+    if has("--scan") {
+        std::process::exit(aegis::disk::run::child(&aegis::paths::data_dir()));
+    }
     aegis::win::run(has("--tray"))
 }
 

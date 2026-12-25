@@ -74,6 +74,36 @@ const GAME_FOLDERS: &[&str] = &[
     "PrismLauncher",
 ];
 
+/// Windows' own: the stores' and launchers' folders of games.
+const WINDOWS_GAME_FOLDERS: &[&str] = &[
+    "Riot Games",
+    "Epic Games",
+    "XboxGames",
+    "GOG Games",
+    "EA Games",
+    "Ubisoft Game Launcher",
+    "Battle.net",
+];
+
+/// Windows' folders of the system and of programs, at a volume's root.
+const WINDOWS_PROGRAM_ROOTS: &[&str] = &[
+    "Windows",
+    "Program Files",
+    "Program Files (x86)",
+    "ProgramData",
+];
+
+/// Windows' caches, wherever they are.
+const WINDOWS_CACHE_FOLDERS: &[&str] = &[
+    "INetCache",
+    "D3DSCache",
+    "DXCache",
+    "GLCache",
+    "Code Cache",
+    "GPUCache",
+    "CrashDumps",
+];
+
 const MODEL_FOLDERS: &[&str] = &["huggingface", ".ollama", ".lmstudio", "lm-studio"];
 
 const CODE_FOLDERS: &[&str] = &[
@@ -127,17 +157,61 @@ const ARCHIVE_EXTS: &[&str] = &[
     "vdi", "vmdk", "vhd", "vhdx", "deb", "rpm", "appimage", "dmg", "cab",
 ];
 
+/// Programs, and Windows' own files (`pagefile.sys`).
+const PROGRAM_EXTS: &[&str] = &["exe", "dll", "sys", "msi", "msix", "appx"];
+
 const DOCUMENT_EXTS: &[&str] = &[
     "pdf", "doc", "docx", "odt", "rtf", "txt", "md", "epub", "mobi", "xls", "xlsx", "ods", "csv",
     "tsv", "ppt", "pptx", "odp", "tex",
 ];
 
+/// Windows' names are the same in any case.
+fn same(value: &OsStr, expected: &str) -> bool {
+    if cfg!(windows) {
+        value.eq_ignore_ascii_case(expected)
+    } else {
+        value == OsStr::new(expected)
+    }
+}
+
 fn is(value: Option<&OsStr>, expected: &str) -> bool {
-    value == Some(OsStr::new(expected))
+    value.is_some_and(|v| same(v, expected))
 }
 
 fn one_of(value: Option<&OsStr>, list: &[&str]) -> bool {
-    value.is_some_and(|v| list.iter().any(|&s| v == OsStr::new(s)))
+    value.is_some_and(|v| list.iter().any(|&s| same(v, s)))
+}
+
+/// The name of a folder right at a volume's root, as `Windows` in `C:\Windows`.
+fn at_root(path: &Path) -> Option<&OsStr> {
+    use std::path::Component;
+    let mut names = path.components().filter_map(|c| match c {
+        Component::Normal(n) => Some(n),
+        _ => None,
+    });
+    let first = names.next();
+    names.next().is_none().then_some(first).flatten()
+}
+
+/// Windows' own rules, where Linux has none: none of them is asked there.
+fn windows(name: Option<&OsStr>, above: Option<&OsStr>, path: &Path) -> Option<Kind> {
+    if !cfg!(windows) {
+        return None;
+    }
+    if one_of(name, WINDOWS_GAME_FOLDERS) {
+        Some(Kind::Games)
+    } else if one_of(name, WINDOWS_CACHE_FOLDERS)
+        || (is(name, "Temp") && (is(above, "Local") || is(above, "Windows")))
+    {
+        Some(Kind::Caches)
+    } else if one_of(at_root(path), WINDOWS_PROGRAM_ROOTS)
+        || is(name, "WindowsApps")
+        || (is(name, "Programs") && is(above, "Local"))
+    {
+        Some(Kind::Programs)
+    } else {
+        None
+    }
 }
 
 fn program_path(path: &Path) -> bool {
@@ -157,7 +231,9 @@ pub fn folder(parent: Option<Kind>, path: &Path) -> Option<Kind> {
     let name = path.file_name();
     let above = path.parent().and_then(Path::file_name);
 
-    let found = if one_of(name, GAME_FOLDERS) || (is(name, "Steam") && is(above, "share")) {
+    let found = if let Some(kind) = windows(name, above, path) {
+        Some(kind)
+    } else if one_of(name, GAME_FOLDERS) || (is(name, "Steam") && is(above, "share")) {
         Some(Kind::Games)
     } else if one_of(name, MODEL_FOLDERS)
         || (is(name, "ollama") && one_of(above, SHARE_OR_LIB))
@@ -202,6 +278,8 @@ pub fn extension(name: &OsStr) -> Kind {
         Kind::Code
     } else if in_table(ARCHIVE_EXTS, ext) {
         Kind::Archives
+    } else if in_table(PROGRAM_EXTS, ext) {
+        Kind::Programs
     } else if in_table(DOCUMENT_EXTS, ext) {
         Kind::Documents
     } else {
@@ -256,6 +334,25 @@ mod tests {
         assert_eq!(kind(Path::new("/home/ana/a.tar.gz")), Kind::Archives);
         assert_eq!(kind(Path::new("/home/ana/README")), Kind::Other);
         assert_eq!(kind(Path::new("/home/ana/.bashrc")), Kind::Other);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_rules() {
+        let k = |p: &str| kind(Path::new(p));
+        assert_eq!(k(r"\\?\C:\Windows\WinSxS\x\a.png"), Kind::Programs);
+        assert_eq!(k(r"C:\Program Files (x86)\App\data.bin"), Kind::Programs);
+        assert_eq!(k(r"C:\Windows\Temp\a.mp4"), Kind::Caches);
+        assert_eq!(k(r"C:\Users\ana\AppData\Local\Temp\a.zip"), Kind::Caches);
+        assert_eq!(
+            k(r"C:\Users\ana\AppData\Local\Programs\App\a.png"),
+            Kind::Programs
+        );
+        assert_eq!(k(r"C:\Riot Games\Game\a.wad"), Kind::Games);
+        assert_eq!(k(r"D:\SteamLibrary\SteamApps\common\G\a.mp4"), Kind::Games);
+        // a folder of that name deeper in is not the system's
+        assert_eq!(k(r"C:\Users\ana\Windows\a.mp4"), Kind::Video);
+        assert_eq!(k(r"C:\pagefile.sys"), Kind::Programs);
     }
 
     #[test]

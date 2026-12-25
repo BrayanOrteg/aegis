@@ -1,20 +1,27 @@
-//! The walk: every folder of the filesystems of `/` and of the home, by four
-//! threads, and the tree that is kept of it.
-//!
-//! A file's size is the blocks it uses. btrfs tells them as they would be
-//! without compression, and says nothing of what is shared with a snapshot.
+//! The walk: every folder of the system's and the home's filesystems, by four
+//! threads, and the tree that is kept of it. What to walk and how a folder is
+//! read is each system's (`linux`, `windows`).
 
 use super::kinds::{self, Kind};
 use super::{MIN_FILE, MIN_FOLDER, Node, Scan, What};
-use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
-use std::fmt::Write as _;
-use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(target_os = "linux")]
+pub use linux::{clean, here, roots, used};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as os;
+#[cfg(windows)]
+pub use windows::{clean, here, used};
 
 const THREADS: usize = 4;
 
@@ -27,119 +34,6 @@ pub struct Roots {
     pub skip: HashSet<PathBuf>,
     /// A mount point of each filesystem, to ask how full it is.
     pub filesystems: Vec<PathBuf>,
-}
-
-/// A line of `/proc/self/mountinfo`.
-struct Mount<'a> {
-    /// The device: every subvolume of a btrfs has the same here.
-    dev: &'a str,
-    /// The folder of the filesystem that is mounted.
-    root: PathBuf,
-    /// Tells a btrfs's subvolumes apart; empty elsewhere.
-    subvolume: &'a str,
-    kind: &'a str,
-}
-
-/// Which mounts to walk, from the text of `/proc/self/mountinfo`: those of
-/// the filesystem of `/` and of the one that has `home`, each subvolume once
-/// (a folder can be mounted in several places), and no snapshots.
-pub fn roots(mountinfo: &str, home: &Path) -> Roots {
-    let mut mounts: HashMap<PathBuf, Mount> = HashMap::new();
-    for line in mountinfo.lines() {
-        if let Some((at, m)) = mount(line) {
-            mounts.insert(at, m); // the last one over a place is what is seen
-        }
-    }
-    let of_home = home.ancestors().find(|p| mounts.contains_key(*p));
-    let main = [Some(Path::new("/")), of_home];
-    let mains: Vec<&Path> = main.into_iter().flatten().collect();
-    let mut devs: Vec<&str> = Vec::new();
-    let mut filesystems = Vec::new();
-    for at in &mains {
-        match mounts.get(*at) {
-            Some(m) if !remote(m.kind) && !devs.contains(&m.dev) => {
-                devs.push(m.dev);
-                filesystems.push(at.to_path_buf());
-            }
-            _ => {}
-        }
-    }
-
-    // the whole subvolume before a folder of it, `/` and the home before a
-    // second mount of the same, and then the shortest path
-    let mut found: Vec<(&PathBuf, &Mount)> = mounts
-        .iter()
-        .filter(|(at, m)| {
-            let snapshot = |p: &Path| p.iter().any(|c| c == ".snapshots");
-            // a system may itself run from a snapshot
-            let main = mains.contains(&at.as_path());
-            devs.contains(&m.dev) && (main || !snapshot(at) && !snapshot(&m.root))
-        })
-        .collect();
-    found.sort_by_key(|(at, m)| {
-        let main = mains.contains(&at.as_path());
-        (
-            !main,
-            m.root.components().count(),
-            at.components().count(),
-            *at,
-        )
-    });
-    let mut seen = HashSet::new();
-    let mut enter: Vec<PathBuf> = found
-        .into_iter()
-        .filter(|(_, m)| seen.insert((m.dev, m.subvolume)))
-        .map(|(at, _)| at.clone())
-        .collect();
-    enter.sort();
-    let skip = mounts
-        .into_keys()
-        .filter(|p| !enter.contains(p))
-        .collect::<HashSet<_>>();
-    Roots {
-        enter,
-        skip,
-        filesystems,
-    }
-}
-
-/// `43 1 0:37 /@ / rw,noatime shared:1 - btrfs /dev/nvme0n1p6 rw,subvolid=256`
-fn mount(line: &str) -> Option<(PathBuf, Mount<'_>)> {
-    let (left, right) = line.split_once(" - ")?;
-    let mut left = left.split(' ').skip(2);
-    let (dev, root, at) = (left.next()?, left.next()?, left.next()?);
-    let mut right = right.split(' ');
-    let kind = right.next()?;
-    let options = right.nth(1).unwrap_or("");
-    let subvolume = options.split(',').find_map(|o| o.strip_prefix("subvolid="));
-    let mount = Mount {
-        dev,
-        root: unescape(root),
-        subvolume: subvolume.unwrap_or(""),
-        kind,
-    };
-    Some((unescape(at), mount))
-}
-
-/// The kernel writes a space as `\040`.
-fn unescape(s: &str) -> PathBuf {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let code = b.get(i + 1..i + 4).filter(|_| b[i] == b'\\');
-        let code = code.and_then(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 8).ok());
-        out.push(code.unwrap_or(b[i]));
-        i += if code.is_some() { 4 } else { 1 };
-    }
-    OsString::from_vec(out).into()
-}
-
-/// A home over the network, or one that a program makes up.
-fn remote(kind: &str) -> bool {
-    kind.starts_with("nfs")
-        || kind.starts_with("fuse.")
-        || matches!(kind, "cifs" | "smb3" | "9p" | "afs" | "ceph")
 }
 
 /// How far the walk is, and how to end it before its time.
@@ -165,6 +59,8 @@ struct Work {
     busy: usize,
     /// The parent and the name of each folder, by its id.
     found: Vec<(usize, OsString)>,
+    /// Of every thread, in one list: there may be millions.
+    smalls: Vec<Small>,
 }
 
 /// What a thread read of a folder, without its subfolders.
@@ -185,10 +81,25 @@ struct Link {
     kind: Kind,
 }
 
+/// A file that may have other names, too small to be a node: what Windows
+/// gives of each file, as it cannot tell which have several.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Small {
+    /// Its id in its volume.
+    id: u64,
+    /// Under `MIN_FILE`.
+    bytes: u32,
+    dir: u32,
+    /// Which root's volume.
+    volume: u8,
+    kind: Kind,
+}
+
 #[derive(Default)]
 struct Found {
     read: Vec<Read>,
     links: Vec<Link>,
+    smalls: Vec<Small>,
     kinds: [u64; kinds::N],
 }
 
@@ -198,24 +109,16 @@ pub fn scan(roots: &Roots, progress: &Progress) -> Scan {
     let work = Mutex::new(Work::default());
     let more = Condvar::new();
     {
-        // a mount that no walk from `/` would reach hangs from it
         let mut w = work.lock().unwrap();
-        for (i, path) in roots.enter.iter().enumerate() {
-            let above = |p: &Path| p.ancestors().skip(1).any(|a| roots.skip.contains(a));
-            if i > 0 && !above(path) {
-                continue;
-            }
-            let Ok(meta) = path.symlink_metadata() else {
-                continue;
-            };
-            let name = path.strip_prefix("/").unwrap_or(path);
-            w.found.push((0, name.as_os_str().to_owned()));
+        for (name, path, dev) in os::seeds(roots) {
+            w.found.push((0, name));
             let id = w.found.len() - 1;
+            let kind = kinds::folder(None, &path);
             w.queue.push(Job {
                 id,
-                path: path.clone(),
-                dev: meta.dev(),
-                kind: kinds::folder(None, path),
+                path,
+                dev,
+                kind,
             });
         }
     }
@@ -225,7 +128,8 @@ pub fn scan(roots: &Roots, progress: &Progress) -> Scan {
             .collect();
         threads.into_iter().map(|t| t.join().unwrap()).collect()
     });
-    tree(work.into_inner().unwrap().found, results)
+    let work = work.into_inner().unwrap();
+    tree(work.found, work.smalls, results)
 }
 
 fn walk(roots: &Roots, progress: &Progress, work: &Mutex<Work>, more: &Condvar) -> Found {
@@ -249,9 +153,10 @@ fn walk(roots: &Roots, progress: &Progress, work: &Mutex<Work>, more: &Condvar) 
                 w = more.wait(w).unwrap();
             }
         };
-        read(roots, progress, &job, &mut out, &mut children);
+        os::read(roots, progress, &job, &mut out, &mut children);
         let mut w = work.lock().unwrap();
         w.busy -= 1;
+        w.smalls.append(&mut out.smalls);
         for (name, path, dev, kind) in children.drain(..) {
             let id = w.found.len();
             w.found.push((job.id, name));
@@ -269,66 +174,8 @@ fn walk(roots: &Roots, progress: &Progress, work: &Mutex<Work>, more: &Condvar) 
 
 type Child = (OsString, PathBuf, u64, Option<Kind>);
 
-fn read(roots: &Roots, progress: &Progress, job: &Job, out: &mut Found, children: &mut Vec<Child>) {
-    let mut dir = Read {
-        id: job.id,
-        // of the open folder, so a mount point is what is mounted on it
-        bytes: job.path.symlink_metadata().map_or(0, |m| m.blocks() * 512),
-        files: 0,
-        denied: false,
-        big: Vec::new(),
-    };
-    let entries = match std::fs::read_dir(&job.path) {
-        Ok(e) => Some(e),
-        Err(e) => {
-            // one that is gone was not denied to anybody
-            dir.denied = e.kind() != io::ErrorKind::NotFound;
-            None
-        }
-    };
-    for e in entries.into_iter().flatten().flatten() {
-        let Ok(meta) = e.metadata() else {
-            continue; // gone since
-        };
-        let name = e.file_name();
-        if meta.is_dir() {
-            let path = job.path.join(&name);
-            let other = meta.dev() != job.dev; // a subvolume, or a mount
-            if roots.skip.contains(&path) || other && !roots.enter.contains(&path) {
-                continue;
-            }
-            let kind = kinds::folder(job.kind, &path);
-            children.push((name, path, meta.dev(), kind));
-            continue;
-        }
-        let bytes = meta.blocks() * 512;
-        let kind = job.kind.unwrap_or_else(|| kinds::extension(&name));
-        progress.files.fetch_add(1, Relaxed);
-        progress
-            .bytes
-            .fetch_add(bytes / meta.nlink().max(1), Relaxed);
-        if meta.nlink() > 1 {
-            out.links.push(Link {
-                inode: (meta.dev(), meta.ino()),
-                dir: job.id,
-                name,
-                bytes,
-                kind,
-            });
-            continue;
-        }
-        dir.files += 1;
-        dir.bytes += bytes;
-        out.kinds[kind as usize] += bytes;
-        if bytes >= MIN_FILE {
-            dir.big.push((name, bytes));
-        }
-    }
-    out.read.push(dir);
-}
-
 /// The tree that is kept, from every folder found.
-fn tree(found: Vec<(usize, OsString)>, results: Vec<Found>) -> Scan {
+fn tree(found: Vec<(usize, OsString)>, mut smalls: Vec<Small>, results: Vec<Found>) -> Scan {
     if found.is_empty() {
         return Scan::default();
     }
@@ -381,6 +228,16 @@ fn tree(found: Vec<(usize, OsString)>, results: Vec<Found>) -> Scan {
             if l.bytes >= MIN_FILE {
                 d.big.push((l.name, l.bytes));
             }
+        }
+    }
+
+    smalls.sort_unstable_by_key(|l| (l.volume, l.id, rank[l.dir as usize]));
+    smalls.dedup_by_key(|l| (l.volume, l.id));
+    for l in smalls {
+        kinds[l.kind as usize] += u64::from(l.bytes);
+        if let Some(d) = &mut dirs[l.dir as usize] {
+            d.files += 1;
+            d.bytes += u64::from(l.bytes);
         }
     }
 
@@ -443,28 +300,4 @@ fn tree(found: Vec<(usize, OsString)>, results: Vec<Found>) -> Scan {
         kinds,
         nodes,
     }
-}
-
-/// A name that fits in one field of one line and on the screen: what is not
-/// text goes as `\x09`, and a `\` as `\\`, so no two names become the same.
-pub fn clean(name: &OsStr) -> String {
-    let mut out = String::with_capacity(name.len());
-    for part in name.as_bytes().utf8_chunks() {
-        for c in part.valid().chars() {
-            match c {
-                '\\' => out.push_str("\\\\"),
-                c if c.is_control() => {
-                    let mut b = [0; 4];
-                    for b in c.encode_utf8(&mut b).bytes() {
-                        let _ = write!(out, "\\x{b:02x}");
-                    }
-                }
-                c => out.push(c),
-            }
-        }
-        for b in part.invalid() {
-            let _ = write!(out, "\\x{b:02x}");
-        }
-    }
-    out
 }

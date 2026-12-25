@@ -727,7 +727,7 @@ fn a_right_click_asks_about_the_app_under_it() {
 
 /// Disk's keys, and what its thread is told: to load when it is on screen,
 /// to start a scan and to stop it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn the_disk_thread_is_told_what_the_screen_needs() {
     use aegis::disk::run::{End, Report, Walking};
@@ -775,7 +775,7 @@ fn the_disk_thread_is_told_what_the_screen_needs() {
     assert_eq!(a.nav.tab(), Tab::Home);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn disk_draws_with_its_bar_and_answers_the_mouse() {
     let (mut a, _asked, _orders, scans) = app_and_disk();

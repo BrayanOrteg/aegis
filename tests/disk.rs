@@ -240,6 +240,186 @@ mod walk {
     }
 }
 
+/// The same walk on Windows: what a folder's listing says of each file, without
+/// opening it.
+#[cfg(windows)]
+mod walk {
+    use aegis::disk::kinds::Kind;
+    use aegis::disk::scan::{Progress, Roots, clean, scan};
+    use aegis::disk::{Scan, What};
+    use std::ffi::OsString;
+    use std::fs::{self, File};
+    use std::io::Write;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::atomic::Ordering::Relaxed;
+    use tempfile::{TempDir, tempdir};
+
+    const MIB: usize = 1 << 20;
+
+    fn put(dir: &TempDir, path: &str, mib: usize) -> PathBuf {
+        let at = dir.path().join(path);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let mut f = File::create(&at).unwrap();
+        let block: Vec<u8> = (0..MIB).map(|i| (i * 7 + i / 251) as u8).collect();
+        (0..mib).for_each(|_| f.write_all(&block).unwrap());
+        f.sync_all().unwrap();
+        at
+    }
+
+    fn read(dir: &Path) -> Scan {
+        let roots = Roots {
+            enter: vec![dir.into()],
+            ..Roots::default()
+        };
+        scan(&roots, &Progress::default())
+    }
+
+    fn list(s: &Scan) -> Vec<(String, u64)> {
+        let mut path: Vec<&str> = Vec::new();
+        let mut out = Vec::new();
+        for n in &s.nodes {
+            path.truncate(n.depth as usize);
+            path.push(&n.name);
+            out.push((path[1..].join("/"), n.bytes / MIB as u64));
+        }
+        out
+    }
+
+    #[test]
+    fn folders_add_up_and_small_ones_are_left_out() {
+        let d = tempdir().unwrap();
+        put(&d, "b/deep/x.mkv", 3);
+        put(&d, "b/y.mkv", 2);
+        put(&d, "a/z.gguf", 1);
+        fs::create_dir(d.path().join("empty")).unwrap();
+        fs::write(d.path().join("note.txt"), "hi").unwrap();
+        let s = read(d.path());
+        let expected = [("", 6), ("a", 1), ("b", 5), ("b/deep", 3)];
+        assert_eq!(list(&s), expected.map(|(p, b)| (p.to_string(), b)));
+        assert_eq!(s.files, 4);
+        assert_eq!(s.nodes[2].what, What::Folder { files: 2 });
+        assert_eq!(s.kinds[Kind::Video as usize] / MIB as u64, 5);
+        assert_eq!(s.kinds[Kind::Models as usize] / MIB as u64, 1);
+        assert_eq!(s.denied, 0);
+    }
+
+    #[test]
+    fn a_big_file_is_a_node() {
+        let d = tempdir().unwrap();
+        put(&d, "vm/disk.img", 101);
+        put(&d, "vm/other/small.img", 2);
+        let s = read(d.path());
+        let expected = [
+            ("", 103),
+            ("vm", 103),
+            ("vm/disk.img", 101),
+            ("vm/other", 2),
+        ];
+        assert_eq!(list(&s), expected.map(|(p, b)| (p.to_string(), b)));
+        assert_eq!(s.nodes[2].what, What::File);
+    }
+
+    #[test]
+    fn a_file_with_two_names_counts_once_and_in_the_same_place() {
+        let d = tempdir().unwrap();
+        for i in 0..40 {
+            put(&d, &format!("m{i:02}/own"), 1);
+        }
+        let file = put(&d, "z/file", 4);
+        let big = put(&d, "y/big", 101);
+        for i in 0..40 {
+            fs::hard_link(&file, d.path().join(format!("m{i:02}/link"))).unwrap();
+        }
+        fs::hard_link(&big, d.path().join("m05/big")).unwrap();
+        let first = read(d.path());
+        assert_eq!(first.total() / MIB as u64, 145);
+        assert_eq!(first.files, 42);
+        let list = list(&first);
+        assert_eq!(list[1], ("m00".into(), 5));
+        assert!(list.contains(&("m05/big".into(), 101)), "{list:?}");
+        assert!(
+            !list.iter().any(|(p, _)| p == "y" || p == "z"),
+            "nothing left in them"
+        );
+        for _ in 0..10 {
+            assert_eq!(read(d.path()), first);
+        }
+    }
+
+    /// Everyone may not list it: the user is in everyone.
+    #[test]
+    fn a_folder_that_does_not_open_is_said() {
+        let d = tempdir().unwrap();
+        put(&d, "a/x", 1);
+        let shut = d.path().join("a/shut");
+        fs::create_dir(&shut).unwrap();
+        let icacls = |args: &[&str]| {
+            let ok = Command::new("icacls")
+                .arg(&shut)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(ok.status.success());
+        };
+        icacls(&["/deny", "*S-1-1-0:(RD)"]);
+        let s = read(d.path());
+        icacls(&["/remove:d", "*S-1-1-0"]);
+        assert_eq!(s.denied, 1);
+        let node = s.nodes.last().unwrap();
+        assert_eq!((node.name.as_str(), node.what), ("shut", What::Denied));
+    }
+
+    /// A junction needs no rights to be made, as a symbolic link does.
+    #[test]
+    fn junctions_are_not_followed() {
+        let d = tempdir().unwrap();
+        put(&d, "in/x", 2);
+        put(&d, "other/y", 3);
+        let junction = d.path().join("in").join("loop");
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(d.path().join("other"))
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let roots = Roots {
+            enter: vec![d.path().join("in")],
+            ..Roots::default()
+        };
+        let s = scan(&roots, &Progress::default());
+        assert_eq!(list(&s), [("".to_string(), 2)]);
+    }
+
+    #[test]
+    fn it_tells_how_far_it_is_and_stops_when_told() {
+        let d = tempdir().unwrap();
+        put(&d, "a/x", 2);
+        let roots = Roots {
+            enter: vec![d.path().into()],
+            ..Roots::default()
+        };
+        let p = Progress::default();
+        scan(&roots, &p);
+        assert_eq!(p.files.load(Relaxed), 1);
+        assert_eq!(p.bytes.load(Relaxed) / MIB as u64, 2);
+        p.stop.store(true, Relaxed);
+        assert_eq!(scan(&roots, &p).files, 0);
+    }
+
+    #[test]
+    fn names_that_are_not_text_can_be_told_apart() {
+        let name = |w: &[u16]| clean(&OsString::from_wide(w));
+        let text = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        assert_eq!(name(&text("Vídeos 2026")), "Vídeos 2026");
+        assert_eq!(name(&text("a\tb")), "a\\x09b");
+        // no name has a `\`, so this text is no other name's
+        assert_eq!(name(&[0x61, 0xD800, 0x62]), "a\\u{d800}b");
+    }
+}
+
 /// A scan from its tree: `depth name MiB`, a folder unless the name ends in
 /// `*` (a file) or `!` (one that did not open).
 fn made(at: i64, tree: &[(u16, &str, u64)]) -> Scan {
@@ -541,7 +721,7 @@ mod grew {
 
 /// The process that scans and the thread that listens to it. Only made-up
 /// scans: none of these tests walks the PC's disk for more than a moment.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod run {
     use super::*;
     use aegis::app::ModuleEvent;
@@ -549,7 +729,6 @@ mod run {
     use aegis::disk::store::{save, text};
     use std::fs::{self, File};
     use std::io::{BufRead, BufReader};
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
     use std::sync::mpsc::{Receiver, Sender, channel};
@@ -566,7 +745,9 @@ mod run {
     }
 
     /// The disk's thread, with a script in place of `aegis --scan`.
+    #[cfg(target_os = "linux")]
     fn thread(d: &TempDir, script: &str) -> (Sender<Ask>, Receiver<ModuleEvent>) {
+        use std::os::unix::fs::PermissionsExt;
         let program = d.path().join("fake");
         let text = d.path().join("fake.txt");
         fs::write(&text, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -580,6 +761,20 @@ mod run {
         assert!(copied.unwrap().success());
         let (tx, rx) = channel();
         (spawn_with(tx, d.path().into(), program), rx)
+    }
+
+    /// A batch file there: its `echo` ends a line in `\r\n`.
+    #[cfg(windows)]
+    fn thread(d: &TempDir, script: &str) -> (Sender<Ask>, Receiver<ModuleEvent>) {
+        let program = d.path().join("fake.cmd");
+        fs::write(&program, format!("@echo off\r\n{script}\r\n")).unwrap();
+        let (tx, rx) = channel();
+        (spawn_with(tx, d.path().into(), program), rx)
+    }
+
+    /// The same script in the shell of each system.
+    fn script<'a>(sh: &'a str, cmd: &'a str) -> &'a str {
+        if cfg!(windows) { cmd } else { sh }
     }
 
     fn at(days: i64) -> Scan {
@@ -635,7 +830,11 @@ mod run {
     #[test]
     fn a_scan_tells_how_it_goes_and_how_it_ended() {
         let d = tempdir().unwrap();
-        let (ask, rx) = thread(&d, r"printf 'walking\t5\t700\t1000\nsaved\n'");
+        let says = script(
+            r"printf 'walking\t5\t700\t1000\nsaved\n'",
+            "echo walking\t5\t700\t1000\r\necho saved",
+        );
+        let (ask, rx) = thread(&d, says);
         ask.send(Ask::Scan).unwrap();
         let walking = Walking {
             files: 5,
@@ -648,11 +847,11 @@ mod run {
         all.retain(|r| matches!(r, Report::Ended(_)));
         assert_eq!(all, [Report::Ended(End::Saved)]);
 
-        for (script, end) in [("echo busy", End::Busy), ("exit 1", End::Failed)] {
+        for (says, end) in [("echo busy", End::Busy), ("exit 1", End::Failed)] {
             let d = tempdir().unwrap();
-            let (ask, rx) = thread(&d, script);
+            let (ask, rx) = thread(&d, says);
             ask.send(Ask::Scan).unwrap();
-            assert_eq!(next(&rx), Report::Ended(end), "{script}");
+            assert_eq!(next(&rx), Report::Ended(end), "{says}");
         }
     }
 
@@ -661,8 +860,12 @@ mod run {
         let d = tempdir().unwrap();
         fs::write(d.path().join("result"), text(&at(0))).unwrap();
         let result = d.path().join("result");
-        let script = format!(r"printf 'unsaved\tfull\n'; cat '{}'", result.display());
-        let (ask, rx) = thread(&d, &script);
+        let says = if cfg!(windows) {
+            format!("echo unsaved\tfull\r\ntype \"{}\"", result.display())
+        } else {
+            format!(r"printf 'unsaved\tfull\n'; cat '{}'", result.display())
+        };
+        let (ask, rx) = thread(&d, &says);
         ask.send(Ask::Scan).unwrap();
         let Report::Found(Some(found)) = next(&rx) else {
             panic!("no scan")
@@ -675,7 +878,16 @@ mod run {
     fn a_cancelled_scan_ends_at_once_and_another_can_start() {
         let d = tempdir().unwrap();
         // `exec`: the signal reaches what is running
+        #[cfg(target_os = "linux")]
         let (ask, rx) = thread(&d, r"printf 'walking\t1\t1\t9\n'; exec sleep 60");
+        // what a batch file starts outlives it, so this is aegis itself, on
+        // this PC's disk, ended at its first line
+        #[cfg(windows)]
+        let (ask, rx) = {
+            let (tx, rx) = channel();
+            let aegis = env!("CARGO_BIN_EXE_aegis").into();
+            (spawn_with(tx, d.path().into(), aegis), rx)
+        };
         for _ in 0..2 {
             ask.send(Ask::Scan).unwrap();
             assert!(matches!(next(&rx), Report::Walking(_)));

@@ -873,12 +873,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 menu(hwnd);
                 return 0;
             }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            // System's right click opens the menu of the app under it
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN => {
                 let p = point(lp);
                 let cell = surface().cell_at(p.x, p.y);
+                let button = if msg == WM_RBUTTONDOWN {
+                    MouseButton::Right
+                } else {
+                    MouseButton::Left
+                };
                 if let Some((column, row)) = cell {
                     send(Event::Mouse(MouseEvent {
-                        kind: MouseEventKind::Down(MouseButton::Left),
+                        kind: MouseEventKind::Down(button),
                         column,
                         row,
                         modifiers: KeyModifiers::NONE,

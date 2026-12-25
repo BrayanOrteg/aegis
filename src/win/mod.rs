@@ -444,6 +444,10 @@ unsafe fn show(hwnd: HWND) {
             };
             ShowWindow(hwnd, how);
             SetForegroundWindow(hwnd);
+            // Shown again while it was still the active window, as when it
+            // leaves the mini mode, Windows makes it active without the
+            // keyboard: the keys would come as Alt's, and only ding.
+            SetFocus(hwnd);
         }
         SetTimer(hwnd, TIMER_SEEN, 1000, None);
         check_seen(hwnd);
@@ -943,6 +947,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                 }
                 return 0;
+            }
+            // Without Alt (bit 29), a system key is one that came while the
+            // window was active without the keyboard: it takes it back, and the
+            // key is an ordinary one.
+            WM_SYSKEYDOWN | WM_SYSCHAR if lp & (1 << 29) == 0 => {
+                SetFocus(hwnd);
+                let ordinary = if msg == WM_SYSKEYDOWN {
+                    WM_KEYDOWN
+                } else {
+                    WM_CHAR
+                };
+                return wndproc(hwnd, ordinary, wp, lp);
             }
             WM_KEYDOWN => {
                 if let Some(k) = key(wp) {

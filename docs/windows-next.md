@@ -15,9 +15,9 @@ with what a real PC answered.
 | Inicio (Home) | drawn; needs a look |
 | Energía | done; the new drawings need a look |
 | Sensores | done; the new drawings need a look |
-| Sistema | dimmed, no reader yet |
+| Sistema | done |
 | Disco | dimmed, no scan yet |
-| mini views | Energía and Sensores work; the other two come with their screens |
+| mini views | Energía, Sensores and Sistema work; Disco's comes with its screen |
 
 The screens are shared: they draw from plain data and do not change. What is
 missing is what fills that data on Windows. A tab is lit by `Tab::available`
@@ -49,29 +49,13 @@ Fix what is broken in its own pull request before starting on a new screen.
 
 ## Step 2: Sistema
 
-Its own pull request. To write:
+Written, in its own pull request: the processes (`src/hw/proc/windows.rs`),
+apps by Windows' rules agreed with the author (`src/hw/apps/windows.rs`),
+closing (`src/hw/close/windows.rs`), and the mini view's right button. The
+README's "Sistema" says how.
 
-- **The processes.** `Reader::processes` in `src/hw/windows.rs` returns `None`.
-  It must return a `Vec<Proc>` (`src/hw/proc.rs`), as `src/hw/proc/linux.rs`
-  does. `report` in the same file already asks Windows for processes, times,
-  memory and I/O, and says which answered. A value that cannot be read is
-  `None`, never 0. GPU use by process: the `GPU Engine` and `GPU Process
-  Memory` counters are the candidates; check them against Task Manager.
-- **Apps from processes.** `src/hw/apps.rs` groups by Linux's ideas: terminal
-  jobs, Steam's `reaper`, systemd units. Windows has none of them. What to
-  group by (the program's file, the parent, the window's owner) is to be
-  designed from what a real PC shows, and agreed with the author.
-- **Closing.** `src/hw/close.rs` has the rules, pure, and Linux's signals. On
-  Windows asking is `WM_CLOSE` to its windows, and forcing is
-  `TerminateProcess`. Forcing is never automatic: it is a second order with its
-  own question. aegis itself, the session and the system's processes can never
-  be closed; the Linux list of those does not apply.
-- **The right button in the mini view.** It should change which component leads
-  (`System::next_lead`), but on Windows it opens the window's menu
-  (`WM_NCRBUTTONUP` in `src/win/mod.rs`). Ask the author which one stays.
-
-`tests/keys.rs` and `tests/home.rs` have tests for Linux only, because the tab
-is off elsewhere: they should run on Windows too once it is on.
+Measured on 2026-12-24, Sistema in sight: 1.09 s of CPU in 300 s, 0.37 % of a
+core (the budget is 2 %). The author tried the screen and its right click.
 
 ## Step 3: Disco
 

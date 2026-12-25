@@ -64,8 +64,8 @@ use windows_sys::Win32::System::ProcessStatus::{
 };
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-    GetProcessIoCounters, GetProcessTimes, IO_COUNTERS, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetProcessIoCounters, GetProcessTimes,
+    IO_COUNTERS, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 /// Seconds between two looks at the free space.
@@ -90,6 +90,8 @@ pub struct Reader {
     space: Option<(f64, Option<Space>)>,
     /// The CPU's temperature, from AMD Software.
     ryzen: Ryzen,
+    /// Read only while they are wanted.
+    processes: Option<super::proc::windows::Reader>,
 }
 
 impl Default for Reader {
@@ -109,6 +111,7 @@ impl Reader {
             collected: None,
             space: None,
             ryzen: Ryzen::default(),
+            processes: None,
         }
     }
 
@@ -150,9 +153,18 @@ impl Reader {
         }
     }
 
-    /// Not read yet on Windows: its System tab is dimmed.
-    pub fn processes(&mut self, _now: f64, _want: Want) -> Option<Vec<super::proc::Proc>> {
-        None
+    /// Every process, while the screen wants them.
+    pub fn processes(&mut self, now: f64, want: Want) -> Option<Vec<super::proc::Proc>> {
+        if !want.processes {
+            self.processes = None;
+            return None;
+        }
+        // SAFETY: no arguments but a constant.
+        let cpus = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } as usize;
+        let ask = super::proc::windows::Ask { cpus, io: want.io };
+        self.processes
+            .get_or_insert_with(super::proc::windows::Reader::new)
+            .read(now, ask)
     }
 
     fn gpu(&mut self, now: f64, detail: bool) -> Gpu {
@@ -280,7 +292,7 @@ impl Drop for Counters {
 
 /// # Safety
 /// `query` must be open.
-unsafe fn add(query: PDH_HQUERY, path: &str) -> Result<PDH_HCOUNTER, u32> {
+pub(super) unsafe fn add(query: PDH_HQUERY, path: &str) -> Result<PDH_HCOUNTER, u32> {
     let mut counter: PDH_HCOUNTER = null_mut();
     match unsafe { PdhAddEnglishCounterW(query, wide(path).as_ptr(), 0, &mut counter) } {
         0 => Ok(counter),
@@ -445,7 +457,7 @@ const COUNTERS: [(&str, &str); 11] = [
 const GPU_ENGINES: &str = "GPU per process, %";
 const GPU_MEMORY: &str = "VRAM per process, B";
 
-type Values = Vec<(String, f64)>;
+pub(super) type Values = Vec<(String, f64)>;
 
 /// What every source answered. Takes `APART` seconds.
 pub fn report() -> String {
@@ -518,7 +530,7 @@ fn counters(paths: &[&str]) -> Vec<Result<Values, u32>> {
 
 /// # Safety
 /// `counter` must belong to an open query.
-unsafe fn values(counter: PDH_HCOUNTER) -> Result<Values, u32> {
+pub(super) unsafe fn values(counter: PDH_HCOUNTER) -> Result<Values, u32> {
     let (mut bytes, mut n) = (0, 0);
     unsafe {
         let ask = |bytes: &mut u32, n: &mut u32, items| {
@@ -564,7 +576,7 @@ fn list(v: &Values) -> String {
 
 /// `pid_4321_luid_0x0_0xD3F1_phys_0_eng_3_engtype_VideoDecode` →
 /// `(4321, "VideoDecode")`
-fn engine(instance: &str) -> Option<(u32, &str)> {
+pub(super) fn engine(instance: &str) -> Option<(u32, &str)> {
     let pid = instance.strip_prefix("pid_")?.split('_').next()?;
     let kind = instance.split_once("engtype_")?.1;
     Some((pid.parse().ok()?, kind))
@@ -659,7 +671,7 @@ fn adl(found: &[detect::Gpu]) -> Vec<(String, String)> {
 }
 
 /// Closes the handle when dropped.
-struct Handle(HANDLE);
+pub(super) struct Handle(pub(super) HANDLE);
 
 impl Drop for Handle {
     fn drop(&mut self) {

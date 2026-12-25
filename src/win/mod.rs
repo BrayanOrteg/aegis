@@ -857,16 +857,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 UI.with(|u| u.pressed.set(button_of(wp)));
                 return 0;
             }
+            // The mini view is all caption, to be dragged: its right button
+            // is the app's, which turns System's leader, as on Linux. The
+            // window's menu stays on the tray icon.
+            WM_NCRBUTTONUP if is_mini() => {
+                send(Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Right),
+                    column: 0,
+                    row: 0,
+                    modifiers: KeyModifiers::NONE,
+                }));
+                return 0;
+            }
             WM_NCRBUTTONUP => {
                 menu(hwnd);
                 return 0;
             }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            // System's right click opens the menu of the app under it
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN => {
                 let p = point(lp);
                 let cell = surface().cell_at(p.x, p.y);
+                let button = if msg == WM_RBUTTONDOWN {
+                    MouseButton::Right
+                } else {
+                    MouseButton::Left
+                };
                 if let Some((column, row)) = cell {
                     send(Event::Mouse(MouseEvent {
-                        kind: MouseEventKind::Down(MouseButton::Left),
+                        kind: MouseEventKind::Down(button),
                         column,
                         row,
                         modifiers: KeyModifiers::NONE,

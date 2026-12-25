@@ -456,14 +456,14 @@ fn sensors_uses_the_arrows_only_when_one_part_shows() {
     assert_eq!(a.nav.tab(), Tab::Home);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn apps() -> ModuleEvent {
     ModuleEvent::Processes(hw::apps::group(&[], &hw::apps::Totals::default()))
 }
 
 /// What is written in the search is text: no digit changes the tab, no `q`
 /// hides the window, no `c` or `p` changes the colours or the price.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn the_search_takes_every_key() {
     let mut a = app();
@@ -504,7 +504,7 @@ fn click(x: u16, y: u16) -> Event {
 
 /// Leaving with a click on another tab ends the search, not what it found:
 /// back on System, the keys are keys again.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn another_tab_ends_the_search() {
     let mut a = app();
@@ -527,7 +527,7 @@ fn another_tab_ends_the_search() {
 
 /// The processes are read only while System can be seen; what was read is
 /// old by the time it is back.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn the_processes_are_read_only_for_system() {
     let (mut a, asked) = app_and_hardware();
@@ -566,7 +566,7 @@ fn the_processes_are_read_only_for_system() {
 }
 
 /// The tab and its figure on Home answer, and the wheel chooses an app.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn system_keeps_its_place() {
     let mut a = app();
@@ -585,7 +585,7 @@ fn system_keeps_its_place() {
 }
 
 /// An app that can be closed, and the rest.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn firefox() -> ModuleEvent {
     let p = hw::proc::Proc {
         pid: 10,
@@ -599,7 +599,7 @@ fn firefox() -> ModuleEvent {
 
 /// The dialog is the first layer: no key and no tab gets past it. Confirmed,
 /// the order goes out once.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn the_dialog_takes_every_key_and_click() {
     let (mut a, _asked, orders) = app_and_threads();
@@ -638,7 +638,7 @@ fn the_dialog_takes_every_key_and_click() {
 
 /// Hidden, in the mini mode or too small to show: nobody can answer a
 /// question that cannot be read.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_question_out_of_sight_is_a_no() {
     let mut a = app();
@@ -664,7 +664,7 @@ fn a_question_out_of_sight_is_a_no() {
 }
 
 /// What came of closing is told even when it comes with System away.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn the_outcome_reads_the_list_again() {
     use aegis::hw::{apps::Key, close::Outcome};
@@ -702,7 +702,7 @@ fn right_click(x: u16, y: u16) -> Event {
 }
 
 /// A right click reaches System's rows, and nothing anywhere else.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_right_click_asks_about_the_app_under_it() {
     let mut a = app();
@@ -922,7 +922,7 @@ fn the_form_fits_the_smallest_window_or_closes() {
 fn the_form_answers_to_the_mouse() {
     let mut a = app();
     press(&mut a, &[KeyCode::Char('1')]);
-    let mut click = |a: &mut App, text: &str, inside: &str| {
+    let click = |a: &mut App, text: &str, inside: &str| {
         let shot = screen(a, 112, 35);
         let rows = shot.lines().enumerate();
         let mut rows = rows.filter(|(_, l)| l.contains(inside));

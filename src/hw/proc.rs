@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(windows)]
+pub mod windows;
 
 use super::DiskIo;
 
@@ -51,6 +53,11 @@ pub struct Proc {
     pub name: String,
     /// The program's file name; `None` when it is another user's.
     pub exe: Option<String>,
+    /// The folder of its program, when known: Windows tells apps apart by it.
+    pub folder: Option<String>,
+    /// A part of Windows itself: its program is in the Windows folder, or it
+    /// is one of the kernel's (`System`, `Registry`). Always false on Linux.
+    pub system: bool,
     /// What it runs, when it is an interpreter: a script or a module.
     pub script: Option<String>,
     /// The process Steam puts over a game.

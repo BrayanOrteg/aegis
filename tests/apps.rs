@@ -1,7 +1,12 @@
 //! Which row each process goes to, and that the rows add up.
 
 use aegis::hw::DiskIo;
-use aegis::hw::apps::{App, Key, Totals, group};
+use aegis::hw::apps::{App, Key, Rules, Totals, group_as};
+
+/// These are Linux's rules, whatever system runs the tests.
+fn group(procs: &[Proc], totals: &Totals) -> Vec<App> {
+    group_as(Rules::Linux, procs, totals)
+}
 use aegis::hw::proc::{Engine, GpuUse, Proc};
 
 const ME: &str = "/user.slice/user-1000.slice/user@1000.service/app.slice";

@@ -5,7 +5,7 @@
 use aegis::hw::apps::{App, Key, Rules, Totals, group_as};
 
 /// These are Linux's rules, whatever system runs the tests.
-fn group(procs: &[Proc], totals: &Totals) -> Vec<App> {
+fn group(procs: &[aegis::hw::proc::Proc], totals: &Totals) -> Vec<App> {
     group_as(Rules::Linux, procs, totals)
 }
 use aegis::hw::close::{Id, Order, Outcome, run};

@@ -12,10 +12,10 @@ use aegis::data::space;
 use aegis::disk::growth::growth;
 use aegis::disk::run::{Found, Report};
 use aegis::disk::{Node, Scan, What};
-use aegis::hw::apps::{App, Rules, Totals, group_as};
+use aegis::hw::apps::{Rules, Totals, group_as};
 
 /// Made-up processes shaped as on Linux, grouped by its rules on any system.
-fn group(procs: &[aegis::hw::proc::Proc], totals: &Totals) -> Vec<App> {
+fn group(procs: &[aegis::hw::proc::Proc], totals: &Totals) -> Vec<aegis::hw::apps::App> {
     group_as(Rules::Linux, procs, totals)
 }
 use aegis::hw::proc::{GpuUse, Proc};

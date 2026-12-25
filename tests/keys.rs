@@ -922,7 +922,7 @@ fn the_form_fits_the_smallest_window_or_closes() {
 fn the_form_answers_to_the_mouse() {
     let mut a = app();
     press(&mut a, &[KeyCode::Char('1')]);
-    let mut click = |a: &mut App, text: &str, inside: &str| {
+    let click = |a: &mut App, text: &str, inside: &str| {
         let shot = screen(a, 112, 35);
         let rows = shot.lines().enumerate();
         let mut rows = rows.filter(|(_, l)| l.contains(inside));

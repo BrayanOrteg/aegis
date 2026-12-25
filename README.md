@@ -245,8 +245,9 @@ the ripple is only on the drawing. Each thread has a bar, its load and its clock
 only the figures.
 
 Temperatures have the colours of the watts: they change at 50, 65, 80 (warning)
-and 90 °C (critical), 10 °C more for the hottest spot and the memory. With several AMD GPUs it shows the one with
-the most memory; NVIDIA and Intel cards are not read yet.
+and 90 °C (critical), 10 °C more for the hottest spot and the memory. With several GPUs it shows the one with
+the most memory: on Linux an AMD one, on Windows an AMD or NVIDIA one. Intel
+cards are not read yet, nor NVIDIA ones on Linux.
 
 | value | on Linux | on Windows |
 |---|---|---|
@@ -254,7 +255,7 @@ the most memory; NVIDIA and Intel cards are not read yet.
 | CPU temperature | hwmon `k10temp`, `zenpower` or `coretemp` | a Ryzen's, from AMD Software (below); `—` without it |
 | CPU clock (its fastest thread) and threads' clocks | `cpufreq` in `/sys/devices/system/cpu` | the `% Processor Performance` counter × the nominal clock |
 | RAM and swap | `/proc/meminfo` (used = total minus available) | `GlobalMemoryStatusEx`, the `Paging File` counter |
-| GPU | the `amdgpu` files in `/sys/class/drm` and their hwmon | ADL, from AMD's driver; its power limit is `—` |
+| GPU | the `amdgpu` files in `/sys/class/drm` and their hwmon | ADL, from AMD's driver; its power limit is `—`. NVML, from NVIDIA's driver: it has no hot spot, memory temperature or voltage, which read `—` |
 | GPU name | `/usr/share/libdrm/amdgpu.ids` | DXCore |
 
 A CPU's temperature sensor is reached only through a kernel driver. On
@@ -269,7 +270,8 @@ shows its busiest engine instead, and reads a few points less at idle (6 for
 9). Its CPU clock is a mean, not the fastest thread's.
 
 The memory clock is the one LACT and AMD's own program show: for GDDR6,
-twice the Linux kernel's figure.
+twice the Linux kernel's figure. On an NVIDIA card it is `nvidia-smi`'s: half
+what each pin moves (10501 MHz for 21 Gbps).
 `Banda` is the VRAM's bandwidth, `~148 de 322 GB/s`: how busy the card says
 its memory is, times what that memory can move at its present clock. It is an
 estimate, the card does not count the bytes.
@@ -583,7 +585,7 @@ neither administrator rights nor extra drivers (`src/sensors/`):
 |---|---|---|
 | CPU, AMD or Intel | RAPL package energy, from Windows' `Energy Meter` counter | Ryzen 7 5700X |
 | AMD GPU | ADL, from its driver | RX 9060 XT |
-| NVIDIA GPU | NVML, from its driver | not yet |
+| NVIDIA GPU | NVML, from its driver | RTX 4070 |
 | Intel Arc GPU | Level Zero, from its driver | not yet |
 
 - aegis asks Windows which GPUs there are and reads the discrete ones, added

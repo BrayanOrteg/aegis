@@ -1,6 +1,7 @@
 //! The hardware on Windows, without administrator rights or extra drivers:
-//! the performance counters (PDH) for the CPU and the disks, and the AMD
-//! driver's library (ADL) for the GPU. Both stay open between readings.
+//! the performance counters (PDH) for the CPU and the disks, and the GPU
+//! driver's library: ADL for AMD, NVML for NVIDIA. Both stay open between
+//! readings.
 //!
 //! `report` is for `aegis --sensors`: it asks every source the screens use,
 //! or may use, and prints what each one answered.
@@ -36,6 +37,14 @@
 //! | power limit | ADL `OverdriveN_PowerLimit`, `Overdrive6_PowerControl`, `Overdrive8_Current_SettingX2` | **no**: not supported (-8) on RDNA 4. ADLX might; not tried. Draw `—` |
 //! | board power | ADL sensor 73 (W) | yes; the sampler already reads it |
 //!
+//! An RTX 4070 (driver 610.88), read with `nvidia-smi`, which asks NVML as
+//! aegis does: load, core and memory clocks (210 and 405 MHz idle, 10501 MHz
+//! memory top for its 21 Gbps), temperature (43 °C idle), VRAM used and total
+//! (12282 MiB, 270 of them reserved, which `used` leaves out), the fan asked
+//! for in % (0: it stops idle) and the power limit (215 W). No hot spot, no
+//! memory temperature and no voltage. The fan in rpm is a newer call that
+//! `nvidia-smi` does not print.
+//!
 //! Sensors 40 and 41 are the PCIe link (here 3 and 16: probably gen 4, x16;
 //! Windows itself reports 5 and 16, perhaps the card's internal bridge). 38,
 //! 39 and 46–49 are SmartShift, always 0 on a desktop. 58 is not named in the
@@ -44,6 +53,7 @@
 use super::{Core, Cpu, DiskIo, EVERY, Gpu, MAX_GAP, Ram, Sample, Space, Want};
 use crate::sensors::amd::{Amd, PmLog};
 use crate::sensors::detect::{self, Vendor};
+use crate::sensors::nvidia::{self, Nvidia};
 use crate::sensors::ryzen::{self, Ryzen};
 use crate::sensors::{cpu, wide};
 use std::collections::BTreeMap;
@@ -174,22 +184,13 @@ impl Reader {
         if !detail && let Some(last) = held(self.gpu_last.as_ref(), now) {
             return last;
         }
-        let Some(log) = card.amd.sensors() else {
+        let Some(gpu) = card.read(detail) else {
             // The driver stopped answering: it is opened again later.
             (self.gpu, self.gpu_last) = (None, None);
             return Gpu::default();
         };
-        let mut gpu = Gpu {
-            name: card.name.clone(),
-            vram_used: card.amd.vram_used(),
-            vram_total: card.memory,
-            ..always(&log)
-        };
         // Held without the detail, which is only for who looks at it now.
-        self.gpu_last = Some((now, gpu.clone()));
-        if detail {
-            add_detail(&mut gpu, &log, card.bytes_per_mhz);
-        }
+        self.gpu_last = Some((now, without_detail(&gpu)));
         gpu
     }
 
@@ -361,38 +362,117 @@ fn memory_status() -> Option<MEMORYSTATUSEX> {
     (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some(m)
 }
 
-/// The card on screen: as on Linux, the AMD one with the most memory.
+/// The card on screen: the AMD or NVIDIA one with the most memory.
 struct Card {
-    amd: Amd,
+    driver: Driver,
     name: Option<String>,
-    memory: Option<u64>,
+    /// What the memory moves in a second for each MHz of its clock, in bytes.
     bytes_per_mhz: Option<f64>,
+}
+
+enum Driver {
+    /// With the card's memory, as Windows tells it: ADL has only what is used.
+    Amd(Amd, Option<u64>),
+    /// NVML's number for the card.
+    Nvidia(Nvidia, usize),
 }
 
 impl Card {
     fn open() -> Option<Card> {
         let found = detect::gpus()?;
         let gpu = biggest(&found)?;
+        let name = short_gpu_name(&gpu.name);
+        if gpu.vendor == Vendor::Nvidia {
+            let nv = Nvidia::open()?;
+            let i = nv.find(gpu.device_id)?;
+            let bytes_per_mhz = nv.read(i, true)?.bytes_per_mhz();
+            return Some(Card {
+                driver: Driver::Nvidia(nv, i),
+                name,
+                bytes_per_mhz,
+            });
+        }
         let amd = Amd::open(&[gpu.device_id])?;
         Some(Card {
             bytes_per_mhz: amd.bytes_per_mhz(),
-            amd,
-            name: short_gpu_name(&gpu.name),
-            memory: gpu.memory,
+            driver: Driver::Amd(amd, gpu.memory),
+            name,
         })
+    }
+
+    /// `None` when the driver stopped answering.
+    fn read(&self, detail: bool) -> Option<Gpu> {
+        let mut gpu = match &self.driver {
+            Driver::Amd(amd, memory) => {
+                let log = amd.sensors()?;
+                let mut gpu = Gpu {
+                    vram_used: amd.vram_used(),
+                    vram_total: *memory,
+                    ..always(&log)
+                };
+                if detail {
+                    add_detail(&mut gpu, &log);
+                }
+                gpu
+            }
+            Driver::Nvidia(nv, i) => from_nvml(nv.read(*i, detail)?),
+        };
+        gpu.name = self.name.clone();
+        gpu.mem_peak = peak(gpu.mem_mhz, self.bytes_per_mhz);
+        Some(gpu)
+    }
+}
+
+/// What the memory can move at its present clock, in bytes per second.
+fn peak(mhz: Option<f64>, bytes_per_mhz: Option<f64>) -> Option<f64> {
+    Some(mhz? * bytes_per_mhz?)
+}
+
+/// What is held between readings: what the history keeps, and the memory.
+fn without_detail(gpu: &Gpu) -> Gpu {
+    Gpu {
+        name: gpu.name.clone(),
+        load: gpu.load,
+        core_mhz: gpu.core_mhz,
+        edge: gpu.edge,
+        vram_used: gpu.vram_used,
+        vram_total: gpu.vram_total,
+        ..Gpu::default()
     }
 }
 
 fn biggest(all: &[detect::Gpu]) -> Option<&detect::Gpu> {
     all.iter()
-        .filter(|g| g.vendor == Vendor::Amd && !g.integrated)
+        .filter(|g| matches!(g.vendor, Vendor::Amd | Vendor::Nvidia) && !g.integrated)
         .max_by_key(|g| g.memory)
 }
 
-/// `AMD Radeon RX 9060 XT` → `Radeon RX 9060 XT`
+/// `AMD Radeon RX 9060 XT` → `Radeon RX 9060 XT`, `NVIDIA GeForce RTX 4070`
+/// → `GeForce RTX 4070`
 fn short_gpu_name(full: &str) -> Option<String> {
-    let name = full.trim().trim_start_matches("AMD ");
+    let full = full.trim();
+    let name = ["AMD ", "NVIDIA "]
+        .iter()
+        .find_map(|brand| full.strip_prefix(brand))
+        .unwrap_or(full);
     (!name.is_empty()).then(|| name.to_string())
+}
+
+/// NVML has no hot spot, no core voltage and, on a GeForce, no memory
+/// temperature: they stay missing.
+fn from_nvml(r: nvidia::Reading) -> Gpu {
+    Gpu {
+        load: r.load,
+        core_mhz: r.core_mhz,
+        edge: r.temp,
+        mem_mhz: r.mem_mhz,
+        mem_load: r.mem_load,
+        vram_used: r.vram_used,
+        vram_total: r.vram_total,
+        fan: r.fan_rpm,
+        cap_w: r.cap_w,
+        ..Gpu::default()
+    }
 }
 
 /// What the history keeps.
@@ -407,10 +487,9 @@ fn always(log: &PmLog) -> Gpu {
 
 /// What only Sensors shows. The power limit stays missing: this driver does
 /// not tell it.
-fn add_detail(gpu: &mut Gpu, log: &PmLog, bytes_per_mhz: Option<f64>) {
+fn add_detail(gpu: &mut Gpu, log: &PmLog) {
     gpu.mem_mhz = log.get(2);
     gpu.mem_load = log.get(20);
-    gpu.mem_peak = gpu.mem_mhz.zip(bytes_per_mhz).map(|(mhz, b)| mhz * b);
     gpu.junction = log.get(27);
     gpu.mem_temp = log.get(9);
     gpu.fan = log.get(14);
@@ -501,7 +580,7 @@ pub fn report() -> String {
         let memory = g.memory.map_or("no answer".into(), |b| b.to_string());
         line("GPU's own memory, B", memory);
     }
-    for (name, value) in adl(&found) {
+    for (name, value) in adl(&found).into_iter().chain(nvml(&found)) {
         line(&name, value);
     }
     for (name, value) in processes() {
@@ -670,6 +749,57 @@ fn adl(found: &[detect::Gpu]) -> Vec<(String, String)> {
     out
 }
 
+/// What NVML answers for each card it sees, and which one is on screen.
+fn nvml(found: &[detect::Gpu]) -> Vec<(String, String)> {
+    if detect::discrete(found, Vendor::Nvidia).is_empty() {
+        return Vec::new();
+    }
+    let Some(nv) = Nvidia::open() else {
+        return vec![("NVML".into(), "no answer".into())];
+    };
+    let shown = biggest(found)
+        .filter(|g| g.vendor == Vendor::Nvidia)
+        .and_then(|g| nv.find(g.device_id));
+    let mut out = vec![(
+        "NVML cards".into(),
+        format!(
+            "{}, on screen: {}",
+            nv.count(),
+            shown.map_or("none".into(), |i| format!("#{i}"))
+        ),
+    )];
+    for i in 0..nv.count() {
+        let Some(r) = nv.read(i, true) else {
+            out.push((format!("NVML #{i}"), "no answer".into()));
+            continue;
+        };
+        let v =
+            |x: Option<f64>, unit: &str| x.map_or("no answer".into(), |x| format!("{x} {unit}"));
+        let b = |x: Option<u64>| x.map_or("no answer".into(), |x| x.to_string());
+        let fields = [
+            ("load", v(r.load, "%")),
+            ("core clock", v(r.core_mhz, "MHz")),
+            ("temperature", v(r.temp, "°C")),
+            ("memory clock", v(r.mem_mhz, "MHz")),
+            ("memory load", v(r.mem_load, "%")),
+            (
+                "memory bus",
+                r.bus_bits
+                    .map_or("no answer".into(), |b| format!("{b} bits")),
+            ),
+            ("VRAM used, B", b(r.vram_used)),
+            ("VRAM total, B", b(r.vram_total)),
+            ("fan", v(r.fan_rpm, "rpm")),
+            ("fan asked", v(r.fan_percent, "%")),
+            ("power limit", v(r.cap_w, "W")),
+        ];
+        for (name, value) in fields {
+            out.push((format!("NVML #{i} {name}"), value));
+        }
+    }
+    out
+}
+
 /// Closes the handle when dropped.
 pub(super) struct Handle(pub(super) HANDLE);
 
@@ -801,15 +931,17 @@ mod tests {
     }
 
     #[test]
-    fn the_amd_card_with_the_most_memory() {
+    fn the_amd_or_nvidia_card_with_the_most_memory() {
         let all = [
             gpu(Vendor::Amd, true, Some(64)),
             gpu(Vendor::Amd, false, Some(8)),
             gpu(Vendor::Amd, false, Some(16)),
             gpu(Vendor::Nvidia, false, Some(32)),
+            gpu(Vendor::Intel, false, Some(48)),
         ];
-        assert_eq!(biggest(&all), Some(&all[2]));
-        assert_eq!(biggest(&all[3..]), None, "not read yet");
+        assert_eq!(biggest(&all), Some(&all[3]));
+        assert_eq!(biggest(&all[..3]), Some(&all[2]));
+        assert_eq!(biggest(&all[4..]), None, "not read yet");
         assert_eq!(biggest(&[]), None);
     }
 
@@ -819,6 +951,10 @@ mod tests {
         assert_eq!(
             short("AMD Radeon RX 9060 XT").as_deref(),
             Some("Radeon RX 9060 XT")
+        );
+        assert_eq!(
+            short("NVIDIA GeForce RTX 4070").as_deref(),
+            Some("GeForce RTX 4070")
         );
         assert_eq!(short(""), None);
     }
@@ -841,8 +977,9 @@ mod tests {
         assert_eq!((g.load, g.edge), (Some(3.0), Some(48.0)));
         assert_eq!(g.core_mhz, Some(0.0), "asleep, not missing");
         assert_eq!((g.mem_mhz, g.junction, g.fan), (None, None, None));
-        add_detail(&mut g, &log, Some(128e6));
+        add_detail(&mut g, &log);
         assert_eq!(g.mem_mhz, Some(2518.0), "already as sold");
+        g.mem_peak = peak(g.mem_mhz, Some(128e6));
         assert_eq!(g.mem_peak, Some(322.304e9));
         assert_eq!(g.bandwidth().map(|b| (b / 1e9).round()), Some(148.0));
         assert_eq!((g.junction, g.mem_temp), (Some(50.0), Some(56.0)));
@@ -854,8 +991,41 @@ mod tests {
     fn a_card_that_tells_nothing_has_nothing() {
         let log = PmLog::of(&[]);
         let mut g = always(&log);
-        add_detail(&mut g, &log, None);
+        add_detail(&mut g, &log);
         assert_eq!(g, Gpu::default());
+    }
+
+    /// An RTX 4070 idle, as `nvidia-smi` read it: NVML has no hot spot, memory
+    /// temperature or voltage, which stay missing rather than 0.
+    #[test]
+    fn the_gpu_from_nvml() {
+        let r = nvidia::Reading {
+            load: Some(2.0),
+            core_mhz: Some(210.0),
+            temp: Some(43.0),
+            mem_mhz: Some(405.0),
+            mem_load: Some(40.0),
+            vram_used: Some(1640 << 20),
+            vram_total: Some(12282 << 20),
+            fan_rpm: Some(0.0),
+            fan_percent: Some(0.0),
+            cap_w: Some(215.0),
+            bus_bits: Some(192),
+        };
+        let g = from_nvml(r);
+        assert_eq!(
+            (g.load, g.core_mhz, g.edge),
+            (Some(2.0), Some(210.0), Some(43.0))
+        );
+        assert_eq!(
+            (g.fan, g.cap_w),
+            (Some(0.0), Some(215.0)),
+            "stopped, not missing"
+        );
+        assert_eq!((g.junction, g.mem_temp, g.mv), (None, None, None));
+        let held = without_detail(&g);
+        assert_eq!((held.load, held.vram_used), (g.load, g.vram_used));
+        assert_eq!((held.mem_mhz, held.fan, held.cap_w), (None, None, None));
     }
 
     /// Readings come every 2 s, a little early or late.

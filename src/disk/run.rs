@@ -385,14 +385,34 @@ mod process {
         let _ = rustix::process::nice(19);
     }
 
-    /// The whole process, its disk reads too.
+    /// The whole process, its disk reads too. But not slowed down by
+    /// Windows 11's efficiency mode (EcoQoS), which it may be given while
+    /// aegis is hidden or mini: it already yields to everything else, and
+    /// slower it would only take longer on a CPU nobody uses.
     #[cfg(windows)]
     fn lowest() {
         use windows_sys::Win32::System::Threading::{
-            GetCurrentProcess, PROCESS_MODE_BACKGROUND_BEGIN, SetPriorityClass,
+            GetCurrentProcess, PROCESS_MODE_BACKGROUND_BEGIN,
+            PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetPriorityClass,
+            SetProcessInformation,
         };
-        // SAFETY: the pseudo handle of this process needs no closing.
-        unsafe { SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN) };
+        let full_speed = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: 0,
+        };
+        // SAFETY: the pseudo handle of this process needs no closing, and
+        // the state is as long as it is said to be.
+        unsafe {
+            SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
+            SetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                (&raw const full_speed).cast(),
+                size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            );
+        }
     }
 
     /// The scans' folder, for the user's eyes only: they have the names of

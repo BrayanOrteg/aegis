@@ -479,7 +479,8 @@ stores' and launchers' game folders are games; `Temp` and the GPUs' and
 browsers' caches are caches.
 
 The scan runs in Windows' background mode, which lowers its disk reads too,
-and its file is in `%LOCALAPPDATA%\aegis\scans`, which only you (and the
+but out of Windows 11's efficiency mode, which would only slow it down while
+aegis is hidden or mini. Its file is in `%LOCALAPPDATA%\aegis\scans`, which only you (and the
 system) may read.
 
 Measured on 2026-12-25, 1.35 million files on an NVMe: 59 s the first time

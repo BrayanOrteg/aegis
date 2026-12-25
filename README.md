@@ -453,6 +453,39 @@ of about 0.5 MB. If they pass 50 MB the oldest go, never the last one. A
 damaged one is ignored. If the disk is too full to write it, the scan is
 shown anyway and the screen says it was not saved.
 
+### On Windows
+
+The same screen and scans (`src/disk/scan/windows.rs`), without administrator
+rights. It walks the system's volume, which is `/`, and the home's when it is
+another one, which hangs from it by its letter (`D:`). Each folder is listed
+by `NtQueryDirectoryFile`, which tells each file's size on the disk and its id
+without opening it:
+
+- A compressed or sparse file counts what it takes, and a OneDrive file that
+  is only in the cloud counts nothing: it is never opened, so never
+  downloaded.
+- A file with several names counts once, by its id. Windows' own folder has
+  many (`WinSxS`).
+- Junctions, symbolic links and a volume mounted on a folder are not
+  followed.
+- What may not be listed without administrator rights is "sin acceso":
+  `System Volume Information`, `Recovery`, another user's folders. It and
+  the file system's own records are why the total is less than what is in
+  use.
+
+The kinds know Windows' folders too: `Windows`, `Program Files`,
+`ProgramData` and `AppData\Local\Programs` are programs and system; the
+stores' and launchers' game folders are games; `Temp` and the GPUs' and
+browsers' caches are caches.
+
+The scan runs in Windows' background mode, which lowers its disk reads too,
+and its file is in `%LOCALAPPDATA%\aegis\scans`, which only you (and the
+system) may read.
+
+Measured on 2026-12-25, 1.35 million files on an NVMe: 59 s the first time
+and 18 s again, at most 133 MB of memory. It counted 400 GiB of the 459 in
+use; 643 folders were "sin acceso".
+
 Sizes say GB and MB and count in powers of 1024, as RAM is sold and as Windows
 does; a disk's maker counts in powers of 1000, so its GB are more.
 
